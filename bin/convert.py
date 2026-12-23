@@ -2643,8 +2643,8 @@ def refuse_large_zips(base, part):
         "metadata it keeps out of what it builds, so a small file that unpacks so far can use "
         "up the machine's memory. Nothing was converted. To go on, do one of these:\n"
         f"  - If you don't know the file, or the book doesn't need it, take it out of {where}.\n"
-        "  - If the pictures in it are BMP or TIFF, put PNG or JPEG ones in their place, which "
-        "a zip hardly packs.\n"
+        "  - If the pictures in it are TIFF, put PNG or JPEG ones in their place, which a zip "
+        "hardly packs.\n"
         "  - If you trust it as it is, run again with "
         f"--max-document-size {value}, which reads each file found, or with 0, which "
         "reads any.")

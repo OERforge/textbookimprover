@@ -32652,6 +32652,21 @@ def check_zip_size():
     shutil.copy(padded, os.path.join(book, "data", "one.xlsx"))
     shutil.copy(padded, os.path.join(book, "data", "two.EPUB"))
     stopped, by_value, none = sources(50000), sources(limits.parse_size("59K")), sources(None)
+    # A file of its own properties, by its kind; a picture of a kind the
+    # strip doesn't read; and a member's long name.
+    own = {name: held(written("own/" + name, [(member, zeros)]), 100) is not None
+           for name, member in (("p.xlsx", "docProps/core.xml"), ("p.zip", "docProps/core.xml"),
+                                ("q.odt", "meta.xml"), ("q.zip", "meta.xml"),
+                                ("r.zip", "map.bmp"), ("s.zip", "map.tiff"))}
+    long_name = held(written("own/long.zip", [("a" * 300 + ".png", zeros)]), 100)[1]
+    # A larger file among them, and then more than are named.
+    written("book/data/three.zip", [("pad.tiff", bytes(70000))])
+    value = limits.enough(70000)
+    larger = sources(50000)
+    by_smaller, by_larger = sources(limits.parse_size("59K")), sources(limits.parse_size(value))
+    for number in range(convert.LARGE_ZIPS_NAMED):
+        shutil.copy(padded, os.path.join(book, "data", f"more-{number:02}.zip"))
+    crowd = sources(50000).splitlines()
     return [
         ("a zip whose pictures and PDFs unpack to more than the limit and more than twice the "
          "file's size is found, with what they come to, the largest, and the file's size, a "
@@ -32680,6 +32695,20 @@ def check_zip_size():
                  "take it out of ", "put PNG or JPEG ones in their place",
                  "--max-document-size 59K, which reads each file found, or with 0"))
          and "STOPPED" in stopped and "hidden" not in stopped or fail(left + "|" + stopped)),
+        ("an Office file's and an OpenDocument file's own properties are counted in a file of "
+         "that kind and not under those names in another zip, a TIFF is and a BMP, which the "
+         "strip doesn't read, isn't; and a member's name of 300 characters is cut to 120",
+         lambda: own == {"p.xlsx": True, "p.zip": False, "q.odt": True, "q.zip": False,
+                         "r.zip": False, "s.zip": True}
+         and len(long_name) == 120 and long_name.endswith("...") or fail(repr((own, long_name)))),
+        ("the value named reads the largest of the files found, the smaller's still stopping "
+         "the run for the larger; and past twenty files the rest are counted, not named",
+         lambda: f"--max-document-size {value}, which reads each file found" in larger
+         and "three.zip" in by_smaller and "one.xlsx" not in by_smaller and by_larger == ""
+         and len([line for line in crowd if line.startswith("ERROR: data/")]) == 20
+         and "ERROR: and 3 more such file(s)." in crowd
+         and any(line.startswith("Stopping: 23 file(s) ") for line in crowd)
+         or fail(larger[-300:] + "|" + by_smaller[:200] + "|" + repr(crowd[-3:])[:400])),
     ]
 
 
