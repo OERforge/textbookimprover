@@ -296,14 +296,25 @@ def filter_exif(tiff, level, keep):
 
 # ---- XMP ----
 
+# The longest XMP packet read: a longer one goes whole, unread. A real
+# one is a few kilobytes, some hundreds with a thumbnail in it, and
+# reading one costs about thirteen times its length: 32 MB of empty list
+# items, 423 MB (measured, 2026-12-23).
+XMP_MOST = 4 << 20
+XMP_LONG = f"XMP (longer than {XMP_MOST >> 20} MB, taken out whole)"
+
+
 def filter_xmp(packet, level, keep, kept=None):
     """An XMP packet with only the kept properties, and what went; None
     where nothing's kept. A packet with a document type, or one that
-    isn't XML, goes whole. kept: a PDF's own kept list (PDF_XMP_KEPT),
-    in place of a picture's, at bare too."""
+    isn't XML, goes whole, and so does one longer than XMP_MOST, which
+    isn't read. kept: a PDF's own kept list (PDF_XMP_KEPT), in place of a
+    picture's, at bare too."""
     import xml.etree.ElementTree as ET
     if level == "bare" and kept is None:
         return None, ["XMP"]
+    if len(packet) > XMP_MOST:
+        return None, [XMP_LONG]
     if b"<!DOCTYPE" in packet or b"<!ENTITY" in packet:
         return None, ["XMP (with a document type, taken out whole)"]
     text = re.sub(rb"<\?xpacket[^>]*\?>", b"", packet).strip(b"\x00 \r\n\t")
@@ -338,12 +349,18 @@ def filter_xmp(packet, level, keep, kept=None):
             else:
                 removed.append(label(name))
                 del description.attrib[name]
-        for child in list(description):
+        # The kept children put back in one step: taking each of the
+        # others out by itself costs the square of their number, and a
+        # packet's length bounds nothing else about them.
+        staying = []
+        for child in description:
             if wanted(child.tag):
                 any_kept = True
+                staying.append(child)
             else:
                 removed.append(label(child.tag))
-                description.remove(child)
+        if len(staying) != len(description):
+            description[:] = staying
         description.attrib.pop(f"{{{RDF}}}about", None)
         if f"{{{RDF}}}about" not in description.attrib:
             description.set(f"{{{RDF}}}about", "")
@@ -1068,16 +1085,24 @@ def _pdf_info_drops(info, level, keep):
 
 def _filtered_metadata(holder, level, keep, kept, where, rows):
     """holder's /Metadata stream given only what the level keeps (filter_xmp
-    with kept), or taken out where nothing is; True if it changed."""
+    with kept), or taken out where nothing is; True if it changed. The
+    stream is unpacked no further than the longest packet read
+    (bags.read_stream to XMP_MOST), and one that goes on past it goes
+    whole, as a packet that long does in a picture."""
     import pikepdf
+    import bags
     stream = holder.get("/Metadata")
     if not isinstance(stream, pikepdf.Stream):
         return False
     try:
-        data = stream.read_bytes()
+        data, whole = bags.read_stream(stream, XMP_MOST)
     except Exception:  # a stream that can't be decoded goes
         del holder["/Metadata"]
         rows.append((where, ["XMP (unreadable, taken out whole)"]))
+        return True
+    if not whole:
+        del holder["/Metadata"]
+        rows.append((where, [XMP_LONG]))
         return True
     packet, removed = filter_xmp(data, level, keep, kept=kept)
     if removed:

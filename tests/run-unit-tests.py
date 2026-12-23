@@ -32712,6 +32712,283 @@ def check_zip_size():
     ]
 
 
+def check_pdf_streams_bounded():
+    """A PDF's stream unpacked no further than it's read
+    (bags.read_stream): pikepdf's read_bytes unpacks one whole, and a
+    megabyte of /FlateDecode can say a gigabyte, so a PDF of 522 KB whose
+    XMP is 512 MB of spaces cost a first run 1.7 GB, and each run 1.2 GB
+    where the PDF had a file attached (measured, 2026-12-23). An XMP
+    packet is read to metastrip.XMP_MOST and goes whole past it, a
+    picture's and a PDF's, its properties taken out in one pass; and the
+    check of active content reads a PDF's packet and its attached files to
+    their limits and no further. The padding is spaces, and the large
+    streams are read in a child whose memory is measured."""
+    try:
+        import pikepdf
+    except ImportError:
+        pikepdf = None
+    import zlib
+    import bags
+    import metastrip
+    most = metastrip.XMP_MOST
+
+    def packet(properties=b"", padding=0):
+        return (b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/'
+                b'02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/'
+                b'dc/elements/1.1/"><dc:format>application/pdf</dc:format>' + properties
+                + b'</rdf:Description></rdf:RDF></x:xmpmeta>' + b" " * padding)
+    own = b'<d:note xmlns:d="urn:example:dummy">gone</d:note>'
+    short = packet(own)
+    at_most, past = packet(own, most - len(short)), packet(own, most - len(short) + 1)
+    read = [metastrip.filter_xmp(data, "private", (), kept=metastrip.PDF_XMP_KEPT)
+            for data in (at_most, past)]
+    many = packet(b"<rdf:li/>" * 440000)
+    taken = timed(lambda: metastrip.filter_xmp(many, "private", ()), 8)
+
+    def raw_pdf(objects):
+        """A PDF written by hand from its objects' bytes, the first its
+        catalog, so that a stream is packed as the check gives it."""
+        out, places = b"%PDF-1.7\n", []
+        for number, obj in enumerate(objects, 1):
+            places.append(len(out))
+            out += b"%d 0 obj\n" % number + obj + b"\nendobj\n"
+        table = len(out)
+        out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+        out += b"".join(b"%010d 00000 n \n" % place for place in places)
+        return out + b"trailer\n<< /Root 1 0 R /Size %d >>\nstartxref\n%d\n%%%%EOF\n" % (
+            len(objects) + 1, table)
+
+    def flate(data, kind):
+        body = zlib.compress(data)
+        return (b"<< /Type /EmbeddedFile /Subtype " + kind + b" /Filter /FlateDecode /Length %d "
+                b">>\nstream\n" % len(body) + body + b"\nendstream")
+
+    def attached(key, name, body, catalog=b"", spec=b"", more=()):
+        """A one-page PDF whose name tree has one file, its stream body."""
+        return raw_pdf([
+            b"<< /Type /Catalog /Pages 3 0 R" + catalog + b" /Names << /EmbeddedFiles << /Names "
+            b"[ (" + key + b") 5 0 R ] >> >> >>", b"<< /Dummy true >>",
+            b"<< /Type /Pages /Count 1 /Kids [ 4 0 R ] >>",
+            b"<< /Type /Page /Parent 3 0 R /MediaBox [ 0 0 100 50 ] /Resources << >> >>",
+            b"<< /Type /Filespec /F (" + name + b") /UF (" + name + b")" + spec
+            + b" /EF << /F 6 0 R >> >>", body] + list(more))
+
+    streams, stripped, files = {}, {}, {}
+    if pikepdf:
+        import activecontent
+        math = b'<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>'
+        tag = [b"<< /Type /StructElem /S /Formula /AF [ 5 0 R ] >>"]
+        claim = (b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/'
+                 b'02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaid="http://www.'
+                 b'aiim.org/pdfa/ns/id/" pdfaid:part="4" pdfaid:conformance="F"/></rdf:RDF>'
+                 b'</x:xmpmeta>')
+        claimed = zlib.compress(claim)
+        claiming = [b"<< /Type /Metadata /Subtype /XML /Filter /FlateDecode /Length %d >>\n"
+                    b"stream\n" % len(claimed) + claimed + b"\nendstream"]
+        note = b"A dummy note."
+        for name, size in (("formula", activecontent.FORMULA_LIMIT),
+                           ("formula past", activecontent.FORMULA_LIMIT + 1)):
+            files[name] = activecontent.pdf(io.BytesIO(attached(
+                b"f.xml", b"f.xml", flate(math + b" " * (size - len(math)),
+                                          b"/application#2Fmathml+xml"), more=tag)))
+        for name, size in (("note", activecontent.NOTE_LIMIT),
+                           ("note past", activecontent.NOTE_LIMIT + 1)):
+            files[name] = activecontent.pdf(io.BytesIO(attached(
+                b"pdf-A4f", b"pdf-A4f.txt", flate(note + b" " * (size - len(note)),
+                                                  b"/text#2Fplain"),
+                catalog=b" /Metadata 7 0 R", spec=b" /AFRelationship /Unspecified",
+                more=claiming)))
+        doc = pikepdf.new()
+        text = b"dummy text " * 500
+
+        def stream(data, **keys):
+            made = pikepdf.Stream(doc, data)
+            for key, value in keys.items():
+                made[pikepdf.Name("/" + key)] = value
+            return made
+        flate = pikepdf.Name.FlateDecode
+        packed = zlib.compress(text)
+        given = {
+            "plain": (stream(text), len(text)),
+            "plain past": (stream(text), len(text) - 1),
+            "flate": (stream(packed, Filter=flate), len(text)),
+            "flate past": (stream(packed, Filter=flate), len(text) - 1),
+            "one in a list": (stream(packed, Filter=pikepdf.Array([flate])), len(text)),
+            "no predictor": (stream(packed, Filter=flate,
+                                    DecodeParms=pikepdf.Dictionary(Predictor=1)), len(text)),
+            "a predictor": (stream(packed, Filter=flate, DecodeParms=pikepdf.Dictionary(
+                Predictor=12, Columns=4)), len(text)),
+            "twice": (stream(zlib.compress(packed), Filter=pikepdf.Array([flate, flate])),
+                      len(text)),
+            # zlib's bytes under another filter's name: read by none.
+            "LZW": (stream(packed, Filter=pikepdf.Name.LZWDecode), len(text)),
+            "ASCII85": (stream(packed, Filter=pikepdf.Name.ASCII85Decode), len(text)),
+            "cut short": (stream(packed[:-8], Filter=flate), len(text)),
+            "not zlib's": (stream(b"dummy bytes", Filter=flate), 100),
+        }
+        for name, (made, limit) in given.items():
+            try:
+                data, whole = bags.read_stream(made, limit)
+                streams[name] = (data == text[:limit], whole)
+            except ValueError:
+                streams[name] = "ValueError"
+
+        def pdf_with(xmp, where="document", **keys):
+            pdf = pikepdf.new()
+            pdf.add_blank_page(page_size=(100, 50))
+            held = pikepdf.Stream(pdf, xmp)
+            held.Type, held.Subtype = pikepdf.Name.Metadata, pikepdf.Name.XML
+            for key, value in keys.items():
+                held[pikepdf.Name("/" + key)] = value
+            (pdf.Root if where == "document" else pdf.pages[0].obj).Metadata = held
+            out = io.BytesIO()
+            pdf.save(out, static_id=True, fix_metadata_version=False)
+            return out.getvalue()
+
+        def said(data):
+            new, rows = metastrip.strip_pdf_bytes(data, "private", ())
+            with pikepdf.open(io.BytesIO(new)) as after:
+                left = "/Metadata" in after.Root, "/Metadata" in after.pages[0].obj
+            return rows, left
+        stripped = {
+            "at most": said(pdf_with(zlib.compress(at_most), Filter=flate)),
+            "past": said(pdf_with(zlib.compress(past), Filter=flate)),
+            "a page's": said(pdf_with(zlib.compress(past), "page", Filter=flate)),
+            "plain past": said(pdf_with(past)),
+            "LZW": said(pdf_with(short, Filter=pikepdf.Name.LZWDecode)),
+        }
+
+    code = textwrap.dedent(r"""
+        import io, os, resource, sys, tempfile, zipfile, zlib
+        # The suite's own path, lib/ first: -I leaves out what a person
+        # installed for themself, and the pikepdf found without it can be
+        # an older one, whose save the strip can't use.
+        sys.path[:] = sys.argv[1:]
+        import activecontent, metastrip
+        SIZE = 400 << 20
+
+        def padded(start=b""):
+            packer = zlib.compressobj(6)
+            body, left = packer.compress(start), SIZE
+            while left > 0:
+                body += packer.compress(b" " * min(left, 1 << 20))
+                left -= 1 << 20
+            return body + packer.flush()
+
+        def pdf(objects):
+            out, places = b"%PDF-1.7\n", []
+            for number, obj in enumerate(objects, 1):
+                places.append(len(out))
+                out += b"%d 0 obj\n" % number + obj + b"\nendobj\n"
+            table = len(out)
+            out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+            out += b"".join(b"%010d 00000 n \n" % place for place in places)
+            return out + b"trailer\n<< /Root 1 0 R /Size %d >>\nstartxref\n%d\n%%%%EOF\n" % (
+                len(objects) + 1, table)
+
+        def held(body, kind=b"/Type /Metadata /Subtype /XML"):
+            return (b"<< " + kind + b" /Filter /FlateDecode /Length %d >>\nstream\n" % len(body)
+                    + body + b"\nendstream")
+        xmp = padded(b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/'
+                     b'1999/02/22-rdf-syntax-ns#"/></x:xmpmeta>')
+        pages = [b"<< /Type /Pages /Count 1 /Kids [ 4 0 R ] >>",
+                 b"<< /Type /Page /Parent 3 0 R /MediaBox [ 0 0 100 50 ] /Resources << >> >>"]
+        names = b" /Names << /EmbeddedFiles << /Names [ (f.xml) 5 0 R ] >> >>"
+        spec = b"<< /Type /Filespec /F (f.xml) /UF (f.xml) /EF << /F 6 0 R >> >>"
+        plain = pdf([b"<< /Type /Catalog /Pages 3 0 R /Metadata 2 0 R >>", held(xmp)] + pages)
+        attached = pdf([b"<< /Type /Catalog /Pages 3 0 R /Metadata 2 0 R" + names + b" >>",
+                        held(xmp)] + pages + [
+            spec, b"<< /Type /EmbeddedFile /Length 5 >>\nstream\ndummy\nendstream"])
+        formula = pdf([b"<< /Type /Catalog /Pages 3 0 R" + names + b" >>", b"<< /Dummy true >>"]
+                      + pages + [spec, held(padded(), b"/Type /EmbeddedFile /Subtype "
+                                                      b"/application#2Fmathml+xml"),
+                                 b"<< /Type /StructElem /S /Formula /AF [ 5 0 R ] >>"])
+        work = tempfile.mkdtemp()
+        zipped = os.path.join(work, "data.zip")
+        with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED) as out:
+            out.writestr("paper.pdf", plain)
+        results = [
+            metastrip.strip_pdf_bytes(plain, "private", ())[1],
+            metastrip.strip_file(zipped, "private", ()),
+            activecontent.pdf(io.BytesIO(attached)),
+            activecontent.pdf(io.BytesIO(formula)),
+            len(plain) < 1 << 20 and os.path.getsize(zipped) < 1 << 16,
+        ]
+        print(repr(results))
+        # The process's own peak: ru_maxrss begins at the peak of the
+        # process that started this one (measured, 2026-12-23: a parent
+        # at 313 MB, its child 313 by ru_maxrss and 11 by VmHWM).
+        try:
+            with open("/proc/self/status") as fh:
+                print(int([line for line in fh if line.startswith("VmHWM")][0].split()[1]) >> 10)
+        except (OSError, IndexError, ValueError):
+            print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss >> 10)
+    """)
+    said_child, err = ["", "0"], ""
+    if pikepdf:
+        try:
+            done = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(ROOT, "lib")]
+                                  + [path for path in sys.path if path],
+                                  capture_output=True, text=True, timeout=300,
+                                  stdin=subprocess.DEVNULL)
+            said_child, err = (done.stdout.strip().splitlines() + ["", "0"])[:2], done.stderr
+        except subprocess.TimeoutExpired:
+            print("  not done in 300 s")
+    long_row = [metastrip.XMP_LONG]
+    counted = [("", "attached files", 1, "in the name tree")]
+    no_pdf = "  skip  no pikepdf; a PDF's streams aren't read"
+    return [
+        ("an XMP packet of the longest length read keeps what's kept, and one a byte longer "
+         "goes whole, unread",
+         lambda: read[0][0] is not None and b"application/pdf" in read[0][0]
+         and b"gone" not in read[0][0] and read[0][1] == ["XMP note"]
+         and read[1] == (None, long_row)
+         or fail(repr([r[1] for r in read]))),
+        ("four hundred and forty thousand properties taken out of a packet in time",
+         lambda: taken is not None and len(taken[1]) >= 440000 or fail(repr(taken)[:200])),
+        ("a stream with no filter, or /FlateDecode's alone, is read to the limit, all of it or "
+         "its start, and said which",
+         lambda: pikepdf is None and print(no_pdf) or all(
+             streams[name] == (True, whole) for name, whole in (
+                 ("plain", True), ("plain past", False), ("flate", True), ("flate past", False),
+                 ("one in a list", True), ("no predictor", True))) or fail(repr(streams))),
+        ("a stream packed any other way, with a predictor, twice over, cut short, or not as "
+         "zlib packs, is one that isn't read",
+         lambda: pikepdf is None and print(no_pdf) or all(
+             streams[name] == "ValueError" for name in (
+                 "a predictor", "twice", "LZW", "ASCII85", "cut short", "not zlib's"))
+         or fail(repr(streams))),
+        ("a PDF's XMP that unpacks to the longest length read is kept as a packet is, and one "
+         "a byte longer, the document's, a page's, or with no filter, goes whole and is said; "
+         "one packed another way goes as one that can't be read",
+         lambda: pikepdf is None and print(no_pdf) or (
+             stripped["at most"] == ([("document", ["XMP note"])], (True, False))
+             and stripped["past"] == ([("document", long_row)], (False, False))
+             and stripped["a page's"] == ([("page 1", long_row)], (False, False))
+             and stripped["plain past"] == ([("document", long_row)], (False, False))
+             and stripped["LZW"] == ([("document", ["XMP (unreadable, taken out whole)"])],
+                                     (False, False)))
+         or fail(repr(stripped))),
+        ("a formula's MathML and a PDF/A-4f note packed with /FlateDecode are read as each is, "
+         "up to its limit, the note's claim in a packed XMP read too, and one a byte past its "
+         "limit is an attached file like any other",
+         lambda: pikepdf is None and print(no_pdf) or (
+             files["formula"] == [] and files["formula past"] == counted
+             and [row[1] for row in files["note"]] == [activecontent.PDFA4F_KEPT]
+             and files["note past"] == counted) or fail(repr(files))),
+        ("a PDF under a megabyte whose XMP unpacks to 400 MB, alone and in a zip, and one "
+         "whose attached file does, are read by the strip of metadata and the check of active "
+         "content in under 200 MB, the packet gone whole and the file counted",
+         lambda: pikepdf is None and print(no_pdf) or (
+             said_child[0] == repr([
+                 [("document", long_row)], [("paper.pdf, document", long_row)],
+                 [("", "attached files", 1, "in the name tree")],
+                 [("", "attached files", 1, "in the name tree")], True])
+             and 0 < int(said_child[1]) < 200)
+         or fail(repr(said_child) + err[-600:])),
+    ]
+
+
 def check_deck_size():
     """What a deck among a book's sources may unpack to: held to
     --max-document-size only where its parts also unpack to more than
@@ -33377,6 +33654,7 @@ GROUPS = [
     ("what a Word source or a reference document may unpack to", check_document_size),
     ("what a deck among the sources may unpack to", check_deck_size),
     ("what a run reads of a zip among the sources", check_zip_size),
+    ("a PDF's stream unpacked to a limit", check_pdf_streams_bounded),
     ("AGENTS.md's links and the options it names", check_agents_file),
     ("a character-set switch, found by the active-content check", check_active_charset_switch),
     ("a page's encoding as the site unpacker reads it", check_site_page_encodings),

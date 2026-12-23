@@ -559,6 +559,48 @@ def read_member(archive, info):
     return data
 
 
+def read_stream(stream, most):
+    """A PDF stream's data as its filter unpacks it, held to most bytes:
+    (the bytes, no more than most of them; whether that's all of them).
+    stream is pikepdf's. pikepdf's own read_bytes unpacks a stream whole,
+    whatever it comes to, and a megabyte of /FlateDecode can say a
+    gigabyte: a PDF of 522 KB whose XMP stream is 512 MB of spaces cost a
+    first run 1.7 GB, and the same PDF in a zip of 1.8 KB as much
+    (measured, 2026-12-23, dummy bytes). So the stream's bytes are taken
+    as the file holds them, which the file's size bounds, and unpacked
+    here, no further than asked.
+
+    That's done for a stream with no filter and for /FlateDecode alone
+    with no predictor, which is how an XMP packet and an attached file are
+    written. Any other packing raises ValueError, as do bytes zlib can't
+    read and a stream that ends before its data does, for the caller to
+    treat as a stream it can't read: none of the others can be held to a
+    size a piece at a time here, and filters one after another multiply."""
+    import zlib
+    import pikepdf
+    names = stream.get("/Filter")
+    names = [] if names is None else list(names) if isinstance(names, pikepdf.Array) else [names]
+    parms = stream.get("/DecodeParms")
+    parms = [] if parms is None else list(parms) if isinstance(parms, pikepdf.Array) else [parms]
+    if [str(name) for name in names] not in ([], ["/FlateDecode"]) or any(
+            isinstance(parm, pikepdf.Dictionary) and parm.get("/Predictor", 1) != 1
+            for parm in parms):
+        raise ValueError("a stream packed in a way that isn't unpacked to a limit")
+    raw = stream.read_raw_bytes()
+    if not names:
+        return raw[:most], len(raw) <= most
+    unpacker = zlib.decompressobj()
+    try:
+        data = unpacker.decompress(raw, most + 1)
+    except zlib.error as exc:
+        raise ValueError(f"a stream zlib can't read ({exc})") from exc
+    if len(data) > most:
+        return data[:most], False
+    if not unpacker.eof:
+        raise ValueError("a stream that ends before its data does")
+    return data, True
+
+
 def member_pieces(archive, info):
     """read_member's bytes in turn, no more than 64 KiB at a time, for a
     reader that needn't hold a member whole. Raises zipfile.BadZipFile

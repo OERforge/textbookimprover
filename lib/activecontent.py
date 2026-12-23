@@ -405,14 +405,15 @@ def _is_formula_file(spec):
 def _is_mathml(stream):
     """Whether an embedded file holds MathML alone: its root math, in
     MathML's namespace, its prefix the one it declares, and nothing the
-    markup check finds, read to FORMULA_LIMIT."""
+    markup check finds, read to FORMULA_LIMIT and unpacked no further
+    (bags.read_stream), whatever the stream says of its own length."""
     try:
         if int(stream.stream_dict.get("/Length", 0)) > 4 * FORMULA_LIMIT:
             return False
-        data = stream.read_bytes()
+        data, whole = bags.read_stream(stream, FORMULA_LIMIT)
     except Exception:
         return False
-    if len(data) > FORMULA_LIMIT:
+    if not whole:
         return False
     root = MATHML_ROOT.match(data)
     if not root or root.group(1) != root.group(2):
@@ -542,7 +543,10 @@ PDFA_F = re.compile(r"<pdfaid:conformance>\s*[fF]\s*</pdfaid:conformance>"
 
 def _claims_pdfa4f(root):
     """Whether a PDF's XMP metadata declares PDF/A-4f (pdfaid:part 4,
-    pdfaid:conformance F), its packet read to 4 MB."""
+    pdfaid:conformance F), its packet read to 4 MB and unpacked no
+    further (bags.read_stream): unpacked whole and then cut, a packet of
+    522 KB in the file cost each run 1.2 GB (measured, 2026-12-23, 512 MB
+    of spaces)."""
     import pikepdf
     stream = root.get("/Metadata")
     if not isinstance(stream, pikepdf.Stream):
@@ -550,7 +554,7 @@ def _claims_pdfa4f(root):
     try:
         if int(stream.stream_dict.get("/Length", 0)) > 4 * 1024 * 1024:
             return False
-        packet = stream.read_bytes()[:4 * 1024 * 1024].decode("utf-8", "replace")
+        packet = bags.read_stream(stream, 4 * 1024 * 1024)[0].decode("utf-8", "replace")
     except Exception:
         return False
     return bool(PDFA_PART.search(packet) and PDFA_F.search(packet))
@@ -640,10 +644,10 @@ def _spec_files(spec, limit):
         try:
             if int(stream.stream_dict.get("/Length", 0)) > 4 * limit:
                 return None
-            data = stream.read_bytes()
+            data, whole = bags.read_stream(stream, limit)
         except Exception:
             return None
-        if len(data) > limit:
+        if not whole:
             return None
         streams.append((str(stream.stream_dict.get("/Subtype", "")), data))
     return [str(name) for name in names], streams
