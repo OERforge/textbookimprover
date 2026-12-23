@@ -12630,8 +12630,10 @@ def case_word_document_type(work):
     """A Word source a part of which declares a document type stops the
     run with a line naming the file and the part, before Pandoc reads it
     and nothing converted: its document, whose entity Pandoc 3.14 and 3.15
-    each put in a page in place of its name, and its styles in UTF-16,
-    which Pandoc 3.15 reads. The entity is a word."""
+    each put in a page in place of its name, its styles in UTF-16, which
+    Pandoc 3.15 reads, and a header under a name of another kind, which
+    no reader here parses and a source target's copy would hold. The
+    entity is a word."""
     results = {}
     for name, part, change in (
             ("entity", "word/document.xml",
@@ -12640,7 +12642,8 @@ def case_word_document_type(work):
              .replace(b"</w:body>", b"<w:p><w:r><w:t>&said;</w:t></w:r></w:p></w:body>", 1)),
             ("wide", "word/styles.xml",
              lambda data: data.replace(b"?>", b"?><!DOCTYPE w:styles>", 1)
-             .decode("utf-8").encode("utf-16"))):
+             .decode("utf-8").encode("utf-16")),
+            ("header", "word/header9.bin", None)):
         folder = os.path.join(work, name)
         os.makedirs(folder)
         with zipfile.ZipFile(os.path.join(FIXTURES, "metadata.docx")) as source, \
@@ -12649,6 +12652,11 @@ def case_word_document_type(work):
             for info in source.infolist():
                 data = source.read(info)
                 out.writestr(info, change(data) if info.filename == part else data)
+            if change is None:
+                out.writestr(part, b'<?xml version="1.0"?><!DOCTYPE w:hdr [<!ENTITY said '
+                                   b'"entitys-word">]><w:hdr>&said;</w:hdr>')
+                with open(place(folder, "conversion.yaml"), "w") as fh:
+                    fh.write("targets:\n  copy:\n    format: source\n")
         result = convert(folder, fixtures=())
         written = [os.path.join(here, f) for here, _, files in os.walk(folder) for f in files
                    if not f.endswith(".docx")]
@@ -12673,6 +12681,9 @@ def case_word_document_type(work):
          lambda: stopped("entity", "word/document.xml")),
         ("and so does one whose styles declare one in UTF-16",
          lambda: stopped("wide", "word/styles.xml")),
+        ("and one whose header, under a name of another kind, declares one, before its "
+         "source target's copy holds it",
+         lambda: stopped("header", "word/header9.bin")),
     ]
 
 

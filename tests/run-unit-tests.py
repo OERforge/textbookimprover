@@ -30936,8 +30936,12 @@ def check_word_document_types():
     UTF-8 and as UTF-16 and UTF-32 in either byte order, which Pandoc 3.15
     reads, and nothing else taken for it; in every XML part and in the
     part _rels/.rels names as the document whatever its name, found as
-    loosely as a reader may find it, and not in a picture's file, where a
-    drawing's own may stand; a file refused too where its relationships
+    loosely as a reader may find it; in a part of any other name that
+    begins as XML does, a header, a font, or a file among the pictures,
+    which a copy would hold as it is, but not in an SVG picture, where a
+    drawing's own may stand, nor in a web page that says only which HTML
+    it is, which Word can be given in a file to take in; a file refused
+    too where its relationships
     can't be read or name a document it doesn't hold, and many parts
     under one place found in time; by a run's reading
     (repaired_copy), which writes nothing then, by a copy's remediation,
@@ -30976,7 +30980,7 @@ def check_word_document_types():
         b"<! DOCTYPE a>", "<w:t>&lt;!DOCTYPE</w:t>".encode("utf-16-le"))]
     document = with_type(parts["word/document.xml"])
     renamed_rels = parts["_rels/.rels"].replace(b'Target="word/document.xml"',
-                                                b'Target="/word/main.dat"')
+                                                b'Target="/word/main.svg"')
     named = [typed({"word/document.xml": document}),
              typed({"word/styles.xml": with_type(parts["word/styles.xml"])
                     .decode("utf-8").encode("utf-16")}),
@@ -30984,13 +30988,31 @@ def check_word_document_types():
                  parts["word/_rels/document.xml.rels"])}),
              typed({"customXml/item1.xml": with_type(parts["customXml/item1.xml"],
                                                      b"<!doctype item>")}),
-             typed({"_rels/.rels": renamed_rels, "word/main.dat": document},
+             typed({"_rels/.rels": renamed_rels, "word/main.svg": document},
                    gone=("word/document.xml",)),
-             typed({"_rels/.rels": renamed_rels, "word/main.dat": parts["word/document.xml"]},
+             typed({"_rels/.rels": renamed_rels, "word/main.svg": parts["word/document.xml"]},
                    gone=("word/document.xml",)),
              typed({"word/media/drawn.svg": b'<?xml version="1.0"?><!DOCTYPE svg PUBLIC '
                     b'"-//W3C//DTD SVG 1.1//EN" "svg11.dtd"><svg/>'}),
              typed({})]
+    # Parts of other names, which a copy would hold as they are.
+    entity = b'[<!ENTITY said "dummy">]>'
+    other = {name: typed({name: data}) for name, data in {
+        "word/header9.bin": b"\n <!DOCTYPE w:hdr " + entity + b"<w:hdr>&said;</w:hdr>",
+        "word/fonts/font9.odttf": b"<!DOCTYPE a><a/>",
+        "word/media/drawn.png": "\ufeff<!DOCTYPE svg><svg/>".encode("utf-16-le"),
+        "word/media/drawn.svg": b"<!DOCTYPE svg " + entity + b"<svg>&said;</svg>",
+        "word/media/image9.png": b"\x89PNG\r\n\x1a\n<!DOCTYPE a>",
+        "word/chunk1.html": b"<!DOCTYPE html>\n<html><body>dummy</body></html>",
+        "word/chunk2.htm": b'<!doctype HTML PUBLIC "-//W3C//DTD HTML 4.01//EN">\n<html></html>',
+        "word/chunk3.xhtml": b'<?xml version="1.0"?>\n<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML '
+        b'1.0 Strict//EN"\n "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html/>',
+        "word/chunk4.html": b'<!DOCTYPE html SYSTEM "about:legacy-compat"><html></html>',
+        "word/chunk5.html": b"<!DOCTYPE html " + entity + b"<html>&said;</html>",
+        "word/chunk6.html": b'<!DOCTYPE html SYSTEM "dummy.dtd"><html></html>',
+        "word/chunk7.html": b"<!DOCTYPE html><!DOCTYPE a " + entity + b"<html></html>",
+        "word/chunk8.xml": b"<!DOCTYPE html><html/>"}.items()}
+    otherwise = sorted(name.split("/")[-1] for name, found_in in other.items() if found_in)
     source = written("typed.docx", {"word/document.xml": document.replace(
         b"</w:body>", b"<w:p><w:r><w:t>&said;</w:t></w:r></w:p></w:body>", 1)})
     copy = os.path.join(work, "repaired.docx")
@@ -31011,7 +31033,9 @@ def check_word_document_types():
     large = b"<w:p><w:r><w:t>dummy</w:t></w:r></w:p>" * 500000
     # The part read as the document, found as loosely as Pandoc may find
     # it: each got a declared document type into a page past the first
-    # form of the refusal (measured, 2026-12-21, Pandoc 3.15).
+    # form of the refusal (measured, 2026-12-21, Pandoc 3.15). Each is
+    # stored as an SVG picture would be, whose own document type is passed
+    # over, so that what finds it is that a relationship names it.
     office = b"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
     relationship = b'<Relationship Id="rIdX" Type="%s" Target="%s"/>'
 
@@ -31034,45 +31058,45 @@ def check_word_document_types():
     loosely = [
         # A first relationship whose type only ends as the document's, to
         # a plain part; the next, the type itself, to the typed one.
-        refusal({"word/a.dat": plain, "word/b.dat": document, "_rels/.rels": rels(
-            relationship % (b"http://example.org/x/relationships/officeDocument", b"word/a.dat"),
-            relationship % (office, b"word/b.dat"))}),
+        refusal({"word/a.svg": plain, "word/b.svg": document, "_rels/.rels": rels(
+            relationship % (b"http://example.org/x/relationships/officeDocument", b"word/a.svg"),
+            relationship % (office, b"word/b.svg"))}),
         # The document stored under a name written another way.
         refusal({"word/./main.dat": document,
-                 "_rels/.rels": rels(relationship % (office, b"word/main.dat"))}),
-        refusal({"word/main.dat": document,
-                 "_rels/.rels": rels(relationship % (office, b"./word/main.dat"))}),
+                 "_rels/.rels": rels(relationship % (office, b"word/main.svg"))}),
+        refusal({"word/main.svg": document,
+                 "_rels/.rels": rels(relationship % (office, b"./word/main.svg"))}),
         # The relationships stored so.
-        refusal({"./_rels/.rels": rels(relationship % (office, b"word/main.dat")),
-                 "word/main.dat": document}, gone=("word/document.xml", "_rels/.rels")),
+        refusal({"./_rels/.rels": rels(relationship % (office, b"word/main.svg")),
+                 "word/main.svg": document}, gone=("word/document.xml", "_rels/.rels")),
         # An XML part whose name ends as one only by its place.
         refusal({"word/extra.XML/.": document}, gone=()),
         # A part a relationship of another type names: which type a reader
         # takes for the document's is the reader's to say.
-        refusal({"word/main.dat": plain, "word/other.dat": document, "_rels/.rels": rels(
-            relationship % (office, b"word/main.dat"),
-            relationship % (b"http://example.org/other", b"word/other.dat"))}),
+        refusal({"word/main.svg": plain, "word/other.svg": document, "_rels/.rels": rels(
+            relationship % (office, b"word/main.svg"),
+            relationship % (b"http://example.org/other", b"word/other.svg"))}),
         # Relationships a strict parser refuses and Pandoc reads: an
         # attribute under a prefix nothing declares, an encoding nobody
         # has, and one that isn't the bytes'.
-        refusal({"word/main.dat": document, "_rels/.rels": rels(
-            (relationship % (office, b"word/main.dat")).replace(b"/>", b' x:odd="1"/>'))}),
-        refusal({"word/main.dat": document, "_rels/.rels": rels(
-            relationship % (office, b"word/main.dat"),
+        refusal({"word/main.svg": document, "_rels/.rels": rels(
+            (relationship % (office, b"word/main.svg")).replace(b"/>", b' x:odd="1"/>'))}),
+        refusal({"word/main.svg": document, "_rels/.rels": rels(
+            relationship % (office, b"word/main.svg"),
             head=b'<?xml version="1.0" encoding="x-none-such"?>')}),
-        refusal({"word/main.dat": document, "_rels/.rels": rels(
-            relationship % (office, b"word/main.dat"),
+        refusal({"word/main.svg": document, "_rels/.rels": rels(
+            relationship % (office, b"word/main.svg"),
             head=b'<?xml version="1.0" encoding="IBM037"?>')}),
         # A document's relationship that names no part the file holds.
-        refusal({"word/main.dat": plain,
-                 "_rels/.rels": rels(relationship % (office, b"word/gone.dat"))}),
+        refusal({"word/main.svg": plain,
+                 "_rels/.rels": rels(relationship % (office, b"word/gone.svg"))}),
         # And those that declare nothing: the fixture, a plain document
         # under another name, and one named with percent escapes.
         refusal({}, gone=()),
-        refusal({"word/main.dat": plain,
-                 "_rels/.rels": rels(relationship % (office, b"word/main.dat"))}),
-        refusal({"word/my main.dat": plain,
-                 "_rels/.rels": rels(relationship % (office, b"word/my%20main.dat"))})]
+        refusal({"word/main.svg": plain,
+                 "_rels/.rels": rels(relationship % (office, b"word/main.svg"))}),
+        refusal({"word/my main.svg": plain,
+                 "_rels/.rels": rels(relationship % (office, b"word/my%20main.svg"))})]
     # Thirty-two thousand parts stored under one place, the same letters
     # in other case, and a relationship to each: each relationship given
     # the place's parts again, 16,000 took 18 s, the square of them
@@ -31094,8 +31118,14 @@ def check_word_document_types():
          "not a part of a file that declares none",
          lambda: named == [["word/document.xml"], ["word/styles.xml"],
                            ["word/_rels/document.xml.rels"], ["customXml/item1.xml"],
-                           ["word/main.dat"], [], [], []]
+                           ["word/main.svg"], [], [], []]
          or fail(repr(named))),
+        ("and a part of any other name that begins as XML does: a header, a font, and a file "
+         "among the pictures that isn't an SVG; not an SVG picture's own document type, "
+         "whatever it declares, nor a web page's that only says which HTML it is",
+         lambda: otherwise == ["chunk5.html", "chunk6.html", "chunk7.html", "chunk8.xml",
+                               "drawn.png", "font9.odttf", "header9.bin"]
+         or fail(repr(otherwise))),
         ("a run's reading of such a file refuses it, naming the part, and writes no copy",
          lambda: read.startswith("its part word/document.xml declares a document type")
          and not os.path.exists(copy) or fail(read)),
@@ -31114,18 +31144,18 @@ def check_word_document_types():
          "under a name written another way; an XML part is one by its name's place; and a "
          "relationship of any type is taken",
          lambda: [why[:60] for why in loosely[:6]] == [
-             "its part word/b.dat declares a document type (<!DOCTYPE), wh",
+             "its part word/b.svg declares a document type (<!DOCTYPE), wh",
              "its part word/./main.dat declares a document type (<!DOCTYPE",
-             "its part word/main.dat declares a document type (<!DOCTYPE),",
-             "its part word/main.dat declares a document type (<!DOCTYPE),",
+             "its part word/main.svg declares a document type (<!DOCTYPE),",
+             "its part word/main.svg declares a document type (<!DOCTYPE),",
              "its part word/extra.XML/. declares a document type (<!DOCTYP",
-             "its part word/other.dat declares a document type (<!DOCTYPE)"]
+             "its part word/other.svg declares a document type (<!DOCTYPE)"]
          or fail(repr(loosely[:6]))),
         ("a file whose relationships can't be read here, or name a document it doesn't hold, "
          "is refused, saying so, and one that declares nothing isn't",
          lambda: all(why.startswith("its part _rels/.rels, which names the part to read as its "
                                     "document, isn't well-formed XML (") for why in loosely[6:9])
-         and loosely[9] == "its part _rels/.rels names word/gone.dat as its document, and it "
+         and loosely[9] == "its part _rels/.rels names word/gone.svg as its document, and it "
                            "holds no part of that name"
          and loosely[10:] == ["", "", ""] or fail(repr(loosely[6:]))),
         ("thirty-two thousand parts stored under one place, each named by a relationship, "

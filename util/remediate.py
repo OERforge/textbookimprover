@@ -121,6 +121,13 @@ def main(argv=None):
         elif ext.lower() == ".md":
             counts = mdremediate.remediate(path, out, page_alts, links, [], args.language)
         elif ext.lower() == ".pptx":
+            try:                # as a run reads a deck before it writes its copy
+                pptxparse.read(path)
+            except Exception as exc:
+                print(f"remediate: {path} can't be read as a PowerPoint deck: {exc}; not copied",
+                      file=sys.stderr)
+                failed += 1
+                continue
             problems = []
             counts = pptxremediate.remediate(path, out, deck_alts, deck_tables, slide_titles,
                                              args.language, orders=slide_orders,

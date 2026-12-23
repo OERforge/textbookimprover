@@ -1738,21 +1738,22 @@ READ_PARTS = ("word/document.xml", "word/footnotes.xml", "word/endnotes.xml",
 
 def typed_parts(parts):
     """The names of those of parts, {a Word file's member: its bytes},
-    that declare a document type (xmltext.declares_type), sorted: every
-    XML part (.xml or .rels), and each part the package's relationships
-    may name as the document (package_documents), which Pandoc's reader
-    reads whatever its name (getDocumentXmlPath, Readers/Docx/Parse.hs,
-    read at 3.15). Word writes none. A document type declares entities,
-    which a parser puts in place of their names: Pandoc put an internal
-    entity's text in a page from such a file under 3.14 and 3.15, and 3.15
-    read twenty million characters an entity made of a declaration of
-    eight megabytes, in 1.4 seconds, where it stops at ten million nested;
-    an entity naming a file stops both, the file not read (measured,
-    2026-12-17 and 18). So a run refuses such a file before Pandoc reads
+    that declare a document type, sorted: every XML part (.xml or .rels),
+    and any other that begins as XML does, a header under another name or
+    a font, which a source target's copy would hold as it is, but an SVG
+    picture and a web page (xmltext.typed_member); and each part the
+    package's relationships may name as the document (package_documents),
+    which Pandoc's reader reads whatever its name (getDocumentXmlPath,
+    Readers/Docx/Parse.hs, read at 3.15). Word writes none. A document
+    type declares entities, which a parser puts in place of their names:
+    Pandoc put an internal entity's text in a page from such a file under
+    3.14 and 3.15, and 3.15 read twenty million characters an entity made
+    of a declaration of eight megabytes, in 1.4 seconds, where it stops at
+    ten million nested; an entity naming a file stops both, the file not
+    read (measured, 2026-12-17 and 18). So a run refuses such a file before Pandoc reads
     it, as it refuses a part that isn't XML, and its own reading of the
     parts never meets one."""
-    named = {name for name, data in parts.items()
-             if _place(name).endswith((".xml", ".rels")) and xmltext.declares_type(data)}
+    named = {name for name, data in parts.items() if xmltext.typed_part(name, data)}
     named.update(name for name in package_documents(parts)[0]
                  if xmltext.declares_type(parts[name]))
     return sorted(named)
@@ -1765,9 +1766,7 @@ def refuse_typed(parts):
     (package_documents), since that part could then declare one unseen."""
     typed = typed_parts(parts)
     if typed:
-        raise ValueError(f"its part {typed[0]} declares a document type (<!DOCTYPE), which "
-                         "Word never writes and whose entities a reader would put in place of "
-                         "their names")
+        raise ValueError(xmltext.type_refused("its part " + typed[0], "Word"))
     why = package_documents(parts)[1]
     if why:
         raise ValueError(why)

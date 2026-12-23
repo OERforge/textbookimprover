@@ -5180,6 +5180,111 @@ def case_ill_formed_parts(work):
         result.stderr[-400:]
 
 
+def case_document_type(work):
+    """A deck a part of which declares a document type, whose entity a
+    parser puts in place of its name, is refused before a part of it is
+    parsed, naming the part: by a run, which writes no page and no copy;
+    by util/remediate.py, which says so, copies nothing, and goes on to
+    the next; and by the audit, as a finding. The part is a slide, the
+    deck's properties, one under a name no XML part has, and a slide its
+    relationships name among the pictures; and a picture's own document
+    type, an SVG's that declares an entity as a drawing program can, is
+    no reason to refuse a deck. The entity is a word."""
+    said = b'<!DOCTYPE p:sld [<!ENTITY said "entitys-word">]>'
+
+    def changed(folder, name, change):
+        """clean_deck with its parts, {name: bytes}, changed."""
+        made = clean_deck(os.path.join(work, "made.pptx"))
+        with zipfile.ZipFile(made) as z:
+            parts = {n: z.read(n) for n in z.namelist()}
+        change(parts)
+        path = place(folder, name)
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            for n, data in parts.items():
+                z.writestr(n, data)
+        return path
+
+    def typed(data):
+        at = data.index(b"?>") + 2 if data.startswith(b"<?xml") else 0
+        return data[:at] + said + data[at:].replace(b"The Course", b"&said;").replace(
+            b"A Deck", b"&said;")
+
+    def slide(parts):
+        parts["ppt/slides/slide1.xml"] = typed(parts["ppt/slides/slide1.xml"])
+
+    def properties(parts):
+        parts["docProps/core.xml"] = typed(parts["docProps/core.xml"])
+
+    def other_name(parts):
+        parts["ppt/fonts/font1.fntdata"] = b"  " + said + b"<a>&said;</a>"
+
+    def among_pictures(parts):
+        parts["ppt/media/slide1.svg"] = typed(parts.pop("ppt/slides/slide1.xml"))
+        parts["ppt/media/_rels/slide1.svg.rels"] = parts.pop("ppt/slides/_rels/slide1.xml.rels")
+        rels = "ppt/_rels/presentation.xml.rels"
+        parts[rels] = parts[rels].replace(b"slides/slide1.xml", b"media/slide1.svg")
+
+    def drawing(parts):
+        parts["ppt/media/drawn.svg"] = b'<?xml version="1.0"?>' + said.replace(b"p:sld", b"svg") \
+            + b'<svg xmlns="http://www.w3.org/2000/svg"><title>&said;</title></svg>'
+    bad = place(work, "bad")
+    project(bad)
+    with open(place(bad, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  copy:\n    format: source\n  pages:\n    format: html\n")
+    for name, change in (("slide", slide), ("properties", properties), ("other", other_name),
+                         ("pictured", among_pictures)):
+        changed(bad, name + ".pptx", change)
+    result = convert(bad, "--quick")
+    held = []
+    for here, _, files in os.walk(os.path.join(bad, "output")):
+        for name in files:
+            with open(os.path.join(here, name), "rb") as fh:
+                data = fh.read()
+            if b"entitys-word" in data or name.endswith((".pptx", ".html")):
+                held.append(name)
+    refusals = [("slide", "its part ppt/slides/slide1.xml"),
+                ("properties", "its part docProps/core.xml"),
+                ("other", "its part ppt/fonts/font1.fntdata"),
+                ("pictured", "one of its parts")]
+    yield "a deck whose slide, whose properties, or a part of another name declares a document " \
+        "type isn't read, the run naming the part, and nor is one whose slide stands among its " \
+        "pictures", \
+        result.returncode != 0 and "Traceback" not in result.stderr and all(
+            f"{name}.pptx couldn't be read as a PowerPoint deck: {part} declares a document type "
+            "(<!DOCTYPE), which PowerPoint never writes" in result.stderr
+            for name, part in refusals), result.stderr[-900:]
+    yield "and the entity's word is in no file the run wrote, no page and no copy among them", \
+        held == [], held
+    plain = clean_deck(os.path.join(work, "plain.pptx"))
+    given = [place(bad, name + ".pptx") for name, _part in refusals] + [plain]
+    copies = os.path.join(work, "copies")
+    tool = subprocess.run([sys.executable, os.path.join(ROOT, "util", "remediate.py"), *given,
+                           "--out", copies], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    yield "util/remediate.py says so of each, copies none, and copies the next", \
+        tool.returncode == 1 and "Traceback" not in tool.stderr \
+        and tool.stderr.count("can't be read as a PowerPoint deck: ") == 4 \
+        and tool.stderr.count("; not copied") == 4 and os.listdir(copies) == ["plain.pptx"], \
+        tool.stderr[-900:]
+    audit = subprocess.run([sys.executable, os.path.join(BIN, "audit.py"), *given[:4], "-o",
+                            os.path.join(work, "audit"), "--quick"], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL)
+    found = rows_of(os.path.join(work, "audit", "audit.csv"))
+    yield "and the audit reports each as one that can't be read, and nothing else of it", \
+        len(found) == 4 and all(r[1] == "source-unreadable" and "declares a document type" in r[2]
+                                for r in found) and "entitys-word" not in repr(found), \
+        (found, audit.stderr[-400:])
+    good = place(work, "good")
+    project(good)
+    with open(place(good, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  copy:\n    format: source\n")
+    changed(good, "drawn.pptx", drawing)
+    result = convert(good, "--quick")
+    yield "a deck that holds an SVG picture with a document type of its own is read and copied", \
+        result.returncode == 0 and os.path.isfile(place(good, "copy", "drawn.pptx")), \
+        result.stderr[-600:]
+
+
 def pptx_pandoc_ok():
     """Whether a deck written in Markdown can be written as PowerPoint here:
     Pandoc 3.10.1 or later (convert.py's PPTX_PANDOC)."""
@@ -7817,6 +7922,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("a converted deck's PDF and presentation", case_converting_more),
          ("a deck rebuilt on a template", case_rebuild),
          ("a deck or a template with a part that isn't well-formed XML", case_ill_formed_parts),
+         ("a deck with a part that declares a document type", case_document_type),
          ("the round trip", case_round_trip),
          ("the title slide as LibreOffice saves one", case_saved_title),
          ("a deck with no title slide titled by its first slide's", case_untitled_deck_title),

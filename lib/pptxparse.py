@@ -184,7 +184,11 @@ def encode_part(text, encoding=(b"", "utf-8")):
 def parse_xml(data, problems=None):
     """An element tree from a part's bytes, declaring a tolerated prefix
     on the root when the part uses it undeclared. problems, a list, is
-    told which prefixes were."""
+    told which prefixes were. Raises ValueError for a part that declares a
+    document type: a deck's relationships name its slides whatever their
+    names, a picture's among them, which read() passes over."""
+    if xmltext.declares_type(data):
+        raise ValueError(xmltext.type_refused("one of its parts", "PowerPoint"))
     try:
         return ET.fromstring(data)
     except ET.ParseError as exc:
@@ -1099,12 +1103,24 @@ def _placeholder_boxes(zf, part, parent=None):
 
 
 def read(path):
-    """A Deck from a .pptx file. Raises ValueError where one of its XML
-    parts isn't well-formed XML (ill_formed_part), but its properties
+    """A Deck from a .pptx file. Raises ValueError where one of its parts
+    declares a document type (xmltext.typed_member), and where one of its
+    XML parts isn't well-formed XML (ill_formed_part), but its properties
     (core.xml), which are read as XML alone, and are told of as malformed
-    where they don't parse."""
+    where they don't parse.
+
+    A document type declares entities, which a parser puts in place of
+    their names: a slide that declared one had its text on the deck's
+    page, and the deck's copy kept the declaration for the next program to
+    read (measured, 2026-12-22, the entity a word). PowerPoint writes
+    none, so such a deck is refused before a part of it is parsed, as a
+    Word file is (docxrepair.typed_parts). Every reader and writer of a
+    deck here reads it through this first."""
     deck = Deck(path)
     with zipfile.ZipFile(path) as zf:
+        typed = xmltext.typed_member(zf, source=True)
+        if typed:
+            raise ValueError(xmltext.type_refused("its part " + typed, "PowerPoint"))
 
         def part_xml(part):
             problems = []

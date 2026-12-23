@@ -20,6 +20,7 @@ for the second takes a tag ending "/>" as the whole element.
 Copyright 2026 Robert Szarka
 """
 
+import contextlib
 import itertools
 import posixpath
 import re
@@ -81,6 +82,13 @@ def declares_type(data):
     return bool(DOCUMENT_TYPE.search(data))
 
 
+def type_refused(part, program):
+    """Why a file is refused for a part that declares a document type,
+    program being the one whose files hold none."""
+    return (f"{part} declares a document type (<!DOCTYPE), which {program} never writes and "
+            "whose entities a reader would put in place of their names")
+
+
 # More of a part than a document type passed over below can take, which is
 # also more than a "<!DOCTYPE" in UTF-32: a declaration is judged only
 # with this much of the part after its first byte, or the part's end.
@@ -95,6 +103,11 @@ _MARKUP = re.compile(rb"(?:\xef\xbb\xbf|\x00\x00\xfe\xff|\xff\xfe|\xfe\xff)?[\x0
 _SVG_NAMED = re.compile(
     rb"""<!DOCTYPE\s{1,20}svg(?:\s{1,20}(?:SYSTEM|PUBLIC\s{1,20}(["'])[\w\s./-]{0,100}\1)"""
     rb"""\s{1,20}(["'])https?://www\.w3\.org/[\w./-]{0,200}\2)?\s{0,20}>""")
+# That of a web page that only says which HTML it is, bounded the same way.
+_PAGE_NAMED = re.compile(
+    rb"""<!DOCTYPE\s{1,20}html(?:\s{1,20}(?:SYSTEM|PUBLIC\s{1,20}(["'])[\w\s./-]{0,100}\1)"""
+    rb"""(?:\s{1,20}(["'])(?:https?://www\.w3\.org/[\w./-]{0,200}|about:legacy-compat)\2)?)?"""
+    rb"""\s{0,20}>""", re.IGNORECASE)
 
 
 def _member_name(name):
@@ -120,7 +133,29 @@ def _type_declared(pieces, passed=None):
     return False
 
 
-def typed_member(zf):
+def _typed(name, pieces, source):
+    """Whether pieces, the bytes in turn of a zip's member of that name,
+    declare a document type, by the rule typed_member gives."""
+    name = _member_name(name)
+    if name.endswith((".xml", ".rels")):
+        return _type_declared(pieces)
+    drawing = name.endswith(".svg")
+    if drawing and source:
+        return False
+    first = next(pieces, b"")
+    if not _MARKUP.match(first):
+        return False
+    return _type_declared(itertools.chain((first,), pieces),
+                          _SVG_NAMED if drawing else _PAGE_NAMED if source else None)
+
+
+def typed_part(name, data):
+    """typed_member's rule for one member of a book's own file, its bytes
+    given whole."""
+    return _typed(name, iter((data,)), True)
+
+
+def typed_member(zf, source=False):
     """The name of the first member of the zip zf, a Word or PowerPoint
     file, that declares a document type, or None. Each is read a piece at
     a time (bags.member_pieces), so none is held whole, and one that holds
@@ -138,18 +173,19 @@ def typed_member(zf):
     XML does, and are passed over. An SVG picture is XML, and one a
     drawing program wrote often names its document type: it's passed where
     that only says which SVG it is (_SVG_NAMED), and not where it declares
-    an entity or anything else, or names another file to read."""
+    an entity or anything else, or names another file to read.
+
+    source is for a book's own Word file or deck, which holds what its
+    author put in it. An SVG picture is passed there whatever its document
+    type says: a drawing program can declare entities in one, and it's a
+    picture to a run as one beside a page is, which --active-content
+    judges. And so is a web page whose document type only says which HTML
+    it is (_PAGE_NAMED), which a program that makes Word files can leave
+    in one for Word to take in (an altChunk) and nothing here reads."""
     for info in zf.infolist():
-        name = _member_name(info.filename)
-        pieces = bags.member_pieces(zf, info)
-        if not name.endswith((".xml", ".rels")):
-            first = next(pieces, b"")
-            if not _MARKUP.match(first):
-                pieces.close()
-                continue
-            pieces = itertools.chain((first,), pieces)
-        if _type_declared(pieces, _SVG_NAMED if name.endswith(".svg") else None):
-            return info.filename
+        with contextlib.closing(bags.member_pieces(zf, info)) as pieces:
+            if _typed(info.filename, pieces, source):
+                return info.filename
     return None
 
 
