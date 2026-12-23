@@ -712,23 +712,92 @@ def lines(*parts):
 def passed_on(text):
     """What another program said, its lines kept, for a message or a part
     of one (lines). What it says of a name is its own: this can't tell a
-    line break in one from the program's."""
+    line break in one from the program's. What Pandoc said goes through
+    pandoc_said, which can."""
     return _Lines(text)
 
 
-# The library's modules that write several lines of their own at once: a
-# usage message, a traceback, a warning and the code it's about.
-_OWN_LINES = {"argparse", "traceback", "warnings"}
+# How a line begins that is a message of its own in what Pandoc says: one
+# of its log ([WARNING] ...), or of a filter here ([html-raw] ...,
+# markdown-source: ...). Two spaces begin each later line of a warning.
+_PANDOC_OWN = ("[", "  ", "markdown-source: ", "media-extensions: ")
 
 
-def _library_wrote():
-    """Whether what's being written comes from one of them: the caller of
-    the stream's write is one, print being no frame of its own."""
+def pandoc_lines():
+    """A function that gives each line Pandoc says as a run shows it: as
+    it is, up to and with the first that begins no message of its log's
+    or a filter's, which begins the words it stops with, and two spaces
+    in after that, as Pandoc itself writes each line of a warning but the
+    first. Pandoc names the file it's reading as it was given it, so in
+    those words a line break in a file's name began a line: a page whose
+    metadata it couldn't read, and LaTeX it stopped on, each named with
+    one, had a run say a line that was all the name's (measured,
+    2026-12-23, Pandoc 3.15). Nothing a name holds begins a line so: a
+    filter's line is one line (bin/messages.lua), and the first line of
+    what Pandoc stops with begins with Pandoc's own words."""
+    stopping = []
+
+    def as_shown(line):
+        if not line.strip():
+            return line
+        if stopping:
+            return "  " + line
+        if not line.startswith(_PANDOC_OWN):
+            stopping.append(True)
+        return line
+    return as_shown
+
+
+def pandoc_said(text):
+    """What Pandoc said, captured, for a message or a part of one: its
+    lines kept, as passed_on keeps them, each as pandoc_lines gives it."""
+    as_shown = pandoc_lines()
+    return _Lines("\n".join(as_shown(line) for line in text.split("\n")))
+
+
+# What Python before 3.11 writes at once between two exceptions of a
+# traceback, itself and not through the traceback module.
+_BETWEEN = ("\nThe above exception was the direct cause of the following exception:\n\n",
+            "\nDuring handling of the above exception, another exception occurred:\n\n")
+
+
+def _library_lines(text):
+    """text as a message's stream writes it where one of the library's
+    modules writes several lines of its own at once, a traceback, a usage
+    message, or a warning and the code it's about, or None where the
+    caller of the stream's write is none of them (print is no frame of
+    its own). The module's own line breaks are kept. One in the words it
+    was given is shown as its escape, as in any message: an exception's
+    words, a usage error's, and a warning's can each hold a file's name,
+    and what came after a line break in one was a line of its own
+    (measured, 2026-12-23)."""
+    if text in _BETWEEN:
+        return text
     try:
         caller = sys._getframe(2)
     except ValueError:      # the interpreter's own, a piece of a line at a time
-        return False
-    return caller.f_globals.get("__name__") in _OWN_LINES
+        return None
+    module = caller.f_globals.get("__name__")
+    if module == "traceback":
+        # A frame's lines begin two spaces in, an exception group's too,
+        # and the words between two exceptions begin with a line break.
+        # What's left is an exception's kind and what it says.
+        if text.startswith(("  ", "\n")):
+            return text
+    elif module == "argparse":
+        # A usage or a help message is the parser's own lines. What error
+        # was given, it says through exit, after the usage.
+        said_by = caller.f_back
+        if said_by is None or said_by.f_code.co_name != "exit":
+            return text
+    elif module == "warnings":
+        # The warning, and then the line of code it's about, two spaces in.
+        warning, _, code = text[:-1].rpartition("\n")
+        if code.startswith("  "):
+            return _one_line(warning) + "\n" + code + text[-1]
+    else:
+        return None
+    return _one_line(text[:-1]) + text[-1]
 
 
 class _Messages:
@@ -755,9 +824,8 @@ class _Messages:
     def write(self, text):
         # Standard output that holds no messages, on a terminal: a list, a
         # table, or a document, whose lines are its own.
-        if not self._line_ends and "\n" in text[:-1] and not isinstance(text, _Lines) \
-                and not _library_wrote():
-            text = _one_line(text[:-1]) + text[-1]
+        if not self._line_ends and "\n" in text[:-1] and not isinstance(text, _Lines):
+            text = _library_lines(text) or _one_line(text[:-1]) + text[-1]
         # A command a run echoes ("+ pandoc ...") is run in another
         # folder, and is printed as it was run.
         if self._inside is not None and not text.startswith("+ "):

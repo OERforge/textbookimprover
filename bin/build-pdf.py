@@ -1159,7 +1159,7 @@ def metadata_of(path, folder):
                             text=True, cwd=folder)
     if result.returncode != 0:
         sys.exit(projectpaths.lines(f"pandoc could not read {path}:",
-                                    projectpaths.passed_on(result.stderr)))
+                                    projectpaths.pandoc_said(result.stderr)))
     try:
         return pandocrun.loads(result.stdout).get("meta", {})
     except pandocrun.TooDeep:

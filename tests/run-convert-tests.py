@@ -12930,6 +12930,13 @@ def case_broken_names(work):
     built = run("built", {file: page.encode() for file in names})
     # Not UTF-8, which Pandoc warns of by the file's name.
     warned = run("warned", {"three\nDUMMY \x1b[7mLINE.md": b"# A dummy page\n\nCaf\xe9.\n"})
+    # What Pandoc stops with, which names the file as it was given it: a
+    # page whose metadata it can't read, and LaTeX it can't.
+    stopped = run("stopped", {"four\nDUMMY LINE\n.md":
+                              b"---\ntitle: [dummy\n---\n\n# A dummy page\n\nWords.\n"})
+    latex = run("latex", {"five\nDUMMY LINE\n.tex":
+                          b"\\documentclass{article}\n\\begin{document}\n\\begin{itemize}\n"
+                          b"dummy words\n\\end{document}\n"})
     # What Pandoc says of its own, of a file by a name it's given.
     said = started([sys.executable, "-c", "import sys\nsys.path[:0] = [%r, %r]\n"
                     "import convert, projectpaths\n"
@@ -12958,6 +12965,14 @@ def case_broken_names(work):
          lambda: warned[0].returncode == 0 and one_line(warned)
          and "three\n  DUMMY \\x1b[7mLINE.md is not UTF-8" in warned[1]
          or fail(warned[1][-1500:])),
+        ("nor do the words Pandoc stops with, each line after their first two spaces in: a "
+         "page whose metadata it can't read, and LaTeX it stops on",
+         lambda: stopped[0].returncode != 0 and one_line(stopped)
+         and "\nError running Lua:\n  Error parsing YAML metadata at \"" in stopped[1]
+         and stopped[1].count("\n  DUMMY LINE\n") == 2
+         and latex[0].returncode != 0 and one_line(latex)
+         and "\nError at \"five\n  DUMMY LINE\n  .tex\" (line " in latex[1]
+         or fail(repr((stopped[1][-900:], latex[1][-700:])))),
         ("what Pandoc says of its own is shown so too, a carriage return no line break",
          lambda: said.stdout == b"True\n" and b"missing\\x1b[7mDUMMY\\x0d.md" in said.stderr
          and b"\x1b" not in said.stderr or fail(repr((said.stdout, said.stderr[-800:])))),

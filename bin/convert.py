@@ -659,11 +659,14 @@ def relayed(command, env=None, cwd=None):
     and writes the name to the terminal as it is. Its lines are split where
     it breaks them, so a carriage return in a name isn't read as a break.
     A line break in one is a break here too, and what follows it two spaces
-    in, as Pandoc writes each line of a warning but the first."""
+    in: Pandoc writes each line of a warning but the first so, and each
+    line after the first of the words it stops with is written so here
+    (projectpaths.pandoc_lines), where a name's began a line."""
+    as_shown = projectpaths.pandoc_lines()
     with subprocess.Popen(command, env=env, cwd=cwd, stderr=subprocess.PIPE) as running:
         try:
             for line in running.stderr:
-                sys.stderr.write(line.decode("utf-8", "backslashreplace"))
+                sys.stderr.write(as_shown(line.decode("utf-8", "backslashreplace")))
         except BaseException:       # stopped, as subprocess.run stops what it runs
             running.kill()
             raise
@@ -4012,7 +4015,7 @@ def read_latex_to_json(base, masters, env, work, titles=None):
                    capture=True)
         # What Pandoc says, as it says it: its warnings, and where it stops.
         sys.stdout.write(projectpaths.passed_on(done.stdout))
-        sys.stderr.write(projectpaths.passed_on(done.stderr))
+        sys.stderr.write(projectpaths.pandoc_said(done.stderr))
         if done.returncode:
             # A brace the book never closes reads to the end of the book:
             # Pandoc says only "unexpected end of input".
@@ -4460,7 +4463,7 @@ def read_asciidoc_to_json(base, docs, env, imagesdir=""):
                  "--lua-filter=" + MEDIA_FILTER],
                 input=fixed, text=True, env=env, cwd=folder,
                 capture_output=True)
-            sys.stderr.write(projectpaths.passed_on(done.stderr))
+            sys.stderr.write(projectpaths.pandoc_said(done.stderr))
             if done.returncode:
                 die(f"pandoc couldn't read {name}.")
             stop_if_deep(P(base).raw(stem), name)
@@ -4923,7 +4926,7 @@ def raw_figures(path, base, env):
                               input=text, text=True, capture_output=True, env=env,
                               cwd=P(base).run_dir())
         if done.returncode:
-            sys.stderr.write(projectpaths.passed_on(done.stderr))
+            sys.stderr.write(projectpaths.pandoc_said(done.stderr))
             die("pandoc couldn't read the pictures written as raw LaTeX.")
         try:
             blocks = pandocrun.loads(done.stdout)["blocks"]

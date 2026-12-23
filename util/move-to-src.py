@@ -451,7 +451,7 @@ def pandoc_names(path, reader):
                           capture_output=True, stdin=subprocess.DEVNULL)
     if done.returncode != 0:
         raise Stop(f"Pandoc couldn't read {path}: "
-                   + projectpaths.passed_on(done.stderr.decode("utf-8", "replace").strip()))
+                   + projectpaths.pandoc_said(done.stderr.decode("utf-8", "replace").strip()))
     found = []
     try:
         document = pandocrun.loads(done.stdout.decode("utf-8"))

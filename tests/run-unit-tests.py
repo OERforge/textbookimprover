@@ -17408,7 +17408,7 @@ def check_messages_one_line():
     what came after it was a line of its own in what a run said. Each way
     a program says something is run: print, a write, sys.exit, an
     exception that stops it and one it catches, argparse, a traceback, and
-    a warning."""
+    a warning, each of the last three with a name in what it says too."""
     work = scratch()
     lib = os.path.join(ROOT, "lib")
     path = os.path.join(work, "says.py")
@@ -17446,11 +17446,27 @@ def check_messages_one_line():
             "    parser = argparse.ArgumentParser(prog='says')\n"
             "    parser.add_argument('--one')\n    parser.parse_args(['--two'])\n"
             "elif how == 'warning':\n    warnings.warn('dummy')\n"
-            "elif how == 'traceback':\n    raise ValueError('dummy')\n" % (lib, BROKEN_NAME))
+            "elif how == 'traceback':\n    raise ValueError('dummy')\n"
+            "elif how == 'named-traceback':\n    raise ValueError('no file ' + NAME)\n"
+            "elif how == 'chained':\n"
+            "    try:\n        raise KeyError('dummy')\n"
+            "    except KeyError as error:\n"
+            "        raise ValueError('no file ' + NAME) from error\n"
+            "elif how == 'named-usage':\n"
+            "    parser = argparse.ArgumentParser(prog='says')\n"
+            "    parser.add_argument('--one')\n    parser.parse_args([NAME])\n"
+            "elif how == 'named-error':\n"
+            "    argparse.ArgumentParser(prog='says').error('no file ' + NAME)\n"
+            "elif how == 'help':\n"
+            "    argparse.ArgumentParser(prog='says', description='Dummy.').print_help()\n"
+            "elif how == 'named-warning':\n    warnings.warn('odd file ' + NAME)\n"
+            % (lib, BROKEN_NAME))
     env = {k: v for k, v in os.environ.items()
            if k not in ("TEXTBOOKIMPROVER_NAMED_FROM", "PYTHON_COLORS")}
     ways = ("print", "write", "ends", "lines", "nested", "caught", "joined", "formatted",
-            "exit", "exits", "refused", "passed", "usage", "warning", "traceback")
+            "exit", "exits", "refused", "passed", "usage", "warning", "traceback",
+            "named-traceback", "chained", "named-usage", "named-error", "named-warning",
+            "help")
     said = {}
     for how in ways:
         done = subprocess.run([sys.executable, path, how], capture_output=True, text=True,
@@ -17480,6 +17496,12 @@ def check_messages_one_line():
         os.close(master)
         on_terminal = got.decode("utf-8", "replace")
     shown = BROKEN_NAME.replace("\n", "\\x0a")
+    import projectpaths
+    pandoc_said = projectpaths.pandoc_said(
+        "[WARNING] a\n  DUMMY b\n[html-raw] c\nmarkdown-source: d\nmedia-extensions: e\n\n"
+        "Error at \"f\nDUMMY LINE\ng\" (line 1, column 2):\n\nunexpected h\n[WARNING] i\n"
+        "markdown-source: j\n")
+    lines_kept, as_shown = projectpaths.lines("a", "b"), projectpaths.pandoc_lines()
 
     def is_said(how, *expected):
         want = "".join(line + "\n" for line in expected)
@@ -17520,6 +17542,43 @@ def check_messages_one_line():
          lambda: on_terminal is None
          or ("ValueError: dummy" in on_terminal and "\\x1b" not in on_terminal
              and "\x1b" not in on_terminal or fail(repr(on_terminal)))),
+        ("what an exception says at a traceback's end is one line too, a line break in a "
+         "name in it shown, and the words between two exceptions are Python's own lines",
+         lambda: said["named-traceback"].startswith("Traceback (most recent call last):\n  File ")
+         and said["named-traceback"].endswith("\nValueError: no file " + shown + "\n")
+         and said["named-traceback"].count("\n") == said["traceback"].count("\n")
+         and said["chained"].endswith("\nValueError: no file " + shown + "\n")
+         and ("\nKeyError: 'dummy'\n\nThe above exception was the direct cause of the "
+              "following exception:\n\nTraceback (most recent call last):\n") in said["chained"]
+         and "\\x0a" not in said["chained"].replace(shown, "")
+         or fail(repr((said["named-traceback"], said["chained"])))),
+        ("and so is what a usage error says, the usage before it kept, and what a warning "
+         "says, the line of code after it kept; a help message keeps its lines",
+         lambda: said["help"].startswith("usage: says [-h]\n\nDummy.\n\n")
+         and "\\x0a" not in said["help"]
+         and all(said[how].startswith("usage: says") and said[how].endswith(
+             "\nsays: error: " + words + shown + "\n")
+             and "\\x0a" not in said[how].replace(shown, "")
+             for how, words in (("named-usage", "unrecognized arguments: "),
+                                ("named-error", "no file ")))
+         and said["named-usage"].count("\n") == said["usage"].count("\n")
+         and re.search(r": UserWarning: odd file " + re.escape(shown)
+                       + r"\n  warnings\.warn\('odd file ' \+ NAME\)\n$",
+                       said["named-warning"]) is not None
+         and said["named-warning"].count("\n") == said["warning"].count("\n")
+         or fail(repr((said["named-usage"], said["named-error"], said["named-warning"],
+                       said["help"])))),
+        ("of what Pandoc says, each line after the first of the words it stops with is two "
+         "spaces in, a name's among them, and a warning's lines and a filter's are as they "
+         "came",
+         lambda: pandoc_said == (
+             "[WARNING] a\n  DUMMY b\n[html-raw] c\nmarkdown-source: d\nmedia-extensions: e\n"
+             "\nError at \"f\n  DUMMY LINE\n  g\" (line 1, column 2):\n\n  unexpected h\n"
+             "  [WARNING] i\n  markdown-source: j\n")
+         and type(pandoc_said) is type(lines_kept)
+         and [as_shown(line) for line in ("pandoc: k\n", "DUMMY l\n", "\n", "  m\n")]
+         == ["pandoc: k\n", "  DUMMY l\n", "\n", "    m\n"]
+         or fail(repr(pandoc_said))),
     ]
 
 
@@ -17577,11 +17636,23 @@ def check_message_lines_given():
                         for child in node.body:
                             look(child, False, os.path.relpath(full, ROOT))
     silent = []
+    # How each line a filter says begins: one that projectpaths.pandoc_lines
+    # doesn't know for a message of its own is taken for the first of the
+    # words Pandoc stops with, and every line after it shown two spaces in.
+    import projectpaths
+    begun, strange = 0, []
     for name in sorted(os.listdir(os.path.join(ROOT, "bin"))):
         if name.endswith(".lua") and name != "messages.lua":
             with open(os.path.join(ROOT, "bin", name), encoding="utf-8") as fh:
-                if re.search(r"io\.(?:stderr|stdout)\b|\bprint\s*\(", fh.read()):
-                    silent.append(name)
+                source = fh.read()
+            if re.search(r"io\.(?:stderr|stdout)\b|\bprint\s*\(", source):
+                silent.append(name)
+            for found in re.finditer(r"\bsay\(\s*(?:\(|string\.format\(\s*)*(['\"]?)([^'\"\n]*)",
+                                     source):
+                begun += 1
+                if not found.group(1) or not found.group(2).startswith(
+                        tuple(own for own in projectpaths._PANDOC_OWN if own.strip())):
+                    strange.append(f"{name}: {found.group(0)[:50]}")
     return [
         ("no message has a line break written into it: each of its lines is given to "
          "projectpaths.lines",
@@ -17589,6 +17660,9 @@ def check_message_lines_given():
              sorted(set(wrong))))),
         ("no filter writes a message itself: bin/messages.lua writes each",
          lambda: not silent or fail(", ".join(silent))),
+        ("and each line a filter says begins as a message of its own, by what a run takes "
+         "for one in what Pandoc says",
+         lambda: begun >= 12 and not strange or fail(f"{begun} found: " + "; ".join(strange))),
     ]
 
 
