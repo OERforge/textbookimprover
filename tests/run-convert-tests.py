@@ -3966,9 +3966,12 @@ def case_organization_url(work):
             if not os.path.isfile(pdf):
                 return []
             import pypdf
+            # A page's annotations can be an indirect array, as LuaLaTeX's
+            # are: indexed, it's read where it's kept, where pypdf before
+            # 4.1, Ubuntu 24.04's, has .get() give the reference itself.
             return [annot.get_object()["/A"]["/URI"]
-                    for page in pypdf.PdfReader(pdf).pages
-                    for annot in page.get("/Annots") or []
+                    for page in pypdf.PdfReader(pdf).pages if "/Annots" in page
+                    for annot in page["/Annots"]
                     if "/A" in annot.get_object() and "/URI" in annot.get_object()["/A"]]
 
         def text():
