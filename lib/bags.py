@@ -593,10 +593,11 @@ class Members(collections.abc.Mapping):
         return len(self.names)
 
 
-def declared(archive):
-    """What reading every member of an open zip comes to, by what its
-    directory says of each: (bytes in all, the largest member's name, its
-    bytes). The directory alone is read. A name the zip gives twice is
+def declared(archive, wanted=None):
+    """What reading every member of an open zip comes to, or every member
+    whose name wanted takes, by what its directory says of each: (bytes in
+    all, the largest member's name, its bytes). The directory alone is
+    read. A name the zip gives twice is
     its last member wherever it's read by name (ZipFile.getinfo), so each
     entry counts as the larger of its own size and that member's: no
     reader that goes through the directory once, by entry or by name,
@@ -608,6 +609,8 @@ def declared(archive):
     last = {info.filename: info.file_size for info in infos}
     total, name, most = 0, "", 0
     for info in infos:
+        if wanted is not None and not wanted(info.filename):
+            continue
         size = max(info.file_size, last[info.filename])
         total += size
         if size > most:

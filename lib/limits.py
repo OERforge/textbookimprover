@@ -45,6 +45,10 @@ memory, which .wslconfig's memory= sets).
   (deck_too_large): a deck's video and photographs are as large in the
   file as they are unpacked, so a teacher's deck of a gigabyte of them
   is read, and a megabyte's file that says a gigabyte stops the run.
+  Any other zip there, a spreadsheet, an EPUB, or a .zip, in a folder of
+  the sources too, is held as a deck is, by what the strip of metadata
+  reads of it alone, its pictures, PDFs, and properties
+  (read_too_large).
 
 Memory is limited for the run itself, so every program it starts, inside
 the sandbox or not, inherits it; processor time only for the programs it
@@ -114,7 +118,8 @@ DEFAULT_PROCESS_MARGIN = 2048
 # pictures are written into each file made from it.
 DEFAULT_DOCUMENT_SIZE = 256 << 20
 # How many times its own size a deck's parts may come to before the size
-# above holds it (deck_too_large, whose words say twice).
+# above holds it (deck_too_large, whose words say twice), or what's read
+# of another zip among the sources (read_too_large).
 DECK_TIMES = 2
 # Seconds past the processor-time limit before the kernel kills a program
 # that ignores the signal it's sent first (SIGXCPU).
@@ -167,6 +172,25 @@ def document_too_large(archive, most):
             f"{bags.human_size(largest)}), more than the {bags.human_size(most)} a run reads of "
             "a Word or PowerPoint file. --max-document-size SIZE raises that, for a file you "
             "trust.")
+
+
+def read_too_large(archive, most, wanted):
+    """What a run would read whole of an open zip, the members whose names
+    wanted takes, where that's past most (--max-document-size's bytes,
+    None for no limit) and past DECK_TIMES the size of the file itself,
+    which the zip has no say in: (bytes in all, the largest member's name,
+    its bytes, the file's size), or None. The directory alone is read.
+    Both, as a deck is held (deck_too_large), and for its reason: pictures
+    hardly pack, so a zip of a book's photographs is nearly as large on
+    disk as what's read of it."""
+    if not most:
+        return None
+    import bags
+    total, name, largest = bags.declared(archive, wanted)
+    packed = os.fstat(archive.fp.fileno()).st_size
+    if total <= most or total <= DECK_TIMES * packed:
+        return None
+    return total, name if len(name) <= 120 else name[:117] + "...", largest, packed
 
 
 def deck_too_large(archive, most):

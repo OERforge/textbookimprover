@@ -32562,6 +32562,127 @@ def check_document_size():
     ]
 
 
+def check_zip_size():
+    """What a run reads of a zip among a part's sources, its pictures,
+    PDFs, and properties, held to --max-document-size where that's also
+    more than twice the file's own size (limits.read_too_large): what
+    else a zip holds isn't counted; each bound to the byte; every member
+    the strip reads is one it's counted by (metastrip.reads_member); and
+    a run stopped by such a file in a folder of the sources, each named,
+    with what to do. The padding is zeros."""
+    import bags
+    import limits
+    import metastrip
+    convert = load(os.path.join(ROOT, "bin", "convert.py"), "convert_zip_size")
+    work = scratch("zip-size-")
+
+    def written(name, members, method=zipfile.ZIP_DEFLATED):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with zipfile.ZipFile(path, "w", method) as out:
+            for member, part in members:
+                out.writestr(member, part)
+        return path
+
+    def held(path, most):
+        with zipfile.ZipFile(path) as archive:
+            return limits.read_too_large(
+                archive, most, lambda member: metastrip.reads_member(path, member))
+    zeros = bytes(60000)
+    padded = written("padded.zip", [("a/pad.PNG", zeros), ("b.pdf", bytes(100)),
+                                    ("table.csv", bytes(90000))])
+    size = os.path.getsize(padded)
+    data = written("data.zip", [("table.csv", bytes(90000))])
+    stored = written("stored.zip", [("pad.png", zeros)], zipfile.ZIP_STORED)
+    found = [held(padded, most) for most in (60099, 60100, None, 0)] \
+        + [held(data, 100), held(stored, 100)]
+    # Twice the file's size, to the byte: the file made longer by a
+    # comment, which a zip may end in.
+    sized = []
+    for more in (0, -1):
+        path = os.path.join(work, "twice.zip")
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as out:
+            out.writestr("pad.png", zeros)
+        room = 30000 + more - os.path.getsize(path)
+        with zipfile.ZipFile(path, "a") as out:
+            out.comment = b"x" * room
+        sized.append((os.path.getsize(path), held(path, 100)))
+
+    # The members strip_zip reads, against the ones counted.
+    names = ("docProps/core.xml", "docProps/app.xml", "meta.xml", "settings.xml", "content.xml",
+             "word/media/a.PNG", "b.Pdf", "c.svg", "d.csv", "e.jpeg", "folder.png/")
+    different, read = [], []
+    saved_read = bags.read_member
+
+    def member(archive, info):
+        read.append(getattr(info, "filename", info))
+        return saved_read(archive, info)
+    for name in ("t.docx", "t.XLSX", "t.odt", "t.epub", "t.zip"):
+        path = written(name, [(n, b"") for n in names])
+        read[:] = []
+        bags.read_member = member
+        try:
+            metastrip.strip_zip(path, "report", ())
+        finally:
+            bags.read_member = saved_read
+        counted = {n for n in names if metastrip.reads_member(path, n) and not n.endswith("/")}
+        if set(read) != counted:
+            different.append((name, sorted(read), sorted(counted)))
+
+    # A part's sources, in a plain folder.
+    book = os.path.join(work, "book")
+    shutil.copy(stored, written("book/data/t.zip", []))
+    for name in (".hidden.zip", "no.zip"):
+        with open(os.path.join(book, "data", name), "wb") as fh:
+            fh.write(b"dummy")
+    shutil.copy(padded, os.path.join(book, ".padded.zip"))
+    saved_say, saved_limits = convert.say, convert.LIMITS
+
+    def sources(limit):
+        said = []
+        convert.say, convert.LIMITS = said.append, limits.Limits(document_size=limit)
+        try:
+            convert.refuse_large_zips(book, "book")
+        except SystemExit as stop:
+            said.append(f"STOPPED {stop.code}")
+        finally:
+            convert.say, convert.LIMITS = saved_say, saved_limits
+        return "\n".join(str(line) for line in said)
+    left = sources(50000)
+    shutil.copy(padded, os.path.join(book, "data", "one.xlsx"))
+    shutil.copy(padded, os.path.join(book, "data", "two.EPUB"))
+    stopped, by_value, none = sources(50000), sources(limits.parse_size("59K")), sources(None)
+    return [
+        ("a zip whose pictures and PDFs unpack to more than the limit and more than twice the "
+         "file's size is found, with what they come to, the largest, and the file's size, a "
+         "table in it not counted; at a limit of what they come to, or with none, it isn't",
+         lambda: found[:4] == [(60100, "a/pad.PNG", 60000, size), None, None, None]
+         or fail(repr(found))),
+        ("a zip of a table alone passes however far it unpacks, and one as large on disk as "
+         "its picture passes",
+         lambda: found[4:] == [None, None] or fail(repr(found))),
+        ("at twice the file's size, to the byte, it passes, and in a file a byte smaller it's "
+         "found",
+         lambda: sized[0] == (30000, None) and sized[1][0] == 29999
+         and sized[1][1] == (60000, "pad.png", 60000, 29999) or fail(repr(sized))),
+        ("the members counted are the ones the strip of metadata reads, in an Office file, an "
+         "OpenDocument file, an EPUB, and a zip",
+         lambda: different == [] or fail(repr(different))),
+        ("a run is stopped by such files in a folder of the sources, each named, and told to "
+         "take them out, to change their pictures, or to give the option a value that reads "
+         "them, which does; a file that's no zip, one passed over by its name, and one as large "
+         "on disk stop nothing",
+         lambda: left == "" and by_value == "" and none == "" and all(
+             text in stopped for text in (
+                 "ERROR: data/one.xlsx: the pictures, PDFs, and properties in it unpack to 58.7 "
+                 f"KB (a/pad.PNG alone to 58.6 KB) from a file of {size} bytes.",
+                 "ERROR: data/two.EPUB: ", "Stopping: 2 file(s) ", "Nothing was converted.",
+                 "take it out of ", "put PNG or JPEG ones in their place",
+                 "--max-document-size 59K, which reads each file found, or with 0"))
+         and "STOPPED" in stopped and "hidden" not in stopped or fail(left + "|" + stopped)),
+    ]
+
+
 def check_deck_size():
     """What a deck among a book's sources may unpack to: held to
     --max-document-size only where its parts also unpack to more than
@@ -33205,6 +33326,7 @@ GROUPS = [
      check_own_zip_copy),
     ("what a Word source or a reference document may unpack to", check_document_size),
     ("what a deck among the sources may unpack to", check_deck_size),
+    ("what a run reads of a zip among the sources", check_zip_size),
     ("AGENTS.md's links and the options it names", check_agents_file),
     ("a character-set switch, found by the active-content check", check_active_charset_switch),
     ("a page's encoding as the site unpacker reads it", check_site_page_encodings),

@@ -137,7 +137,7 @@ By default the programs a run starts (Pandoc, LuaLaTeX, and the others) run in a
 
 - **--max-document-size** _SIZE_
 
-  What a Word file among the sources, or a Word or PowerPoint reference document, may unpack to in all, by what its zip says of its parts, and a deck among them that unpacks to more than twice its own size (1G, 500M; 0 for no limit); by default 256M.
+  What a Word file among the sources, or a Word or PowerPoint reference document, may unpack to in all, by what its zip says of its parts, and a deck among them, or the pictures and PDFs in another zip among them, that unpacks to more than twice the file's own size (1G, 500M; 0 for no limit); by default 256M.
 
 - **--jobs** _N_
 

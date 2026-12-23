@@ -2589,6 +2589,67 @@ def refuse_large_documents(base):
             die(f"{name}'s parts {why} Nothing was converted.")
 
 
+# How many of the files refuse_large_zips finds it names.
+LARGE_ZIPS_NAMED = 20
+
+
+def refuse_large_zips(base, part):
+    """Stop the run where a zip anywhere among the part's sources, an
+    Office file, an EPUB, or a .zip, holds pictures, PDFs, and properties
+    that unpack to more than --max-document-size and to more than twice
+    the file's own size (limits.read_too_large), by what its directory
+    says, before anything opens one: the strip of metadata reads each of
+    those whole (metastrip.strip_zip), on a project's first run and with
+    --strip-sources from the sources, and on every run from a target's
+    copy of a file a page links to. Measured, 2026-12-22: a data.zip of
+    3.1 MB holding 512 MB under a picture's name cost a run 1.1 GB of
+    memory. What else a zip holds isn't read, so it isn't counted, and a
+    data set that packs well stops nothing.
+
+    Every run asks, not a first one alone: a run that stops leaves a
+    build record, after which the next isn't a first run, and would go on.
+    Each file is named, and then what to do about them; a file that isn't
+    a zip Python can read is left for its reader to say so."""
+    import metastrip
+    import sourcestrip
+    top, sources = P(base).top(), P(base).sources(part)
+    large = []
+    for _below, path in sourcestrip.files(sources)[0]:
+        if not path.lower().endswith(metastrip.ZIP_EXTENSIONS):
+            continue
+        try:
+            with zipfile.ZipFile(path) as archive:
+                found = limits.read_too_large(
+                    archive, LIMITS.document_size,
+                    lambda member, path=path: metastrip.reads_member(path, member))
+        except bags.UNREAD_ZIP:
+            continue
+        if found:
+            large.append((os.path.relpath(path, top), found))
+    if not large:
+        return
+    for name, (total, member, largest, packed) in large[:LARGE_ZIPS_NAMED]:
+        say(f"ERROR: {name}: the pictures, PDFs, and properties in it unpack to "
+            f"{bags.human_size(total)} ({member} alone to {bags.human_size(largest)}) from a "
+            f"file of {bags.human_size(packed)}.")
+    if len(large) > LARGE_ZIPS_NAMED:
+        say(f"ERROR: and {len(large) - LARGE_ZIPS_NAMED} more such file(s).")
+    folder = os.path.relpath(sources, top)
+    where = "the book's folder" if folder == os.curdir else f"{folder}/"
+    value = limits.enough(max(found[0] for _name, found in large))
+    die(f"Stopping: {len(large)} file(s) among the part's sources hold more than the "
+        f"{bags.human_size(LIMITS.document_size)} a run reads of one, and more than twice the "
+        "file's own size. A run reads a file's pictures, PDFs, and properties whole, for the "
+        "metadata it keeps out of what it builds, so a small file that unpacks so far can use "
+        "up the machine's memory. Nothing was converted. To go on, do one of these:\n"
+        f"  - If you don't know the file, or the book doesn't need it, take it out of {where}.\n"
+        "  - If the pictures in it are BMP or TIFF, put PNG or JPEG ones in their place, which "
+        "a zip hardly packs.\n"
+        "  - If you trust it as it is, run again with "
+        f"--max-document-size {value}, which reads each file found, or with 0, which "
+        "reads any.")
+
+
 def checked_reference(target, setting, path, name, work=None, after=""):
     """Stop the run where the Word or PowerPoint file a reference
     document's setting names (docx.reference_doc, slides.reference_doc),
@@ -10939,8 +11000,9 @@ def main():
     parser.add_argument("--max-document-size", metavar="SIZE",
                         help="what a Word file among the sources, or a Word or PowerPoint "
                              "reference document, may unpack to in all, by what its zip says "
-                             "of its parts, and a deck among them that unpacks to more than "
-                             "twice its own size (1G, 500M; 0 for no limit); by default 256M")
+                             "of its parts, and a deck among them, or the pictures and PDFs in "
+                             "another zip among them, that unpacks to more than twice the "
+                             "file's own size (1G, 500M; 0 for no limit); by default 256M")
     parser.add_argument("--jobs", type=int, metavar="N",
                         help="how many LaTeX builds, or Pandoc conversions, run side by "
                              "side; by default as many as fit in three quarters of the "
@@ -11329,6 +11391,7 @@ def main():
             "Put a copy of each file in the link's place. Nothing was converted.")
     check_kinds(base)
     refuse_large_documents(base)
+    refuse_large_zips(base, PART)
 
     def before(run):
         # Outside the sandbox, where the sources can be written, once the

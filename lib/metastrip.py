@@ -972,6 +972,16 @@ def zip_problem(infos):
     return None
 
 
+def reads_member(name, member):
+    """Whether strip_zip reads the member of a zip named name: a picture,
+    a PDF, or an Office or OpenDocument file's own properties, by its
+    name, whatever it holds."""
+    lower = name.lower()
+    return member.lower().endswith(PICTURE_EXTENSIONS + (".pdf",)) \
+        or lower.endswith(OFFICE_EXTENSIONS) and member in OFFICE_PARTS \
+        or lower.endswith(ODF_EXTENSIONS) and member in ODF_PARTS
+
+
 def strip_zip(path, level, keep, own_dates=False):
     """The pictures inside a zip, and an Office file's own properties,
     stripped in place, every other member and each member's entry (name,
@@ -991,8 +1001,7 @@ def strip_zip(path, level, keep, own_dates=False):
             properties = (office and info.filename in OFFICE_PARTS) or (
                 odf and info.filename in ODF_PARTS)
             pdf = info.filename.lower().endswith(".pdf")
-            if info.is_dir() or not (properties or pdf or info.filename.lower().endswith(
-                    PICTURE_EXTENSIONS)):
+            if info.is_dir() or not reads_member(path, info.filename):
                 continue
             if info.file_size > ZIP_MEMBER_MOST:
                 rows.append((info.filename, [f"not read (larger than {ZIP_MEMBER_MOST >> 30} "

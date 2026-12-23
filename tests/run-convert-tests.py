@@ -12936,6 +12936,70 @@ def case_document_size(work):
     ]
 
 
+def case_zip_size(work):
+    """A zip in a folder of the sources, linked from a page, holding a
+    picture that unpacks to more than --max-document-size and to more
+    than twice the file's own size, stops the run, and the next run too,
+    which isn't a first one, with the file named and what to do; so does
+    --strip-sources, the sources as they were. With the value the run
+    names it's built, the zip beside its page, and one whose bulk is a
+    table is built at the lower limit. The padding is 400 KB of zeros."""
+    def folder_of(name, member):
+        folder = os.path.join(work, name)
+        os.makedirs(os.path.join(folder, "src", "book", "data"))
+        with open(os.path.join(folder, "src", "book", "one.md"), "w") as fh:
+            fh.write("# One\n\nThe [data](data/data.zip).\n")
+        with open(os.path.join(folder, "project.yaml"), "w") as fh:
+            fh.write("project:\n  identifier: org.example.zip\n  title: Zip\n")
+        with open(os.path.join(folder, "conversion.yaml"), "w") as fh:
+            fh.write("targets:\n  html:\n    format: html\n")
+        path = os.path.join(folder, "src", "book", "data", "data.zip")
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as out:
+            out.writestr(member, bytes(400 << 10))
+        return folder, path
+
+    def run(folder, *arguments):
+        return subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet",
+             *arguments], cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def built(folder):
+        return sorted(name for _here, _, files in os.walk(os.path.join(folder, "output", "html"))
+                      for name in files if name in ("one.html", "data.zip"))
+    padded, path = folder_of("padded", "map.png")
+    with open(path, "rb") as fh:
+        before = fh.read()
+    small = ("--max-document-size", "300K")
+    stops = [run(padded, *small), run(padded, *small), run(padded, "--strip-sources", *small)]
+    said = [r.stdout + r.stderr for r in stops]
+    nothing = built(padded)
+    with open(path, "rb") as fh:
+        same = fh.read() == before
+    named = re.search(r"--max-document-size (\d+K), which reads each file found", said[0])
+    raised = run(padded, "--max-document-size", named.group(1) if named else "1K")
+    raised_built = built(padded)
+    table, _path = folder_of("table", "table.csv")
+    passed = run(table, *small)
+    return [
+        ("a zip among the sources whose picture unpacks past --max-document-size and twice the "
+         "file's size stops the run, the next one, and --strip-sources, each naming it and "
+         "saying what to do, nothing built and the file as it was",
+         lambda: all(r.returncode != 0 for r in stops) and all(
+             "ERROR: src/book/data/data.zip: the pictures, PDFs, and properties in it unpack to "
+             "400.0 KB (map.png alone to 400.0 KB) from a file of " in text
+             and "take it out of src/book/." in text and "Nothing was converted." in text
+             and "Traceback" not in text for text in said)
+         and nothing == [] and same or fail(repr(nothing) + said[-1][-900:])),
+        ("with the value the run names it's read, and its page built with the zip beside it",
+         lambda: bool(named) and raised.returncode == 0
+         and raised_built == ["data.zip", "one.html"]
+         or fail(repr(raised_built) + raised.stderr[-900:])),
+        ("a zip whose bulk is a table, which no run reads, is built at the lower limit",
+         lambda: passed.returncode == 0 and built(table) == ["data.zip", "one.html"]
+         or fail(passed.stderr[-900:])),
+    ]
+
+
 def case_word_bookmarks(work):
     """A docx target keeps the bookmarks a link goes to, from its own page
     or another, and JAWS's table bookmarks, and drops the rest, which NVDA
@@ -20130,6 +20194,7 @@ CASES = [
     ("a Word reference document whose part declares a document type",
      case_reference_document_type),
     ("what a Word source or a reference document may unpack to", case_document_size),
+    ("what a run reads of a zip among the sources", case_zip_size),
     ("a docx target's bookmarks", case_word_bookmarks),
     ("a docx target's links between pages", case_word_page_links),
     ("a page's title heading, and the title page", case_title_heading),
