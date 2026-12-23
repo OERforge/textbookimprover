@@ -262,7 +262,7 @@ def zip_problem(path):
     try:
         with zipfile.ZipFile(path) as archive:
             members = [info for info in archive.infolist() if not info.is_dir()]
-    except (OSError, zipfile.BadZipFile):
+    except bags.UNREAD_ZIP:
         return None
     problem = over_limits(label, len(members), sum(info.file_size for info in members))
     if problem:

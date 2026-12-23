@@ -31479,14 +31479,17 @@ def check_reference_document_types():
 
 def check_own_zip_copy():
     """bags.own_copy, a zip written again from its members as they're read
-    here, which is what a run gives Pandoc of a book's reference document:
+    here, which is what a run gives Pandoc of a book's reference document
+    and an audit of a Word file:
     each member's name, bytes, time, and attributes as they were; of two
     zips end to end, the second's members alone, and the copy's first
     bytes its own first member's, where a reader that goes from the front
     would have read the first's; of two members of one name, the last,
     which ZipFile.getinfo gives; and a member that holds more than its zip
-    says refused, with its own checksum or its first bytes'. The members
-    hold a word each."""
+    says refused, with its own checksum or its first bytes'. And
+    bags.Members, a zip's members by name: the same ones, each read as
+    it's asked for and refused the same way. The members hold a word
+    each."""
     import bags
     work = scratch("own-copy-")
 
@@ -31535,6 +31538,15 @@ def check_own_zip_copy():
                 if checksum is not None:
                     struct.pack_into("<I", short, crc, checksum)
             past.append(copied(bytes(short)))
+    with zipfile.ZipFile(io.BytesIO(twice)) as z:
+        members = bags.Members(z)
+        by_name = len(members), sorted(members.items()), "a.xml" in members, "c.xml" in members
+    with zipfile.ZipFile(io.BytesIO(bytes(short))) as z:
+        listed = list(bags.Members(z))
+        try:
+            by_name += (listed, bags.Members(z)["a.xml"])
+        except zipfile.BadZipFile:
+            by_name += (listed, "BadZipFile")
     return [
         ("a zip written again has each member's name, bytes, time, and attributes, "
          "compressed or stored as it was",
@@ -31547,6 +31559,10 @@ def check_own_zip_copy():
         ("a zip one of whose members holds more than the zip says isn't written again, "
          "whether that member's checksum is its own or its first bytes'",
          lambda: past == ["BadZipFile"] * 4 or fail(repr(past))),
+        ("a zip's members by name are the ones it's written again with, each read as it's "
+         "asked for, one that holds more than the zip says refused then",
+         lambda: by_name == (2, [("a.xml", b"last"), ("b.xml", b"dummy")], True, False,
+                             ["a.xml"], "BadZipFile") or fail(repr(by_name))),
     ]
 
 

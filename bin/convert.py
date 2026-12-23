@@ -2519,15 +2519,6 @@ def own_file(target, setting, base):
     return path
 
 
-# What reading a zip that isn't one, or one of its members, raises: zipfile's
-# own errors, the decompressor's, a member that's encrypted (RuntimeError)
-# or packed a way Python doesn't unpack (NotImplementedError), and a name
-# marked as UTF-8 that isn't (UnicodeError), in the zip's directory or in
-# the member's own header.
-UNREAD_ZIP = (OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError,
-              NotImplementedError, UnicodeError)
-
-
 def too_large(archive):
     """Why an open zip, a Word source or a reference document, is more
     than a run reads, in words that follow "whose parts" or "'s parts",
@@ -2563,7 +2554,7 @@ def held_reference(target, setting, path, name, after=""):
     try:
         with zipfile.ZipFile(path) as z:
             large = too_large(z)
-    except UNREAD_ZIP:
+    except bags.UNREAD_ZIP:
         return
     if large:
         die(f"{setting} is {name} for target {target.name}, whose parts {large}" + after)
@@ -2581,7 +2572,7 @@ def refuse_large_documents(base):
         try:
             with zipfile.ZipFile(path) as archive:
                 why = too_large(archive)
-        except UNREAD_ZIP:
+        except bags.UNREAD_ZIP:
             continue
         if why:
             die(f"{os.path.basename(path)}'s parts {why} Nothing was converted.")
@@ -2621,7 +2612,7 @@ def checked_reference(target, setting, path, name, work=None, after=""):
             path = own
         with zipfile.ZipFile(path) as z:
             typed = xmltext.typed_member(z)
-    except UNREAD_ZIP as error:
+    except bags.UNREAD_ZIP as error:
         die(f"{setting} is {name} for target {target.name}, which can't be read as a {kind} "
             f"file ({error})." + after)
     if typed and typed.lower().endswith(".svg"):
@@ -8833,7 +8824,7 @@ def deck_pptxs(target, stems, names, base, language, work):
         held_reference(target, "slides.reference_doc", reference, reference_name)
         try:
             size = pptxtarget.reference_size(reference)
-        except (KeyError, *UNREAD_ZIP):
+        except (KeyError, *bags.UNREAD_ZIP):
             size = None
         if not size:
             die(f"slides.reference_doc is {reference} for target {target.name}, which isn't a "

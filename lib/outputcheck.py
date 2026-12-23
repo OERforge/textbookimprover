@@ -705,7 +705,7 @@ def epub_documents(path):
             if not opf_name or opf_name not in names:
                 return []
             opf = ET.fromstring(bags.read_member(archive, opf_name))
-    except (OSError, KeyError, ET.ParseError, zipfile.BadZipFile, ValueError):
+    except (KeyError, ET.ParseError, ValueError, *bags.UNREAD_ZIP):
         return []
     opf_dir = posixpath.dirname(opf_name)
     manifest = {}
@@ -720,13 +720,21 @@ def epub_documents(path):
 
 
 def check_epub(path):
+    """What an EPUB's own archive, package, and pages show wrong. One that
+    can't be read as a zip, or a member of which can't be, is that one
+    finding, so that an audit of a folder goes on to its other files."""
+    try:
+        return _epub_findings(path)
+    except bags.UNREAD_ZIP as exc:
+        if isinstance(exc, OSError):
+            raise
+        return [Finding(os.path.basename(path), "not-a-zip", str(exc))]
+
+
+def _epub_findings(path):
     findings = []
     where = os.path.basename(path)
-    try:
-        archive = zipfile.ZipFile(path)
-    except zipfile.BadZipFile as exc:
-        return [Finding(where, "not-a-zip", str(exc))]
-    with archive:
+    with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         infos = archive.infolist()
         if not names or names[0] != "mimetype":

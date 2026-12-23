@@ -1502,6 +1502,96 @@ HOSTILE = ('The <script>alert(1)</script> tag, <img src=x onerror="alert(2)">, '
            '[a link](javascript:alert(3)), $x$, \\frac{a}{b}, --verbose, IMG_2041, &lt;')
 
 
+def case_word_own_copy():
+    """A Word file is audited as a run would convert it: of two end to end,
+    the one Python reads, which is the second, where Pandoc, given the
+    file itself, read the first; and one a run refuses, a part of which
+    declares a document type or whose zip can't be read, is a finding
+    that says so, with nothing read from it, and the audit goes on to the
+    other files: so with a deck and an EPUB whose zip can't be. The
+    entity is a word."""
+    d = os.path.join(WORK, "own-copy")
+    os.makedirs(d, exist_ok=True)
+
+    def document(words, name, typed=b"", extra=()):
+        made = os.path.join(d, "made.docx")
+        subprocess.run(["pandoc", "-f", "markdown", "-t", "docx", "-o", made],
+                       input=words, text=True, check=True)
+        path = os.path.join(d, name)
+        with zipfile.ZipFile(made) as z, zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as out:
+            for info in z.infolist():
+                data = z.read(info)
+                if typed and info.filename == "word/document.xml":
+                    data = data.replace(b"?>", b"?>" + typed, 1).replace(b"Same", b"&said;")
+                out.writestr(info, data)
+            for member, data in extra:
+                out.writestr(member, data)
+        os.remove(made)
+        return path
+    said = b'<!DOCTYPE w:document [<!ENTITY said "entitys-word">]>'
+    skipping = "---\ntitle: T\n---\n\n# One\n\n### Three\n\nSame.\n"
+    plain = "---\ntitle: T\n---\n\n# One\n\n## Two\n\nSame.\n"
+    first, second = document(skipping, "first.docx"), document(plain, "second.docx")
+    for name, parts in (("skips-last.docx", (second, first)), ("skips-first.docx", (first, second))):
+        with open(os.path.join(d, name), "wb") as out:
+            for path in parts:
+                with open(path, "rb") as fh:
+                    out.write(fh.read())
+    skips = {name: any(f.check == "source-heading-skips-level" for f in
+                       sourcecheck.check(os.path.join(d, name), "source-docx"))
+             for name in ("first.docx", "second.docx", "skips-last.docx", "skips-first.docx")}
+    refused = os.path.join(d, "refused")
+    os.makedirs(refused, exist_ok=True)
+    document(skipping, "refused/typed.docx", said)
+    document(skipping, "refused/header.docx", extra=[
+        ("word/header9.bin", b'<?xml version="1.0"?>' + said + b"<w:hdr>&said;</w:hdr>")])
+    with open(document(plain, "refused/named.docx", extra=[("word/odd.bin", b"x")]), "r+b") as fh:
+        data = fh.read()
+        # The member's name marked as UTF-8 and made bytes that aren't, in
+        # its own header and in the directory.
+        for mark, flags, name in ((b"PK\x03\x04", 6, 30), (b"PK\x01\x02", 8, 46)):
+            at = data.index(mark)
+            while data[at + name:at + name + 12] != b"word/odd.bin":
+                at = data.index(mark, at + 1)
+            data = data[:at + flags] + b"\x00\x08" + data[at + flags + 2:at + name] \
+                + b"word/odd.\xff\xfen" + data[at + name + 12:]
+        fh.seek(0)
+        fh.write(data)
+    for other in ("named.pptx", "named.epub"):
+        with open(os.path.join(refused, other), "wb") as fh:
+            fh.write(data)
+    with open(os.path.join(refused, "words.docx"), "w") as fh:
+        fh.write("Not a zip.\n")
+    out = os.path.join(d, "out")
+    done = run([os.path.join(BIN, "audit.py"), refused, "-o", out, "--quick", "--force"], d)
+    with open(os.path.join(out, "audit.csv"), newline="", encoding="utf-8-sig") as fh:
+        found = list(csv.reader(fh))[1:]
+    rows = {row[3]: row for row in found}
+    return [
+        ("of two Word files end to end, the audit reads the second, which is the one a run "
+         "converts",
+         lambda: skips == {"first.docx": True, "second.docx": False, "skips-last.docx": True,
+                           "skips-first.docx": False}
+         or fail(repr(skips))),
+        ("a Word file a part of which declares a document type, its document or a header of "
+         "another name, is one finding that names the part, with nothing read from the file",
+         lambda: len(found) == len(rows) == 6 and all(
+             rows[name][1] == "source-unreadable" and rows[name][2].startswith(
+                 f"its part {part} declares a document type (<!DOCTYPE)")
+             for name, part in (("typed.docx", "word/document.xml"),
+                                ("header.docx", "word/header9.bin")))
+         and "entitys-word" not in repr(rows) or fail(repr(rows) + done.stderr[-600:])),
+        ("and so is one whose zip Python can't read, for a member's name or for being none, "
+         "and a deck or an EPUB of such a zip",
+         lambda: all(rows[name][1] == "source-unreadable"
+                     and rows[name][2].startswith("it can't be read as a Word file (")
+                     for name in ("named.docx", "words.docx"))
+         and rows["named.pptx"][1] == "source-unreadable"
+         and rows["named.epub"][1] == "not-a-zip" and "Traceback" not in done.stderr
+         or fail(repr(rows) + done.stderr[-600:])),
+    ]
+
+
 def case_report_text():
     import html as htmllib
     d = os.path.join(WORK, "hostile")
@@ -1761,6 +1851,7 @@ def main():
     for name, case in [("what a source says about itself", case_sources),
                        ("the source check agrees with the filter",
                         case_agreement),
+                       ("a Word file audited as a run reads it", case_word_own_copy),
                        ("the front door", case_front_door),
                        ("the audit's own reports, in the folder it writes to",
                         case_own_reports),

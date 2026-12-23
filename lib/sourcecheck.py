@@ -33,6 +33,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import zipfile
 from urllib.parse import unquote
@@ -46,25 +47,57 @@ from findings import Finding
 EXTERNAL = ("http://", "https://", "mailto:", "tel:", "#", "//")
 
 
+def own_copy(path, out):
+    """Write to out the Word file at path as a run would give it to Pandoc
+    but for the run's repairs: its parts as they're read here
+    (bags.own_copy), since Pandoc finds a zip's members from its front and
+    Python from the directory at its end, so that of two Word files end to
+    end an audit gave Pandoc one and a run converts the other (measured,
+    2026-12-22). Raises RuntimeError, saying why, for a file a run
+    refuses to read: one that isn't a zip Python can read, or a part of
+    which declares a document type (docxrepair.refuse_typed)."""
+    import docxrepair
+    try:
+        with zipfile.ZipFile(path) as z:
+            bags.own_copy(z, out)
+        with zipfile.ZipFile(out) as z:
+            docxrepair.refuse_typed(bags.Members(z))
+    except bags.UNREAD_ZIP as error:
+        raise RuntimeError(f"it can't be read as a Word file ({error})")
+    except ValueError as error:
+        raise RuntimeError(str(error))
+
+
 def read(path, kind):
     """Pandoc's JSON of a source, with no filter, read under Pandoc's
-    --sandbox, so that the reader opens no file but the source itself."""
-    reader = "docx" if kind == "source-docx" else "markdown"
+    --sandbox, so that the reader opens no file but the source itself. A
+    Word file is read from a copy of the audit's own (own_copy)."""
+    if kind != "source-docx":
+        return _pandoc(path, "markdown")
+    work = projectpaths.mkdtemp(prefix="audit-source-")
+    try:
+        own = os.path.join(work, "source.docx")
+        own_copy(path, own)
+        doc = _pandoc(own, "docx")
+        # Word's decorative marker, which Pandoc's reader doesn't read.
+        import docxrepair
+        docxrepair.mark_decorative(doc, docxrepair.decorative_media(own))
+        return doc
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _pandoc(path, reader):
     result = subprocess.run([*pandocrun.PANDOC, "-f", reader, "-t", "json", "--sandbox",
                              projectpaths.argument(path)], capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip()[:300])
     try:
-        doc = pandocrun.loads(result.stdout)
+        return pandocrun.loads(result.stdout)
     except pandocrun.TooDeep:
         # The walks here call themselves at each level.
         raise RuntimeError(f"Pandoc reads it nested more than {pandocrun.MAX_JSON_DEPTH} levels "
                            "deep, deeper than a book's pages nest and than the audit reads")
-    if reader == "docx":
-        # Word's decorative marker, which Pandoc's reader doesn't read.
-        import docxrepair
-        docxrepair.mark_decorative(doc, docxrepair.decorative_media(path))
-    return doc
 
 
 def text_of(inlines):

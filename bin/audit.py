@@ -110,7 +110,7 @@ def opening(path):
         else:
             with open(path, encoding="utf-8-sig", errors="replace") as fh:
                 text = fh.read()
-    except (OSError, KeyError, zipfile.BadZipFile):
+    except (KeyError, *bags.UNREAD_ZIP):
         return ""
     if not path.lower().endswith(".md"):
         body = re.search(r"<(?:w:)?body\b", text)
@@ -205,7 +205,9 @@ def audit_one(path, kind, validators, wcag=False, verbose=False,
                            severity="error", fix="manual")], [], 1
     if kind in ("source-docx", "source-md"):
         found = sourcecheck.check(path, kind)
-        if kind == "source-docx":
+        # The census parses the file's own parts, so one refused for what
+        # its parts declare isn't given to it either.
+        if kind == "source-docx" and not any(f.check == "source-unreadable" for f in found):
             found += sourcecheck.census_findings(path, tablecensus)
         return found, [], 1
     if kind == "source-pptx":

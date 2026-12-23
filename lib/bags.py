@@ -70,6 +70,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import collections
+import collections.abc
 import copy
 import hashlib
 import os
@@ -79,6 +80,7 @@ import stat
 import tarfile
 import unicodedata
 import zipfile
+import zlib
 
 import archivedates
 
@@ -103,6 +105,13 @@ LONGEST_NAME = 255
 DEEPEST = 64
 # A tag file read whole (bagit.txt, bag-info.txt, a manifest) is no larger.
 LONGEST_TAG = 64 << 20
+# What reading a zip that isn't one, or one of its members, raises: zipfile's
+# own errors, the decompressor's, a member that's encrypted (RuntimeError)
+# or packed a way Python doesn't unpack (NotImplementedError), and a name
+# marked as UTF-8 that isn't (UnicodeError), in the zip's directory or in
+# the member's own header.
+UNREAD_ZIP = (OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError,
+              NotImplementedError, UnicodeError)
 
 
 class Refused(Exception):
@@ -562,6 +571,26 @@ def member_pieces(archive, info):
                 raise zipfile.BadZipFile(
                     f"{_shown(info.filename)} holds more than its zip says")
             yield piece
+
+
+class Members(collections.abc.Mapping):
+    """An open zip's members as {name: bytes}, each read as it's asked for
+    (read_member) and none kept, for a reader that goes through them one
+    at a time and needn't hold the zip whole. Of two members of one name
+    it's the last, as ZipFile.getinfo has it."""
+
+    def __init__(self, archive):
+        self.archive = archive
+        self.names = {info.filename: info for info in archive.infolist()}
+
+    def __getitem__(self, name):
+        return read_member(self.archive, self.names[name])
+
+    def __iter__(self):
+        return iter(self.names)
+
+    def __len__(self):
+        return len(self.names)
 
 
 def declared(archive):
