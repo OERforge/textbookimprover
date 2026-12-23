@@ -364,8 +364,11 @@ local PROMOTE_MODES = { always = true, ['if-absent'] = true,
 local PROMOTE_H1_TO_TITLE =
   (os.getenv('PROMOTE_H1_TO_TITLE') or 'if-absent'):lower()
 
-local function warn(msg)
-  io.stderr:write('[figures-and-tables] ' .. msg .. '\n')
+local warn
+do    -- one local of this file's, which Lua lets have 200
+  local say = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                        'messages.lua' })).say
+  function warn(msg) say('[figures-and-tables] ' .. msg) end
 end
 
 -- A PowerPoint deck's run (DECK_REPORTED) has reported its pictures' alt

@@ -40,6 +40,9 @@
 -- Text without the white space at its ends, or at its end, each end
 -- found once: '^%s*(.-)%s*$' and gsub('%s+$', '') try the rest at each
 -- character they take, the square of a stranger's run of spaces.
+local say = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                      'messages.lua' })).say
+
 local function trim(text)
   local i = text:find('%S')
   if not i then return '' end
@@ -196,8 +199,8 @@ function Div(div)
         local class = column and MARKERS[headers]
         if column and not class then
           lost('header-column-dropped', headers)
-          io.stderr:write(('markdown-source: no marker class for %s; '
-            .. 'the table is written without its header column\n')
+          say(('markdown-source: no marker class for %s; '
+            .. 'the table is written without its header column')
             :format(headers))
         end
         -- The widths go on the same div, so a pipe table can carry them.
@@ -842,8 +845,8 @@ function Note(note)
   local words = inlines_of(note.content)
   if #note.content > 1 then
     lost('footnote-paragraphs', head_chars(pandoc.utils.stringify(words), 60))
-    io.stderr:write(('markdown-source: a footnote of %d paragraphs is written '
-      .. 'as one: %s\n'):format(#note.content,
+    say(('markdown-source: a footnote of %d paragraphs is written '
+      .. 'as one: %s'):format(#note.content,
         head_chars(pandoc.utils.stringify(words), 60)))
   end
   words = words:walk({
@@ -913,8 +916,8 @@ function DefinitionList(list)
   end })
   if count == 0 then return nil end
   lost('math-in-definition-list', tostring(count) .. ' formula(s)')
-  io.stderr:write(('markdown-source: %d display formula(s) in a definition '
-    .. 'list written inline\n'):format(count))
+  say(('markdown-source: %d display formula(s) in a definition '
+    .. 'list written inline'):format(count))
   return list
 end
 
@@ -987,7 +990,7 @@ function Link(link)
   end
   if ADOC and link.target:find('::', 1, true) then
     lost('address-colons', link.target)
-    io.stderr:write(('markdown-source: %s written with %%3A for its "::"\n')
+    say(('markdown-source: %s written with %%3A for its "::"')
       :format(link.target))
     link.target = link.target:gsub('::', '%%3A%%3A')
     unwrapped = true
@@ -1006,8 +1009,8 @@ function Link(link)
         return open and '\226\128\157' or '\226\128\156'
       end)
       lost('title-quotes', title)
-      io.stderr:write(('markdown-source: a link title with double quotes is '
-        .. 'written with typographic ones: %s\n'):format(title))
+      say(('markdown-source: a link title with double quotes is '
+        .. 'written with typographic ones: %s'):format(title))
     end
     local content = link.content:walk({ Str = function(s)
       if s.text:find('"', 1, true) then
@@ -1075,8 +1078,8 @@ function adoc_image(img)
         return open and '\226\128\157' or '\226\128\156'
       end)
       lost('alt-quotes', alt)
-      io.stderr:write(('markdown-source: an alt with double quotes is written '
-        .. 'with typographic ones: %s\n'):format(alt))
+      say(('markdown-source: an alt with double quotes is written '
+        .. 'with typographic ones: %s'):format(alt))
     end
     parts[#parts + 1] = 'alt="' .. alt .. '"'
   end

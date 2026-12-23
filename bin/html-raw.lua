@@ -52,6 +52,9 @@ local function without_semicolon(text)
   return text:sub(1, k)
 end
 
+local say = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                      'messages.lua' })).say
+
 local dropped = {}
 
 local function raw_tag(text)
@@ -216,7 +219,7 @@ local function report_dropped()
   -- The file's name, not its path: what Pandoc reads is often a repaired
   -- copy in a temporary directory.
   local input = PANDOC_STATE.input_files[1] or '-'
-  io.stderr:write(('[html-raw] %s: raw tags dropped, their contents kept: %s\n')
+  say(('[html-raw] %s: raw tags dropped, their contents kept: %s')
     :format(input:match('[^/\\]+$') or input, table.concat(parts, ', ')))
 end
 

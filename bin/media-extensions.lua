@@ -42,6 +42,9 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 --]]
 
+local say = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                      'messages.lua' })).say
+
 local strict = os.getenv('MEDIA_STRICT') == '1'
 local report = os.getenv('MEDIA_UNRESOLVED')
 
@@ -105,8 +108,8 @@ function Pandoc(doc)
 
     if not ext then
       unresolved = unresolved + 1
-      io.stderr:write(string.format(
-        'media-extensions: cannot identify %s (declared %s)\n',
+      say(string.format(
+        'media-extensions: cannot identify %s (declared %s)',
         item.path, mime or 'no mime type'))
       report_unresolved(item.path, mime or 'no mime type',
         'not an image format a browser can display')

@@ -147,6 +147,9 @@
 -- Text without the white space at its ends, or at its end, each end
 -- found once: '^%s*(.-)%s*$' and gsub('%s+$', '') try the rest at each
 -- character they take, the square of a stranger's run of spaces.
+local say = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                      'messages.lua' })).say
+
 local function trim(text)
   local i = text:find('%S')
   if not i then return '' end
@@ -507,8 +510,8 @@ local function flatten_nested(tbl)
           end
           if not nested_seen then
             nested_seen = true
-            io.stderr:write('[pdf-target] a table inside a table cell with a '
-              .. 'cell spanning rows is written as lines of text\n')
+            say('[pdf-target] a table inside a table cell with a '
+              .. 'cell spanning rows is written as lines of text')
           end
           return as_lines(inner)
         end

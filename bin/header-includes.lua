@@ -36,6 +36,9 @@
 -- You should have received a copy of the GNU General Public License
 -- along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+local say = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                      'messages.lua' })).say
+
 -- The raw HTML in the file an environment variable names, as metadata;
 -- nil when it names none.
 local function from_file(name)
@@ -43,7 +46,7 @@ local function from_file(name)
   if path == nil or path == '' then return nil end
   local fh = io.open(path, 'r')
   if fh == nil then
-    io.stderr:write('[header-includes] cannot read ' .. path .. '\n')
+    say('[header-includes] cannot read ' .. path)
     return nil
   end
   local text = fh:read('a')

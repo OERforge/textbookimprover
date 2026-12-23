@@ -635,8 +635,11 @@ def run(command, env=None, cwd=None, check=True, capture=False):
     """
     if TRACE:
         say("+ " + " ".join(shell_quote(c) for c in command))
-    result = subprocess.run(command, env=env, cwd=cwd, text=True,
-                            capture_output=capture)
+    if not capture and command[:len(pandocrun.PANDOC)] == pandocrun.PANDOC:
+        result = relayed(command, env, cwd)
+    else:
+        result = subprocess.run(command, env=env, cwd=cwd, text=True,
+                                capture_output=capture)
     reading = None if result.returncode else pandocrun.json_reading(command)
     if reading:
         stop_if_deep(os.path.join(cwd or ".", reading[1]), reading[0])
@@ -647,6 +650,24 @@ def run(command, env=None, cwd=None, check=True, capture=False):
         die(f"{os.path.basename(command[0])} failed with exit code "
             f"{result.returncode}.{why}")
     return result
+
+
+def relayed(command, env=None, cwd=None):
+    """Run Pandoc, each line it says said by this program as it comes,
+    whose messages show a control character as its escape
+    (projectpaths.shown): Pandoc warns of a page or a picture by its name,
+    and writes the name to the terminal as it is. Its lines are split where
+    it breaks them, so a carriage return in a name isn't read as a break.
+    A line break in one is a break here too, and what follows it two spaces
+    in, as Pandoc writes each line of a warning but the first."""
+    with subprocess.Popen(command, env=env, cwd=cwd, stderr=subprocess.PIPE) as running:
+        try:
+            for line in running.stderr:
+                sys.stderr.write(line.decode("utf-8", "backslashreplace"))
+        except BaseException:       # stopped, as subprocess.run stops what it runs
+            running.kill()
+            raise
+    return subprocess.CompletedProcess(command, running.returncode)
 
 
 def stop_if_deep(path, source):

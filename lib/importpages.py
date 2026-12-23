@@ -100,6 +100,8 @@ from projectpaths import Refused
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 MARKDOWN_READER = os.path.join(ROOT, "bin", "markdown-reader.lua")
+# What that reader loads as it starts, shown in the sandbox with it.
+MESSAGES = os.path.join(ROOT, "bin", "messages.lua")
 # How each kind of page is read, as a run reads it.
 READERS = {".md": MARKDOWN_READER, ".html": "html+raw_html", ".docx": "docx"}
 REFUSED_KINDS = {".tex": "a LaTeX source", ".adoc": "an AsciiDoc source",
@@ -505,7 +507,8 @@ def pandoc_problem():
 def _pandoc_readable(pandoc):
     """What Pandoc reads beside the system's: its own folder and the run's
     Markdown reader, by sandbox.apart_shown's rules."""
-    return sandbox.apart_shown([os.path.dirname(os.path.realpath(pandoc)), MARKDOWN_READER])
+    return sandbox.apart_shown([os.path.dirname(os.path.realpath(pandoc)), MARKDOWN_READER,
+                                MESSAGES])
 
 
 def read_json(path, ext):

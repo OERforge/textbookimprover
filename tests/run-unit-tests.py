@@ -17527,8 +17527,9 @@ def check_message_lines_given():
     """Every program follows the rule check_messages_one_line checks: a
     message with a line break of its own gives its lines to
     projectpaths.lines, where a break written into one would be shown as
-    its escape. What a program says as it's loaded, that PyYAML isn't
-    there, comes before the streams are the messages'."""
+    its escape, and each filter says what it says through
+    bin/messages.lua. What a program says as it's loaded, that PyYAML
+    isn't there, comes before the streams are the messages'."""
     import ast
     says = {"print", "say", "die", "exit", "stop", "Stop", "Refused", "ConfigError",
             "SystemExit", "Unread"}
@@ -17575,11 +17576,60 @@ def check_message_lines_given():
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         for child in node.body:
                             look(child, False, os.path.relpath(full, ROOT))
+    silent = []
+    for name in sorted(os.listdir(os.path.join(ROOT, "bin"))):
+        if name.endswith(".lua") and name != "messages.lua":
+            with open(os.path.join(ROOT, "bin", name), encoding="utf-8") as fh:
+                if re.search(r"io\.(?:stderr|stdout)\b|\bprint\s*\(", fh.read()):
+                    silent.append(name)
     return [
         ("no message has a line break written into it: each of its lines is given to "
          "projectpaths.lines",
          lambda: seen >= 150 and not wrong or fail(f"{seen} files: " + ", ".join(
              sorted(set(wrong))))),
+        ("no filter writes a message itself: bin/messages.lua writes each",
+         lambda: not silent or fail(", ".join(silent))),
+    ]
+
+
+def check_filter_messages():
+    """bin/messages.lua, by which each filter says what it says, shows each
+    character that lib/projectpaths.py's streams show as its escape, and
+    no other: they're one rule written twice, in Lua and in Python. And
+    bytes that aren't UTF-8 are shown one by one."""
+    import projectpaths
+    work = scratch()
+    characters = [chr(code) for code in list(range(0x0, 0x300)) + list(range(0x2000, 0x2100))
+                  + [0xd7ff, 0xe000, 0xfeff, 0xffff, 0x1f600]]
+    given, out = os.path.join(work, "given.json"), os.path.join(work, "out.json")
+    with open(given, "w", encoding="utf-8") as fh:
+        json.dump(["a" + c + "b" for c in characters], fh, ensure_ascii=False)
+    script = os.path.join(work, "says.lua")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write("local messages = dofile(%s)\n" % json.dumps(
+            os.path.join(ROOT, "bin", "messages.lua"), ensure_ascii=False)
+            + "local fh = io.open(%s)\n" % json.dumps(given, ensure_ascii=False)
+            + "local given, said = pandoc.json.decode(fh:read('a')), {}\nfh:close()\n"
+            "for i, text in ipairs(given) do said[i] = messages.one_line(text) end\n"
+            + "fh = io.open(%s, 'w')\n" % json.dumps(out, ensure_ascii=False)
+            + "fh:write(pandoc.json.encode(said))\nfh:close()\n"
+            "messages.say('one\\ntwo')\nmessages.say('a\\155b\\27')\n")
+    done = subprocess.run(["pandoc", "lua", script], capture_output=True,
+                          stdin=subprocess.DEVNULL)
+    try:
+        with open(out, encoding="utf-8") as fh:
+            said = json.load(fh)
+    except (OSError, ValueError):
+        said = []
+    wrong = [repr(c) for c, text in zip(characters, said)
+             if text != projectpaths.shown("a" + c + "b").replace("\n", "\\x0a")]
+    return [
+        ("a filter shows the characters a program does, and leaves the rest",
+         lambda: len(said) == len(characters) and not wrong
+         or fail(repr(done.stderr[-300:]) + " ".join(wrong))),
+        ("a message of a filter's is a line, and a byte that isn't UTF-8 is shown as its "
+         "escape",
+         lambda: done.stderr == b"one\\x0atwo\na\\x9bb\\x1b\n" or fail(repr(done.stderr))),
     ]
 
 
@@ -33585,6 +33635,7 @@ GROUPS = [
     ("a project's files named from its folder in what a tool says", check_named_from_project),
     ("a message is one line, whatever a name in it holds", check_messages_one_line),
     ("each message of several lines gives them one by one", check_message_lines_given),
+    ("what a filter says, shown as what a program says is", check_filter_messages),
     ("a PDF's lines too wide, and its fitted blanks", check_fitted_blanks),
     ("the pages of the PDF LaTeX wrote, as it says", check_pages_written),
     ("Pandoc's LaTeX template, the font setting before its fonts", check_book_template),

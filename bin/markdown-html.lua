@@ -54,6 +54,9 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 ]]
 
+local say = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                      'messages.lua' })).say
+
 local HERE = PANDOC_SCRIPT_FILE:match('^(.*)[/\\]') or '.'
 
 -- A filter file's handlers, loaded into a table of their own.
@@ -285,8 +288,8 @@ end
 
 function Pandoc(doc)
   if reread > 0 then
-    io.stderr:write(('[markdown-html] %s: %d raw HTML element(s) read as '
-      .. 'HTML\n'):format(PANDOC_STATE.input_files[1] or '-', reread))
+    say(('[markdown-html] %s: %d raw HTML element(s) read as '
+      .. 'HTML'):format(PANDOC_STATE.input_files[1] or '-', reread))
   end
   return nil
 end

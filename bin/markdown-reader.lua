@@ -77,6 +77,9 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 ]]
 
+local say = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                      'messages.lua' })).say
+
 local ELEMENTS = { code = true, kbd = true, samp = true, var = true, tt = true }
 
 -- How many columns a character takes in a table whose columns its lines
@@ -642,19 +645,19 @@ function Reader(input, opts)
       end
     end
     if doc then
-      io.stderr:write(('[markdown-reader] %s: %d raw code element(s) over more than a line '
+      say(('[markdown-reader] %s: %d raw code element(s) over more than a line '
         .. 'are read as Markdown, as Pandoc reads them: taken as written, they changed how '
-        .. 'the page\'s blocks were read\n'):format(name_of(input), left))
+        .. 'the page\'s blocks were read'):format(name_of(input), left))
     end
   end
   if not doc then
-    io.stderr:write(('[markdown-reader] %s: its %d raw code element(s) are read as '
+    say(('[markdown-reader] %s: its %d raw code element(s) are read as '
       .. 'Markdown, as Pandoc reads them: taken as written, they changed how the page\'s '
-      .. 'blocks were read\n'):format(name_of(input), marked))
+      .. 'blocks were read'):format(name_of(input), marked))
     return plain
   end
   if count > 0 then
-    io.stderr:write(('[markdown-reader] %s: %d raw code element(s) taken as written\n')
+    say(('[markdown-reader] %s: %d raw code element(s) taken as written')
       :format(name_of(input), count))
   end
   return doc

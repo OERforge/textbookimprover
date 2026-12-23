@@ -12901,6 +12901,66 @@ def case_reference_document_type(work):
     ]
 
 
+def case_broken_names(work):
+    """A page whose file name holds a line break, and one whose name holds
+    a terminal's escape for reverse video: whatever says something of one,
+    the run or a filter, says it on one line, the characters shown as
+    their escapes. What came after the line break was a line of its own,
+    as if the run had said it, and Pandoc and its filters wrote the escape
+    to the terminal. Pandoc itself breaks the line where the name does, and
+    writes what follows two spaces in, as it writes each line but the first
+    of a warning: no line begins with it."""
+    if not shutil.which("pandoc"):
+        return []
+    html = "targets:\n  html:\n    format: html\n"
+    page = "# A dummy page\n\nWords, <code>a*b*</code>.\n\n<p><b>c</b></p>\n"
+    names = ("one\nDUMMY LINE.md", "two\x1b[7mDUMMY.md")
+
+    def run(name, files):
+        folder = os.path.join(work, name)
+        os.makedirs(folder)
+        for file, data in files.items():
+            with open(place(folder, file), "wb") as fh:
+                fh.write(data)
+        result = convert(folder, html, fixtures=())
+        return result, result.stdout + result.stderr, folder
+    built = run("built", {file: page.encode() for file in names})
+    # Not UTF-8, which Pandoc warns of by the file's name.
+    warned = run("warned", {"three\nDUMMY \x1b[7mLINE.md": b"# A dummy page\n\nCaf\xe9.\n"})
+    # What Pandoc says of its own, of a file by a name it's given.
+    said = started([sys.executable, "-c", "import sys\nsys.path[:0] = [%r, %r]\n"
+                    "import convert, projectpaths\n"
+                    "projectpaths.name_from_project(stdout=True)\n"
+                    "done = convert.relayed(['pandoc', sys.argv[1]])\n"
+                    "print(done.returncode != 0)\n" % (BIN, os.path.join(BIN, "..", "lib")),
+                    "missing\x1b[7mDUMMY\r.md"], cwd=work, capture_output=True,
+                   stdin=subprocess.DEVNULL)
+
+    def one_line(told):
+        text = told[1]
+        return "\x1b" not in text and "Traceback" not in text \
+            and not any(line.startswith("DUMMY") for line in text.split("\n")) \
+            or fail(repr(text[-1200:]))
+    return [
+        ("a book whose pages' names hold a line break and an escape character is built, and "
+         "each message that gives one is one line, the filters' too",
+         lambda: built[0].returncode == 0 and one_line(built)
+         and "one\\x0aDUMMY LINE.md: 1 raw code element(s) taken as written\n" in built[1]
+         and "two\\x1b[7mDUMMY.md: 1 raw code element(s) taken as written\n" in built[1]
+         and "one\\x0aDUMMY LINE.md: 2 raw HTML element(s) read as HTML\n" in built[1]
+         and len([f for f in os.listdir(place(built[2], "html")) if f.endswith(".html")]) >= 2
+         or fail(built[1][-1500:])),
+        ("Pandoc's warning of such a page begins no line with what follows the break, and "
+         "shows the escape character",
+         lambda: warned[0].returncode == 0 and one_line(warned)
+         and "three\n  DUMMY \\x1b[7mLINE.md is not UTF-8" in warned[1]
+         or fail(warned[1][-1500:])),
+        ("what Pandoc says of its own is shown so too, a carriage return no line break",
+         lambda: said.stdout == b"True\n" and b"missing\\x1b[7mDUMMY\\x0d.md" in said.stderr
+         and b"\x1b" not in said.stderr or fail(repr((said.stdout, said.stderr[-800:])))),
+    ]
+
+
 def case_document_size(work):
     """A Word file among the sources, or a Word reference document, whose
     zip says its parts unpack to more than a run reads (256 MB unless
@@ -20246,6 +20306,7 @@ CASES = [
     ("a Word reference document whose part declares a document type",
      case_reference_document_type),
     ("what a Word source or a reference document may unpack to", case_document_size),
+    ("a file's name that holds a line break or an escape character", case_broken_names),
     ("what a run reads of a zip among the sources", case_zip_size),
     ("a docx target's bookmarks", case_word_bookmarks),
     ("a docx target's links between pages", case_word_page_links),
