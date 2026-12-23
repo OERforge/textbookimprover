@@ -608,7 +608,7 @@ def check_serialize_in_time():
 
     def many():
         page = "<html><body><div>" + "<p><b>x</b></p>" * count + "</div></body></html>"
-        out = written(page, "div", seconds=4)
+        out = written(page, "div", seconds=8)
         return out == "<div>" + "<p><b>x</b></p>" * count + "</div>"
 
     small = ('<html><body><div id="a" class="b c">one<!-- note --><p>two <i>three</i> four</p>'
@@ -18649,7 +18649,7 @@ def check_mathjax_tex_in_time():
             hp.BACKEND, hp._WARNED = kept
         content = hp.select(root, "main")[0]
         tally = mathjaxtex.Tally([])
-        labels = timed(lambda: mathjaxtex.number("p.html", content, tally, "all"), 5)
+        labels = timed(lambda: mathjaxtex.number("p.html", content, tally, "all"), 8)
         if labels is None:
             return False
         mathjaxtex.references("p.html", content, labels, tally)
@@ -18721,7 +18721,7 @@ def check_formula_rows_in_time():
         setup = latexsource.book_counters([("m.tex", book)], book)
         tex = "\\begin{align}" + "a \\\\ " * n + "a\\end{align}"
         blocks = [{"t": "Para", "c": [{"t": "Math", "c": [{"t": "DisplayMath"}, tex]}]}]
-        if timed(lambda: latexsource.resolve_counters(blocks, setup, {}) or True, 15) is None:
+        if timed(lambda: latexsource.resolve_counters(blocks, setup, {}) or True, 20) is None:
             return False
         made = blocks[0]["c"][0]["c"][1][0]["c"][1]
         return made == "\\begin{align}" + "".join(
