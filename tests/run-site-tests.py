@@ -1590,6 +1590,12 @@ runpy.run_path({os.path.join(BIN, "unpack-site.py")!r}, run_name="__main__")
             for piece in iter(lambda: fh.read(1 << 20), b""):
                 found.update(piece)
         return found.hexdigest()
+
+    def plain_mode():
+        # The mask is read by setting one, and set back at once.
+        mask = os.umask(0o077)
+        os.umask(mask)
+        return 0o666 & ~mask
     checks = [
         ("a chunked body, gzip in two members with zeros after them, deflate wrapped and "
          "bare, and gzip chunked, decoded alike however their bytes arrive",
@@ -1617,8 +1623,7 @@ runpy.run_path({os.path.join(BIN, "unpack-site.py")!r}, run_name="__main__")
              or fail(child.stderr[-800:])),
             ("written whole, byte for byte, and given the mode a file written plainly has",
              lambda: digest(place(out, "assets", "big.bin")) == expected
-             and os.stat(place(out, "assets", "big.bin")).st_mode & 0o777
-             == 0o666 & ~os.umask(os.umask(0o022)))]
+             and os.stat(place(out, "assets", "big.bin")).st_mode & 0o777 == plain_mode())]
     return checks
 
 

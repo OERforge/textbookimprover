@@ -5548,9 +5548,11 @@ def case_passed_over_font(work):
     luaotfload's list had opened every font it found and the check of
     what LaTeX read stopped on that one. A <rejectfont> in a fonts.conf of
     the case's own (XDG_CONFIG_HOME) passes over the first font fontconfig
-    lists outside TeX's trees, and a cache folder of the case's own
-    (XDG_CACHE_HOME) gets the warm copy. Skips without TeX, fc-list, or
-    such a font."""
+    lists outside TeX's trees, by each path it lists it by (Ubuntu lists
+    fonts-ipafont-gothic's ipag.ttf by its alternatives link too, and a
+    rule for the file's own path alone left it listed), and a cache folder
+    of the case's own (XDG_CACHE_HOME) gets the warm copy. Skips without
+    TeX, fc-list, or such a font."""
     label = ("a font fontconfig passes over, which luaotfload lists, stops no LaTeX book's PDF "
              "from its own LaTeX, the run's TeX folders filled first from a warm copy")
     why = why_no_tex("no lualatex or latexmk for the PDF target", "lualatex", "latexmk")
@@ -5564,8 +5566,21 @@ def case_passed_over_font(work):
 
     def under(path, folder):
         return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
-    fonts = sorted(f for f in texreads.font_files()
-                   if f.lower().endswith((".ttf", ".otf")) and "&" not in f and "<" not in f
+
+    def listed(env=None):
+        """{a font file fontconfig lists: the paths it lists it by}"""
+        said = subprocess.run(["fc-list", "--format", "%{file}\n"], capture_output=True,
+                              text=True, env=env).stdout.splitlines()
+        found = {}
+        for path in said:
+            if path.strip():
+                found.setdefault(os.path.realpath(path), {os.path.realpath(path)}).add(path)
+        return found
+    by_path = listed()
+    # No path that a glob or XML would read otherwise than as it's written.
+    fonts = sorted(f for f, paths in by_path.items()
+                   if f.lower().endswith((".ttf", ".otf"))
+                   and not any(c in path for path in paths for c in "&<*?[\\")
                    and not any(under(f, tree) for tree in trees))
     if not fonts:
         return [(label, lambda: skip("fontconfig lists no font outside TeX's trees"))]
@@ -5574,13 +5589,12 @@ def case_passed_over_font(work):
     os.makedirs(os.path.join(config, "fontconfig"))
     with open(os.path.join(config, "fontconfig", "fonts.conf"), "w", encoding="utf-8") as fh:
         fh.write("<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"fonts.dtd\">\n"
-                 "<fontconfig>\n  <selectfont><rejectfont><glob>" + passed
-                 + "</glob></rejectfont></selectfont>\n</fontconfig>\n")
+                 "<fontconfig>\n  <selectfont><rejectfont>"
+                 + "".join(f"<glob>{path}</glob>" for path in sorted(by_path[passed]))
+                 + "</rejectfont></selectfont>\n</fontconfig>\n")
     cache = os.path.join(work, "cache")
     env = dict(os.environ, XDG_CONFIG_HOME=config, XDG_CACHE_HOME=cache)
-    listed = subprocess.run(["fc-list", "--format", "%{file}\n"], capture_output=True,
-                            text=True, env=env).stdout.splitlines()
-    if any(os.path.realpath(f) == passed for f in listed if f.strip()):
+    if passed in listed(env):
         return [(label, lambda: skip("fontconfig didn't take the <rejectfont> rule"))]
     book = place(work, "book")
     project(book)
