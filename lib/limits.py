@@ -155,19 +155,30 @@ def enough(octets):
     return str(octets)
 
 
-def document_too_large(archive, most):
-    """Why an open zip, a Word source or a reference document, is more
-    than is read of one, in words that follow "whose parts" or "'s
-    parts", or "": what its directory says its members unpack to
-    (bags.declared) is past most, --max-document-size's bytes (None for
-    no limit). The directory alone is read."""
+def document_past(archive, most):
+    """What an open zip, a Word source or a reference document, says its
+    members unpack to, where that's more than is read of one: (bytes in
+    all, the largest member's name, its bytes), or None. What its
+    directory says (bags.declared) is past most, --max-document-size's
+    bytes (None for no limit). The directory alone is read."""
     if not most:
-        return ""
+        return None
     import bags
     total, name, largest = bags.declared(archive)
     if total <= most:
+        return None
+    return total, name if len(name) <= 120 else name[:117] + "...", largest
+
+
+def document_too_large(archive, most):
+    """Why an open zip, a Word source or a reference document, is more
+    than is read of one (document_past), in words that follow "whose
+    parts" or "'s parts", or ""."""
+    found = document_past(archive, most)
+    if not found:
         return ""
-    name = name if len(name) <= 120 else name[:117] + "..."
+    import bags
+    total, name, largest = found
     return (f"unpack to {bags.human_size(total)} ({name} alone to "
             f"{bags.human_size(largest)}), more than the {bags.human_size(most)} a run reads of "
             "a Word or PowerPoint file. --max-document-size SIZE raises that, for a file you "
@@ -193,12 +204,13 @@ def read_too_large(archive, most, wanted):
     return total, name if len(name) <= 120 else name[:117] + "...", largest, packed
 
 
-def deck_too_large(archive, most):
-    """Why an open zip, a deck among a book's sources, is more than is
-    read of one, in the same words, or "": its members unpack to more
-    than most, by its directory, and to more than DECK_TIMES the size of
-    the file itself, which the zip has no say in (the archive is one
-    opened from a file). The directory alone is read.
+def deck_past(archive, most):
+    """What an open zip, a deck among a book's sources, says its members
+    unpack to, where that's more than is read of one: (bytes in all, the
+    largest member's name, its bytes, the file's size), or None. Its
+    members unpack to more than most, by its directory, and to more than
+    DECK_TIMES the size of the file itself, which the zip has no say in
+    (the archive is one opened from a file). The directory alone is read.
 
     A deck is held by both where a Word file is held by the first alone,
     since a deck's bulk is video and photographs, which a zip packs
@@ -210,15 +222,25 @@ def deck_too_large(archive, most):
     the limit; a file an archive unpacked is as large as the unpacker's
     own limits let it be."""
     if not most:
-        return ""
+        return None
     import bags
     total, name, largest = bags.declared(archive)
     if total <= most:
-        return ""
+        return None
     packed = os.fstat(archive.fp.fileno()).st_size
     if total <= DECK_TIMES * packed:
+        return None
+    return total, name if len(name) <= 120 else name[:117] + "...", largest, packed
+
+
+def deck_too_large(archive, most):
+    """Why an open zip, a deck among a book's sources, is more than is
+    read of one (deck_past), in the words a Word file's has, or ""."""
+    found = deck_past(archive, most)
+    if not found:
         return ""
-    name = name if len(name) <= 120 else name[:117] + "..."
+    import bags
+    total, name, largest, packed = found
     return (f"unpack to {bags.human_size(total)} ({name} alone to "
             f"{bags.human_size(largest)}) from a file of {bags.human_size(packed)}, more than "
             f"the {bags.human_size(most)} read of a deck whose parts unpack to more than twice "

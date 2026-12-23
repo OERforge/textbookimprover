@@ -56,6 +56,26 @@ def word_too_large(path, most):
         return limits.document_too_large(archive, most)
 
 
+def out_of_memory(path):
+    """The line for a Word file or a deck whose copy ran out of memory: a
+    copy reads every part of its file whole and then writes them, so one
+    whose parts come to more than the memory holds ended this in a
+    traceback, with no word of which file and no copy of the files after
+    it. Said once the exception has ended, which holds the parts until
+    then; nothing of the copy is left, a deck's being written beside its
+    place and moved there."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            size = (f", whose parts unpack to {bags.human_size(bags.declared(archive)[0])} "
+                    "and are all read for a copy")
+    except bags.UNREAD_ZIP:
+        size = ""
+    # The memory this may use is the limits' own share of the machine's;
+    # no option of this tool's sets it.
+    within = limits.memory_said().replace(" (--max-memory)", "")
+    return f"remediate: {path} wasn't copied: this ran out of memory reading it{size}{within}."
+
+
 def main(argv=None):
     # Every message shows a control character as its escape (projectpaths.shown).
     projectpaths.name_from_project(stdout=True)
@@ -148,28 +168,44 @@ def main(argv=None):
                       file=sys.stderr)
                 failed += 1
                 continue
+            except MemoryError:
+                counts = None       # said below, once what was read is let go
+            if counts is None:
+                print(out_of_memory(path), file=sys.stderr)
+                failed += 1
+                continue
         elif ext.lower() in (".html", ".htm"):
             counts = htmlremediate.remediate(path, out, resolved_html.get(stem, []), page_alts,
                                              links, args.language)
         elif ext.lower() == ".md":
             counts = mdremediate.remediate(path, out, page_alts, links, [], args.language)
         elif ext.lower() == ".pptx":
+            problems, counts = [], None
             try:                # as a run reads a deck before it writes its copy
                 pptxparse.read(path, most=most)
+                read = True
             except pptxparse.TooLarge as exc:
                 print(f"remediate: {path}'s parts {exc} Not copied.", file=sys.stderr)
                 failed += 1
                 continue
+            except MemoryError:
+                read = False        # said below, once what was read is let go
             except Exception as exc:
                 print(f"remediate: {path} can't be read as a PowerPoint deck: {exc}; not copied",
                       file=sys.stderr)
                 failed += 1
                 continue
-            problems = []
-            counts = pptxremediate.remediate(path, out, deck_alts, deck_tables, slide_titles,
-                                             args.language, orders=slide_orders,
-                                             problems=problems, links=deck_links,
-                                             equations=args.repair_equations)
+            try:
+                counts = read and pptxremediate.remediate(
+                    path, out, deck_alts, deck_tables, slide_titles, args.language,
+                    orders=slide_orders, problems=problems, links=deck_links,
+                    equations=args.repair_equations)
+            except MemoryError:
+                counts = None
+            if not read or counts is None:
+                print(out_of_memory(path), file=sys.stderr)
+                failed += 1
+                continue
             for key, why in problems:
                 print(f"remediate: the reading order for {key} isn't written: {why}",
                       file=sys.stderr)

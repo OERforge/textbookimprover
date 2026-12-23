@@ -33409,6 +33409,15 @@ def check_deck_size():
     left = sources(50000)
     shutil.copy(padded, os.path.join(decks, "padded.PPTX"))
     stopped = sources(50000), sources(total), sources(None)
+    # More than one past the size: a second deck, larger, and a Word file.
+    larger, larger_on_disk = written(os.path.join("decks", "larger.pptx"),
+                                     parts[:2] + [("ppt/media/padding.bin", bytes(90000))])
+    written(os.path.join("decks", "chapter.docx"),
+            [("[Content_Types].xml", b"<Types/>"), ("word/media/padding.bin", bytes(70000))])
+    together = sources(50000), sources(80000), sources(limits.parse_size("88K"))
+    for number in range(22):
+        shutil.copy(padded, os.path.join(decks, "more-%02d.pptx" % number))
+    many = sources(50000)
 
     # What a line on a run out of memory says of the limit: this
     # process's own, as it stands, in a process of its own.
@@ -33458,6 +33467,32 @@ def check_deck_size():
          "on disk, PowerPoint's lock file, and a file that's no zip are left for their readers",
          lambda: left == "" and stopped[0] == f"padded.PPTX's parts {refused} Nothing was "
          "converted. STOPPED" and stopped[1:] == ("", "") or fail(repr((left, stopped)))),
+        ("two decks and a Word file past the size are found before the run stops, each named "
+         "in a line with what it unpacks to, and the run names one value that reads them all; "
+         "with that value none stops it, and where one is left past the size it has the words "
+         "for one",
+         lambda: together[0].count("ERROR: ") == 3 and all(line in together[0] for line in (
+             "ERROR: chapter.docx's parts unpack to 68.4 KB (word/media/padding.bin alone to "
+             "68.4 KB). ",
+             f"ERROR: larger.pptx's parts unpack to 87.9 KB (ppt/media/padding.bin alone to "
+             f"87.9 KB) from a file of {larger_on_disk} bytes. ",
+             f"ERROR: padded.PPTX's parts unpack to 58.6 KB (ppt/media/padding.bin alone to "
+             f"58.6 KB) from a file of {on_disk} bytes. "))
+         and together[0].endswith(
+             "Stopping: 3 files at the top of the part's sources unpack to more than the "
+             "48.8 KB a run reads of a Word or PowerPoint file, each deck among them to more "
+             "than twice its own size too. Nothing was converted. If you trust them, run again "
+             "with --max-document-size 88K, which reads each of them, or 0 for no limit. "
+             "STOPPED")
+         and together[0].index("chapter.docx") < together[0].index("larger.pptx")
+         and together[1].startswith("larger.pptx's parts unpack to 87.9 KB ")
+         and together[1].endswith("run again with --max-document-size 88K, or 0 for no limit. "
+                                  "Nothing was converted. STOPPED")
+         and together[2] == "" or fail(repr(together))),
+        ("of more than twenty such files, twenty are named and the rest counted",
+         lambda: many.count("'s parts unpack to ") == 20
+         and "ERROR: and 5 more such file(s). Stopping: 25 files at the top " in many
+         or fail(repr(many[-700:]))),
         ("a line on a run out of memory names the memory the process may use, and nothing "
          "where it has no limit",
          lambda: asked.returncode == 0 and (memory[0] != "True" or memory[1] == "")

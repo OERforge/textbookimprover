@@ -5325,7 +5325,7 @@ def case_deck_size(work):
     def written(folder):
         return sorted({name for _here, _, files in os.walk(os.path.join(folder, "output"))
                        for name in files if name.endswith((".pptx", ".html"))
-                       and name.startswith(("padded", "filmed", "plain", "talk"))})
+                       and name.startswith(("padded", "second", "filmed", "plain", "talk"))})
     words = r"'s parts unpack to (4\d\d\.\d KB) \(ppt/media/padding\.bin alone to 400\.0 KB\) " \
         r"from a file of (\d\.\d KB), more than the 300\.0 KB read of a deck whose parts unpack " \
         r"to more than twice its size\. If you trust the deck, run again with " \
@@ -5340,6 +5340,27 @@ def case_deck_size(work):
         "writes no copy and no page of any deck", \
         result.returncode != 0 and "Traceback" not in result.stderr and bool(said) \
         and written(held) == [], (written(held), (result.stdout + result.stderr)[-900:])
+    both = folder_of("both")
+    with_part(place(both, "second.pptx"), "ppt/media/padding.bin", bytes(500 << 10))
+    result = convert(both, "--quick", "--max-document-size", "300K")
+    told = result.stdout + result.stderr
+    value = re.search(r"Stopping: 2 files at the top of the part's sources unpack to more than "
+                      r"the 300\.0 KB a run reads of a Word or PowerPoint file, each deck among "
+                      r"them to more than twice its own size too\. Nothing was converted\. If "
+                      r"you trust them, run again with --max-document-size (\d+K), which reads "
+                      r"each of them, or 0 for no limit\.", told)
+    yield "two such decks stop one run, each named in a line with what it unpacks to and its " \
+        "file's size, and the run names one value that reads them both", \
+        result.returncode != 0 and "Traceback" not in told and bool(value) and all(
+            re.search(r"ERROR: %s\.pptx's parts unpack to %s\d\d\.\d KB \(ppt/media/padding\.bin "
+                      r"alone to %s00\.0 KB\) from a file of \d\.\d KB\.\n" % (name, at, at), told)
+            for name, at in (("padded", 4), ("second", 5))) and written(both) == [], \
+        (written(both), told[-1100:])
+    result = convert(both, "--quick", "--max-document-size", value.group(1) if value else "1G")
+    yield "and with that value both are read, copied, and converted", \
+        result.returncode == 0 and {"padded.pptx", "second.pptx", "padded.html",
+                                    "second.html"} <= set(written(both)), \
+        (written(both), result.stderr[-600:])
     video = folder_of("video", pad=False)
     result = convert(video, "--quick", "--max-document-size", "300K")
     yield "a deck that unpacks as far and is as large on disk is read at that limit, copied, " \
@@ -5459,6 +5480,33 @@ def case_out_of_memory(work):
             line.startswith("ERROR: big.pptx wasn't read: the run ran out of memory reading it")
             for line in said) and not any("couldn't be read" in line for line in said), \
         (code, copies, [line for line in said if "big" in line])
+    # util/remediate.py, with stand-ins of the same kind in a process of
+    # its own: its copy of a deck ended in a traceback there.
+    driver = ("import os, runpy, sys\nsys.path.insert(0, sys.argv[1])\n"
+              "import pptxparse, pptxremediate\n"
+              "module, name = {'copy': (pptxremediate, 'remediate'),\n"
+              "                'read': (pptxparse, 'read')}[sys.argv[2]]\n"
+              "real = getattr(module, name)\n"
+              "def stand_in(path, *arguments, **named):\n"
+              "    if os.path.basename(path) == 'big.pptx':\n        raise MemoryError()\n"
+              "    return real(path, *arguments, **named)\n"
+              "setattr(module, name, stand_in)\n"
+              "sys.argv = sys.argv[3:]\n"
+              "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+    for kind in ("copy", "read"):
+        out = os.path.join(work, "by-hand-" + kind)
+        done = subprocess.run(
+            [sys.executable, "-B", "-c", driver, os.path.join(ROOT, "lib"), kind,
+             os.path.join(ROOT, "util", "remediate.py"), "big.pptx", "plain.pptx", "--out", out],
+            cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        yield "util/remediate.py names a deck whose %s runs out of memory in a line, with " \
+            "what its parts unpack to, and copies the deck after it" \
+            % ("copy" if kind == "copy" else "reading"), \
+            done.returncode == 1 and "Traceback" not in done.stderr \
+            and ("remediate: big.pptx wasn't copied: this ran out of memory reading it, whose "
+                 "parts unpack to %s and are all read for a copy" % unpacked) in done.stderr \
+            and sorted(os.listdir(out)) == ["plain.pptx"], \
+            (done.returncode, done.stderr[-700:])
 
 
 def pptx_pandoc_ok():

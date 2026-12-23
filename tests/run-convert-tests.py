@@ -16412,6 +16412,20 @@ def case_remediate_docx(work):
         fh.write("dummy text")
     no_zip = run_tool(work, ["remediate.py", "notes.docx", "ch1.docx", "--out", "nozip"],
                       util=True)
+    # A copy that runs out of memory, by a stand-in that raises as Python
+    # does, in a process of its own.
+    shutil.copy(place(work, "ch1.docx"), place(work, "big.docx"))
+    no_memory = started(
+        [sys.executable, "-B", "-c",
+         "import os, runpy, sys\nsys.path.insert(0, sys.argv[1])\nimport docxremediate\n"
+         "real = docxremediate.remediate\n"
+         "def stand_in(path, *arguments, **named):\n"
+         "    if os.path.basename(path) == 'big.docx':\n        raise MemoryError()\n"
+         "    return real(path, *arguments, **named)\n"
+         "docxremediate.remediate = stand_in\nsys.argv = sys.argv[2:]\n"
+         "runpy.run_path(sys.argv[0], run_name='__main__')\n",
+         os.path.join(ROOT, "lib"), os.path.join(ROOT, "util", "remediate.py"), "big.docx",
+         "ch1.docx", "--out", "memory"], cwd=work, capture_output=True, text=True)
     with open(place(work, "ansi.csv"), "w", encoding="cp1252", newline="") as fh:
         fh.write("Image,Alt\r\nch1/media/%s.png,Scores \u2013 by student\r\n" % embeds[0])
     ansi = run_tool(work, ["remediate.py", "ch1.docx", "--alt", "ansi.csv", "--out", "ansi"],
@@ -16497,6 +16511,14 @@ def case_remediate_docx(work):
          and "remediate: notes.docx can't be read as a Word file: File is not a zip file; not "
          "copied" in no_zip.stderr and exists(work, "nozip", "ch1.docx")
          and not exists(work, "nozip", "notes.docx") or fail(no_zip.stderr[-600:])),
+        ("a Word file whose copy runs out of memory is named in a line, with what its parts "
+         "unpack to, and the next file is copied",
+         lambda: no_memory.returncode == 1 and "Traceback" not in no_memory.stderr
+         and re.search(r"remediate: big\.docx wasn't copied: this ran out of memory reading it, "
+                       r"whose parts unpack to \d+\.\d KB and are all read for a copy",
+                       no_memory.stderr)
+         and exists(work, "memory", "ch1.docx") and not exists(work, "memory", "big.docx")
+         or fail(no_memory.stderr[-600:])),
         ("and rewrites a sidecar Excel saved as plain CSV, in Windows-1252, as UTF-8 first, "
          "the image getting its alt text as written",
          lambda: ansi.returncode == 0 and "ansi.csv wasn't UTF-8" in ansi.stderr

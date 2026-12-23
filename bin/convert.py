@@ -2606,27 +2606,54 @@ def refuse_large_documents(base):
     look at the sources' metadata read a deck's pictures whole before
     its checks came to it (measured, 2026-12-22: a deck of 3.1 MB holding
     512 MB under a picture's name, packed 171 times, 1.1 GB of memory in
-    that look alone)."""
+    that look alone).
+
+    Every such file is found before the run stops, and where there's more
+    than one, each is named in a line and the run says one value of the
+    option that reads them all: named one a run, each with the value for
+    itself alone, two decks past the size stopped two runs (measured,
+    2026-12-23)."""
+    most = LIMITS.document_size
+    large = []      # the file's name, why in words, and what was found of it
     for path in sorted(glob.glob(P(base).source("*.docx"))):
         try:
             with zipfile.ZipFile(path) as archive:
-                why = too_large(archive)
+                found = limits.document_past(archive, most)
+                why = too_large(archive) if found else ""
         except bags.UNREAD_ZIP:
             continue
-        if why:
-            die(f"{os.path.basename(path)}'s parts {why} Nothing was converted.")
+        if found:
+            large.append((os.path.basename(path), why, found + (None,)))
     import deckrun
     for name in deckrun.deck_sources(base, saved=False):
         try:
             with zipfile.ZipFile(P(base).source(name)) as archive:
-                why = limits.deck_too_large(archive, LIMITS.document_size)
+                found = limits.deck_past(archive, most)
+                why = limits.deck_too_large(archive, most) if found else ""
         except bags.UNREAD_ZIP:
             continue
-        if why:
-            die(f"{name}'s parts {why} Nothing was converted.")
+        if found:
+            large.append((name, why, found))
+    if len(large) == 1:
+        die(f"{large[0][0]}'s parts {large[0][1]} Nothing was converted.")
+    if not large:
+        return
+    for name, _why, (total, member, largest, packed) in large[:LARGE_ZIPS_NAMED]:
+        say(f"ERROR: {name}'s parts unpack to {bags.human_size(total)} ({member} alone to "
+            f"{bags.human_size(largest)})"
+            + ("" if packed is None else f" from a file of {bags.human_size(packed)}") + ".")
+    if len(large) > LARGE_ZIPS_NAMED:
+        say(f"ERROR: and {len(large) - LARGE_ZIPS_NAMED} more such file(s).")
+    value = limits.enough(max(found[0] for _name, _why, found in large))
+    die(f"Stopping: {len(large)} files at the top of the part's sources unpack to more than "
+        f"the {bags.human_size(most)} a run reads of a Word or PowerPoint file, each deck "
+        "among them to more than twice its own size too. Nothing was converted. If you trust "
+        f"them, run again with --max-document-size {value}, which reads each of them, or 0 for "
+        "no limit.")
 
 
-# How many of the files refuse_large_zips finds it names.
+# How many of the files refuse_large_zips finds it names, and
+# refuse_large_documents where it finds more than one.
 LARGE_ZIPS_NAMED = 20
 
 
