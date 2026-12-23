@@ -144,6 +144,19 @@ def fail(shown):
     return False
 
 
+def but_landlocks(said):
+    """said without the warning a packing gives where Landlock stands in for
+    bubblewrap (sandbox.landlock_warning), word for word, so that a check
+    that a project is packed with no warning holds there too: that one is
+    of the machine. Any other warning is left."""
+    import sandbox
+    kind, why = sandbox.available()
+    if kind != "landlock":
+        return said
+    return said.replace(sandbox.landlock_warning(
+        why, "the project's pages and files are read", browser=False), "")
+
+
 def member(path, name):
     with zipfile.ZipFile(path) as z:
         return z.read(name)
@@ -664,8 +677,8 @@ def _edit_record(folder, change):
 def case_page_file_replicated(work):
     """A book whose PDF's page is the copy unpack-cnx.py writes for an
     OpenStax book, on A4 with its face named by its files: built at yes,
-    packed with no warning, replicated at a replication's default,
-    onlysafe, each output the same, and built from its archive at the
+    packed with no warning of the book's, replicated at a replication's
+    default, onlysafe, each output the same, and built from its archive at the
     default, its PDF made; the copy with a field off the page list warned
     of when packed, naming the field, and its replication at the default
     refused, as the warning says it may be."""
@@ -710,7 +723,8 @@ def case_page_file_replicated(work):
     raw_said = raw_packed.stdout + raw_packed.stderr
     return [
         ("built at yes with its PDF, and packed with no warning",
-         lambda: built.returncode == 0 and packed.returncode == 0 and "WARNING" not in said
+         lambda: built.returncode == 0 and packed.returncode == 0
+         and "WARNING" not in but_landlocks(said)
          and "pdf/org.example.econ.pdf" in read(os.path.join(folder, "output", "ti-build.yaml"))
          or fail(built.stderr[-1500:] + said)),
         ("replicated at onlysafe, the default, each output the PDF among them the same",
