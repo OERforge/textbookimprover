@@ -1242,7 +1242,8 @@ def slides_run(base, decks, targets, project, paths, reports, args, first, archi
         language=project["language"] if LANGUAGE_DECLARED else None,
         alt_max_chars=first["images.alt_max_chars"],
         alt_placeholders=first["images.alt_placeholders"] or (),
-        check_only=args.check_only, say=say, copy_language=copy_language, math=math)
+        check_only=args.check_only, say=say, copy_language=copy_language, math=math,
+        document_size=LIMITS.document_size)
     if SAVE_FAILED:
         code = code or 1
     report_languages(project, reports, paths)
@@ -2530,18 +2531,10 @@ def too_large(archive):
     from a reference document into every file they write (measured,
     2026-12-22: a reference document of 1 MB holding a picture of a
     gigabyte of zeros, 2.1 GB of memory for a page's Word file, the
-    picture in it; six such pictures, the run out of memory)."""
-    most = LIMITS.document_size
-    if not most:
-        return ""
-    total, name, largest = bags.declared(archive)
-    if total <= most:
-        return ""
-    name = name if len(name) <= 120 else name[:117] + "..."
-    return (f"unpack to {bags.human_size(total)} ({name} alone to "
-            f"{bags.human_size(largest)}), more than the {bags.human_size(most)} a run reads of "
-            "a Word or PowerPoint file. --max-document-size SIZE raises that, for a file you "
-            "trust.")
+    picture in it; six such pictures, the run out of memory). A deck
+    among the sources has a rule of its own (limits.deck_too_large),
+    which its reader asks (pptxparse.read)."""
+    return limits.document_too_large(archive, LIMITS.document_size)
 
 
 def held_reference(target, setting, path, name, after=""):
@@ -2567,7 +2560,16 @@ def refuse_large_documents(base):
     read whole for the copy Pandoc reads (docxrepair.repaired_copy), and
     the reports on the sources' metadata and active content read it
     before that. A file that isn't a zip Python can read is left for its
-    reader to say so, and Word's lock file with it."""
+    reader to say so, and Word's lock file with it.
+
+    And where a deck there says so and is packed tighter than two to one
+    (limits.deck_too_large). A deck the run can't read is named by its
+    checks and the others go on (deckrun.run), but this one stops the
+    run, since that's the one place before every reader: a first run's
+    look at the sources' metadata read a deck's pictures whole before
+    its checks came to it (measured, 2026-12-22: a deck of 3.1 MB holding
+    512 MB under a picture's name, packed 171 times, 1.1 GB of memory in
+    that look alone)."""
     for path in sorted(glob.glob(P(base).source("*.docx"))):
         try:
             with zipfile.ZipFile(path) as archive:
@@ -2576,6 +2578,15 @@ def refuse_large_documents(base):
             continue
         if why:
             die(f"{os.path.basename(path)}'s parts {why} Nothing was converted.")
+    import deckrun
+    for name in deckrun.deck_sources(base, saved=False):
+        try:
+            with zipfile.ZipFile(P(base).source(name)) as archive:
+                why = limits.deck_too_large(archive, LIMITS.document_size)
+        except bags.UNREAD_ZIP:
+            continue
+        if why:
+            die(f"{name}'s parts {why} Nothing was converted.")
 
 
 def checked_reference(target, setting, path, name, work=None, after=""):
@@ -2788,8 +2799,8 @@ SANDBOX_ENV = []
 SANDBOX_READ = []
 # What each program the run starts may use, and how many run side by side
 # (--max-memory, --max-time, --max-file-size, --max-processes, --jobs;
-# lib/limits.py), and what a Word source or a reference document may unpack
-# to (--max-document-size).
+# lib/limits.py), and what a Word source, a reference document, or a deck
+# packed tight may unpack to (--max-document-size).
 LIMITS = limits.Limits()
 # The run's one moment and where it came from (tiversion.one_moment).
 MOMENT = (None, None)
@@ -4995,7 +5006,7 @@ def read_pptx_to_json(base, decks, env, work, paths):
         try:
             doc, record = pptxsource.read(deckrun.deck_path(base, name), base, work, alts, tables,
                                           titles, orders, api_version=version, env=env,
-                                          lists=lists)
+                                          lists=lists, most=LIMITS.document_size)
         except Exception:               # its checks said why
             continue
         with open(P(base).raw(stem), "w", encoding="utf-8") as fh:
@@ -10928,7 +10939,8 @@ def main():
     parser.add_argument("--max-document-size", metavar="SIZE",
                         help="what a Word file among the sources, or a Word or PowerPoint "
                              "reference document, may unpack to in all, by what its zip says "
-                             "of its parts (1G, 500M; 0 for no limit); by default 256M")
+                             "of its parts, and a deck among them that unpacks to more than "
+                             "twice its own size (1G, 500M; 0 for no limit); by default 256M")
     parser.add_argument("--jobs", type=int, metavar="N",
                         help="how many LaTeX builds, or Pandoc conversions, run side by "
                              "side; by default as many as fit in three quarters of the "

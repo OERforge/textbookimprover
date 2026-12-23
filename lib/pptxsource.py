@@ -452,11 +452,11 @@ class Reader:
     """One deck, read slide by slide into Pandoc's blocks."""
 
     def __init__(self, path, base, alts=None, tables=None, titles=None, orders=None,
-                 media=MEDIA, marks=None, lists=None):
+                 media=MEDIA, marks=None, lists=None, most=None):
         self.path, self.base, self.media_dir = path, base, media
         self.alts, self.tables = alts or {}, tables or {}
         self.titles, self.orders = titles or {}, orders or {}
-        self.deck = pptxparse.read(path)
+        self.deck = pptxparse.read(path, most=most)
         self.name = pptxremediate.deck_name(path)
         # The drawn-lists sidecar's lists (pptxremediate.list_rows), and
         # their keys by the slide's key and "/shape-" each starts with, so
@@ -1455,12 +1455,15 @@ def split_displays(node):
 # --------------------------------------------------------------------------
 
 def read(path, base, work, alts=None, tables=None, titles=None, orders=None, pandoc="pandoc",
-         api_version=None, env=None, marks=None, lists=None):
+         api_version=None, env=None, marks=None, lists=None, most=None):
     """(Pandoc's JSON document, Record) for a deck: its pictures written to
     base's media/, its equations read through Pandoc. marks, a dict, is
     given each paragraph and picture the document marks (MINUS_MARK), for the
-    copy to find it by (deckrun.minus_signs)."""
-    reader = Reader(path, base, alts, tables, titles, orders, marks=marks, lists=lists)
+    copy to find it by (deckrun.minus_signs). most: what a deck that came
+    from someone else may unpack to, as pptxparse.read takes it, which
+    raises for one past it."""
+    reader = Reader(path, base, alts, tables, titles, orders, marks=marks, lists=lists,
+                    most=most)
     try:
         doc = reader.read()
     finally:

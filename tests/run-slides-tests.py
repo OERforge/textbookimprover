@@ -5285,6 +5285,119 @@ def case_document_type(work):
         result.stderr[-600:]
 
 
+def case_deck_size(work):
+    """A deck among a part's sources whose parts unpack to more than
+    --max-document-size, and to more than twice the file's own size,
+    stops the run before anything is read, the run naming it, both sizes,
+    its largest part, and the option's value that reads it. One that
+    unpacks as far and is as large on disk, as a deck of video is, is
+    read at that limit; so is the first where the option is the value
+    the run named, or 0. A deck saved from another format that comes out
+    so is named and not read, and the others go on (a stand-in for
+    LibreOffice answers with it). util/remediate.py holds a deck to the
+    same, and goes on to the next. The padding is zeros and the bulk a
+    digest's bytes, 400 KB of each, and the limit is lowered to them."""
+    def with_part(path, part, data):
+        """clean_deck with one more part, among its media."""
+        made = clean_deck(os.path.join(work, "made.pptx"))
+        with zipfile.ZipFile(made) as z, zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as out:
+            for n in z.namelist():
+                out.writestr(n, z.read(n))
+            out.writestr(part, data)
+        return path
+    bulk, piece = [], b"bulk"
+    while len(bulk) < (400 << 10) // 32:
+        piece = hashlib.sha256(piece).digest()
+        bulk.append(piece)
+    bulk = b"".join(bulk)
+
+    def folder_of(name, pad=True):
+        folder = place(work, name)
+        project(folder)
+        with open(place(folder, "conversion.yaml"), "w") as fh:
+            fh.write("targets:\n  copy:\n    format: source\n  pages:\n    format: html\n")
+        if pad:
+            with_part(place(folder, "padded.pptx"), "ppt/media/padding.bin", bytes(400 << 10))
+        with_part(place(folder, "filmed.pptx"), "ppt/media/film.bin", bulk)
+        clean_deck(place(folder, "plain.pptx"))
+        return folder
+
+    def written(folder):
+        return sorted({name for _here, _, files in os.walk(os.path.join(folder, "output"))
+                       for name in files if name.endswith((".pptx", ".html"))
+                       and name.startswith(("padded", "filmed", "plain", "talk"))})
+    words = r"'s parts unpack to (4\d\d\.\d KB) \(ppt/media/padding\.bin alone to 400\.0 KB\) " \
+        r"from a file of (\d\.\d KB), more than the 300\.0 KB read of a deck whose parts unpack " \
+        r"to more than twice its size\. --max-document-size SIZE raises that, for a file you " \
+        r"trust: (\d+K) reads this one, and 0 reads any\."
+    held = folder_of("held")
+    padded, filmed = place(held, "padded.pptx"), place(held, "filmed.pptx")
+    result = convert(held, "--quick", "--max-document-size", "300K")
+    said = re.search("padded\\.pptx" + words + " Nothing was converted\\.",
+                     result.stdout + result.stderr)
+    yield "a deck that unpacks to more than --max-document-size and to more than twice its own " \
+        "size stops the run, which names it, both sizes, its largest part, and the option, and " \
+        "writes no copy and no page of any deck", \
+        result.returncode != 0 and "Traceback" not in result.stderr and bool(said) \
+        and written(held) == [], (written(held), (result.stdout + result.stderr)[-900:])
+    video = folder_of("video", pad=False)
+    result = convert(video, "--quick", "--max-document-size", "300K")
+    yield "a deck that unpacks as far and is as large on disk is read at that limit, copied, " \
+        "and converted", \
+        result.returncode == 0 and os.path.getsize(filmed) > (400 << 10) \
+        and written(video) == ["filmed.html", "filmed.pptx", "plain.html", "plain.pptx"], \
+        (written(video), os.path.getsize(filmed), result.stderr[-600:])
+    for name, value in (("named", said.group(3) if said else "1G"), ("none", "0")):
+        folder = folder_of(name)
+        result = convert(folder, "--quick", "--max-document-size", value)
+        yield "with --max-document-size %s the padded deck is read, copied, and converted" \
+            % ("the value the run named" if name == "named" else "0"), \
+            result.returncode == 0 and "padded.html" in written(folder) \
+            and "padded.pptx" in written(folder), (value, result.stderr[-600:])
+    # A deck in another format, which the stand-in for LibreOffice saves
+    # as the padded deck: named by its checks, the deck beside it read.
+    other = place(work, "other")
+    project(other)
+    with open(place(other, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  copy:\n    format: source\n  pages:\n    format: html\n")
+    odp_file(place(other, "talk.odp"))
+    clean_deck(place(other, "plain.pptx"))
+    fake = os.path.join(work, "soffice")
+    with open(fake, "w") as fh:
+        fh.write(FAKE_SOFFICE)
+    os.chmod(fake, 0o755)
+    result = subprocess.run(
+        ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quiet", "--quick",
+         "--max-document-size", "300K"], cwd=other, capture_output=True, text=True,
+        stdin=subprocess.DEVNULL,
+        env=dict(os.environ, LIBREOFFICE=fake, FAKE_SOFFICE_LOG=os.path.join(work, "soffice.log"),
+                 FAKE_SOFFICE_DECK=padded))
+    yield "a deck saved from another format that comes out so is named and not read, copied, " \
+        "or converted, and the deck beside it is", \
+        result.returncode != 0 and "Traceback" not in result.stderr \
+        and bool(re.search("ERROR: talk\\.pptx wasn't read: it" + words[1:], result.stderr)) \
+        and "Nothing was converted" not in result.stderr \
+        and written(other) == ["plain.html", "plain.pptx", "talk.pptx"] \
+        and not os.path.exists(place(other, "copy", "talk.pptx")), \
+        (written(other), result.stderr[-900:])
+    copies = os.path.join(work, "copies")
+    tool = subprocess.run([sys.executable, os.path.join(ROOT, "util", "remediate.py"), padded,
+                           filmed, "--max-document-size", "300K", "--out", copies],
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    yield "util/remediate.py holds a deck to the same, says so, copies nothing of it, and " \
+        "copies the next", \
+        tool.returncode == 1 and "Traceback" not in tool.stderr \
+        and bool(re.search("remediate: \\S+padded\\.pptx" + words + " Not copied\\.",
+                           tool.stderr)) \
+        and os.listdir(copies) == ["filmed.pptx"], tool.stderr[-900:]
+    tool = subprocess.run([sys.executable, os.path.join(ROOT, "util", "remediate.py"), padded,
+                           "--out", copies], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    yield "and reads it at the default size, far above it", \
+        tool.returncode == 0 and sorted(os.listdir(copies)) == ["filmed.pptx", "padded.pptx"], \
+        tool.stderr[-600:]
+
+
 def pptx_pandoc_ok():
     """Whether a deck written in Markdown can be written as PowerPoint here:
     Pandoc 3.10.1 or later (convert.py's PPTX_PANDOC)."""
@@ -7923,6 +8036,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("a deck rebuilt on a template", case_rebuild),
          ("a deck or a template with a part that isn't well-formed XML", case_ill_formed_parts),
          ("a deck with a part that declares a document type", case_document_type),
+         ("a deck whose parts unpack to more than a run reads", case_deck_size),
          ("the round trip", case_round_trip),
          ("the title slide as LibreOffice saves one", case_saved_title),
          ("a deck with no title slide titled by its first slide's", case_untitled_deck_title),

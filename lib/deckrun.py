@@ -570,10 +570,15 @@ def minus_signs(path, alts, tables, titles, orders, keep, dname, api, repair=Tru
 
 def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
         alt_placeholders=(), check_only=False, say=print, copy_language=None,
-        math=None):
+        math=None, document_size=None):
     """Check, report, and remediate every deck; 0 when every deck was read
-    and every copy written. language: what a copy says where its deck
-    declares none; copy_language, given each deck read (its name, path,
+    and every copy written. document_size: what a deck's parts may unpack
+    to where that's more than twice the file's size (--max-document-size;
+    limits.deck_too_large), a deck past it named and not read, as one
+    that can't be read is: one saved from another format, since a run
+    stops for one among the sources before anything reads it
+    (convert.py's refuse_large_documents). language: what a copy says
+    where its deck declares none; copy_language, given each deck read (its name, path,
     and pptxparse.Deck) once it's read, says what its copy is given in
     its place: (language, the language the deck's own runs say when
     language replaces it, else None), as languages.for_copy gives it.
@@ -630,7 +635,11 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
     for name in decks:
         path = deck_path(base, name)
         try:
-            deck = pptxparse.read(path)
+            deck = pptxparse.read(path, most=document_size)
+        except pptxparse.TooLarge as exc:
+            say("ERROR: %s wasn't read: its parts %s" % (name, exc))
+            failed += 1
+            continue
         except Exception as exc:
             say("ERROR: %s couldn't be read as a PowerPoint deck: %s" % (name, unreadable(path, exc)))
             failed += 1

@@ -52,6 +52,7 @@ import zipfile
 from xml.etree import ElementTree as ET
 
 import bags
+import limits
 import pptxfonts
 import xmltext
 
@@ -1102,12 +1103,21 @@ def _placeholder_boxes(zf, part, parent=None):
     return found
 
 
-def read(path):
+class TooLarge(ValueError):
+    """A deck not read for what its parts unpack to, the words following
+    "its parts" (limits.deck_too_large)."""
+
+
+def read(path, most=None):
     """A Deck from a .pptx file. Raises ValueError where one of its parts
     declares a document type (xmltext.typed_member), and where one of its
     XML parts isn't well-formed XML (ill_formed_part), but its properties
     (core.xml), which are read as XML alone, and are told of as malformed
-    where they don't parse.
+    where they don't parse. Given most, --max-document-size's bytes, by
+    whoever reads a deck that came from someone else, raises TooLarge
+    for one whose parts unpack to more than that and to more than twice
+    the file's size (limits.deck_too_large), asked of the zip's directory
+    before a part is read; a copy or a deck written here is read without.
 
     A document type declares entities, which a parser puts in place of
     their names: a slide that declared one had its text on the deck's
@@ -1118,6 +1128,9 @@ def read(path):
     deck here reads it through this first."""
     deck = Deck(path)
     with zipfile.ZipFile(path) as zf:
+        large = limits.deck_too_large(zf, most)
+        if large:
+            raise TooLarge(large)
         typed = xmltext.typed_member(zf, source=True)
         if typed:
             raise ValueError(xmltext.type_refused("its part " + typed, "PowerPoint"))

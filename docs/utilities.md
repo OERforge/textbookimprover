@@ -97,6 +97,8 @@ python3 $T/util/remediate.py *.pptx --alt image-alt.csv --table-headers table-he
 
 It reads neither `math-keep.csv` nor the `fonts` settings, so a copy that keeps an equation as it was, or uses another font in a restricted one's place, comes from a run of `convert.py`.
 
+`remediate.py` holds a file to the size a run does, by what its zip says its parts unpack to, before it reads one: a Word file to 256 MB in all, and a deck to the same where that's also more than twice the file's own size. It names a file past that, and for a deck the value of `--max-document-size` that reads it, copies nothing of it, goes on to the next, and ends with exit status 1. `--max-document-size SIZE` gives another size (`1G`, `500M`; `0` for none), as `convert.py`'s does ([What a run may use](layout.md#what-a-run-may-use)).
+
 ## Repairing tracked deletions in the source
 
 Some authors use Word's tracked-deletion mark as *content* — a before-and-after table showing which words to cut from a sentence. That is revision history carrying meaning, and anything that resolves revisions destroys it: Word's own "Accept All Changes", most converters, and Pandoc, which accepts changes by default. A before-and-after example then shows two identical sentences.

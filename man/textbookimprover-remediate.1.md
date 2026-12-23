@@ -75,6 +75,10 @@ Tables get their header declarations (for Word and HTML files, from the file `--
 
   Give Word's and PowerPoint's equations the characters they mean, as the pipeline's math.repair\_equations does.
 
+- **--max-document-size** _SIZE_
+
+  What a Word file may unpack to in all, by what its zip says of its parts, and a deck that unpacks to more than twice its own size (1G, 500M; 0 for no limit); by default 256M, as convert.py has it.
+
 - **--out** _OUT_
 
   Folder for the copies.

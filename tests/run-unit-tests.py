@@ -32562,6 +32562,152 @@ def check_document_size():
     ]
 
 
+def check_deck_size():
+    """What a deck among a book's sources may unpack to: held to
+    --max-document-size only where its parts also unpack to more than
+    twice the file's own size, which the zip has no say in
+    (limits.deck_too_large), so that a deck of video is read and a
+    padded one isn't; asked of the zip's directory, each bound to the
+    byte; the words naming both sizes, the largest part, and the value of
+    the option that reads the deck (limits.enough), which reads back as
+    no less; pptxparse.read, given the limit, raising for such a deck
+    before it reads a part; and a run stopped by one at the top of a
+    part's sources, whatever the case of its extension, PowerPoint's lock
+    file and a file that's no zip left for their readers. The padding is
+    zeros, in a zip of a few letters."""
+    import bags
+    import limits
+    import pptxparse
+    convert = load(os.path.join(ROOT, "bin", "convert.py"), "convert_deck_size")
+    work = scratch("deck-size-")
+
+    def written(name, members, method=zipfile.ZIP_DEFLATED, saying=None):
+        """A zip of members at name, its directory saying each of
+        saying's unpacks to the size given, and the file's size."""
+        path = os.path.join(work, name)
+        with zipfile.ZipFile(path, "w", method) as out:
+            for member, part in members:
+                out.writestr(member, part)
+        if saying:
+            with open(path, "rb") as fh:
+                data = bytearray(fh.read())
+            at = data.find(b"PK\x01\x02")
+            while at >= 0:
+                length = struct.unpack_from("<H", data, at + 28)[0]
+                size = saying.get(bytes(data[at + 46:at + 46 + length]).decode("ascii"))
+                if size is not None:
+                    struct.pack_into("<I", data, at + 24, size)
+                at = data.find(b"PK\x01\x02", at + 46)
+            with open(path, "wb") as fh:
+                fh.write(data)
+        return path, os.path.getsize(path)
+
+    def why(path, most):
+        with zipfile.ZipFile(path) as archive:
+            return limits.deck_too_large(archive, most)
+    parts = [("[Content_Types].xml", b"<Types/>"), ("ppt/presentation.xml", b"<p/>"),
+             ("ppt/media/padding.bin", bytes(60000))]
+    total = 8 + 4 + 60000
+    padded, on_disk = written("padded.pptx", parts)
+    stored, as_stored = written("stored.pptx", parts, zipfile.ZIP_STORED)
+    refused = why(padded, 50000)
+    passed = (why(stored, 50000), why(padded, total), why(padded, None), why(padded, 0))
+    past = why(padded, total - 1)
+    # Twice the file's size, to the byte: the padding's part said to
+    # unpack to what brings the total there, and to a byte more.
+    twice, size = written("twice.pptx", parts, saying={"ppt/media/padding.bin": 0})
+    twice, size = written("twice.pptx", parts, saying={"ppt/media/padding.bin": 2 * size - 12})
+    more, _size = written("more.pptx", parts, saying={"ppt/media/padding.bin": 2 * size - 11})
+    at_twice = why(twice, 100), why(more, 100)
+    sizes = [(octets, limits.enough(octets)) for octets in (
+        500, 1024, 412 * 1024 + 7, 1 << 20, (512 << 20) + 1, 513 << 20, 3 << 30)]
+
+    read = []
+    saved = bags.member_pieces, bags.read_member
+
+    def pieces(archive, info):
+        read.append(getattr(info, "filename", info))
+        return saved[0](archive, info)
+
+    def member(archive, info):
+        read.append(getattr(info, "filename", info))
+        return saved[1](archive, info)
+
+    def parsed(path, most):
+        read[:] = []
+        bags.member_pieces, bags.read_member = pieces, member
+        try:
+            pptxparse.read(path, most=most)
+            raised = None
+        except Exception as exc:
+            raised = exc
+        finally:
+            bags.member_pieces, bags.read_member = saved
+        return raised, sorted(set(read))
+    held = parsed(padded, 50000)
+    unheld = parsed(padded, None), parsed(stored, 50000)
+
+    # A part's sources, in a plain folder: the deck as large on disk,
+    # PowerPoint's lock file, and a file that's no zip; then the padded one.
+    decks = os.path.join(work, "decks")
+    os.makedirs(decks)
+    shutil.copy(stored, os.path.join(decks, "filmed.pptx"))
+    for name in ("~$filmed.pptx", "notes.pptx"):
+        with open(os.path.join(decks, name), "wb") as fh:
+            fh.write(b"dummy")
+    saved_say, saved_limits = convert.say, convert.LIMITS
+
+    def sources(limit):
+        said = []
+        convert.say, convert.LIMITS = said.append, limits.Limits(document_size=limit)
+        try:
+            convert.refuse_large_documents(decks)
+        except SystemExit:
+            said.append("STOPPED")
+        finally:
+            convert.say, convert.LIMITS = saved_say, saved_limits
+        return " ".join(said)
+    left = sources(50000)
+    shutil.copy(padded, os.path.join(decks, "padded.PPTX"))
+    stopped = sources(50000), sources(total), sources(None)
+    return [
+        ("a deck whose parts unpack to more than the limit and to more than twice the file's "
+         "size is refused, the words naming what it unpacks to, its largest part, the file's "
+         "size, the limit, and the value of the option that reads it",
+         lambda: on_disk < 1000 and refused == (
+             "unpack to 58.6 KB (ppt/media/padding.bin alone to 58.6 KB) from a file of "
+             f"{on_disk} bytes, more than the 48.8 KB read of a deck whose parts unpack to more "
+             "than twice its size. --max-document-size SIZE raises that, for a file you trust: "
+             "59K reads this one, and 0 reads any.") or fail(repr((on_disk, refused)))),
+        ("one that unpacks as far and is as large on disk is read, as a deck of video is; so "
+         "is the padded one at a limit of what it unpacks to, and with no limit; and at a byte "
+         "less it isn't",
+         lambda: as_stored > total and passed == ("", "", "", "")
+         and past.startswith("unpack to 58.6 KB ") or fail(repr((as_stored, passed, past)))),
+        ("a deck said to unpack to twice its file's size, to the byte, is read, and one said "
+         "to unpack to a byte more isn't",
+         lambda: at_twice[0] == "" and at_twice[1].startswith("unpack to ")
+         and f"from a file of {size} bytes" in at_twice[1] or fail(repr((size, at_twice)))),
+        ("the value named is the least in megabytes that's no less, or in kilobytes below "
+         "one, and reads back as no less than the size",
+         lambda: [value for _octets, value in sizes] == [
+             "500", "1K", "413K", "1M", "513M", "513M", "3072M"]
+         and all(limits.parse_size(value) >= octets > limits.parse_size(value) - (1 << 20)
+                 for octets, value in sizes) or fail(repr(sizes))),
+        ("the deck's reader, given the limit, raises for such a deck before it reads a part, "
+         "and without it, or for the deck as large on disk, goes on to read them",
+         lambda: isinstance(held[0], pptxparse.TooLarge) and str(held[0]) == refused
+         and held[1] == [] and all(not isinstance(raised, pptxparse.TooLarge) and opened
+                                   for raised, opened in unheld)
+         or fail(repr((held, unheld)))),
+        ("such a deck at the top of a part's sources stops the run, named with the same "
+         "words; at a limit of what it unpacks to, or none, it doesn't; and the deck as large "
+         "on disk, PowerPoint's lock file, and a file that's no zip are left for their readers",
+         lambda: left == "" and stopped[0] == f"padded.PPTX's parts {refused} Nothing was "
+         "converted. STOPPED" and stopped[1:] == ("", "") or fail(repr((left, stopped)))),
+    ]
+
+
 def check_agents_file():
     """AGENTS.md, at the top, is what an AI assistant helping with a book
     reads first, and most of it is pointers: each link of its own leads
@@ -33058,6 +33204,7 @@ GROUPS = [
     ("a zip written again from its members as they're read here, for Pandoc to read",
      check_own_zip_copy),
     ("what a Word source or a reference document may unpack to", check_document_size),
+    ("what a deck among the sources may unpack to", check_deck_size),
     ("AGENTS.md's links and the options it names", check_agents_file),
     ("a character-set switch, found by the active-content check", check_active_charset_switch),
     ("a page's encoding as the site unpacker reads it", check_site_page_encodings),

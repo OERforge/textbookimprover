@@ -16209,6 +16209,16 @@ def case_remediate_docx(work):
     rem = run_tool(work, ["remediate.py", "ch1.docx", "--resolved", "resolved.json",
                           "--alt", "image-alt.csv", "--include-guesses", "--out", "out"], util=True)
     refused = run_tool(work, ["remediate.py", "ch1.docx", "--out", "."], util=True)
+    # The size a run holds a Word source to, lowered to less than the file
+    # unpacks to, and given as something that isn't a size.
+    large = run_tool(work, ["remediate.py", "ch1.docx", "--max-document-size", "2K", "--out",
+                            "large"], util=True)
+    no_size = run_tool(work, ["remediate.py", "ch1.docx", "--max-document-size", "big",
+                              "--out", "nosize"], util=True)
+    with open(place(work, "notes.docx"), "w") as fh:
+        fh.write("dummy text")
+    no_zip = run_tool(work, ["remediate.py", "notes.docx", "ch1.docx", "--out", "nozip"],
+                      util=True)
     with open(place(work, "ansi.csv"), "w", encoding="cp1252", newline="") as fh:
         fh.write("Image,Alt\r\nch1/media/%s.png,Scores \u2013 by student\r\n" % embeds[0])
     ansi = run_tool(work, ["remediate.py", "ch1.docx", "--alt", "ansi.csv", "--out", "ansi"],
@@ -16276,6 +16286,24 @@ def case_remediate_docx(work):
          and 'title="A rule"' not in xml),
         ("it won't write over the file it reads",
          lambda: refused.returncode == 2 and "overwritten" in refused.stderr),
+        ("it holds a Word file to what a run holds one to, --max-document-size, naming the "
+         "file, its largest part, and the option, and writing no copy; and a size that isn't "
+         "one stops it",
+         lambda: large.returncode == 1 and "Traceback" not in large.stderr
+         and re.search(r"remediate: ch1\.docx's parts unpack to \d+\.\d KB \(word/\S+ alone to "
+                       r"\d+\.\d KB\), more than the 2\.0 KB a run reads of a Word or PowerPoint "
+                       r"file\. --max-document-size SIZE raises that, for a file you trust\. "
+                       r"Not copied\.", large.stderr)
+         and not exists(work, "large", "ch1.docx") and no_size.returncode != 0
+         and "remediate: big isn't a size (6G, 6000M)" in no_size.stderr
+         and "Traceback" not in no_size.stderr and not exists(work, "nosize", "ch1.docx")
+         or fail(large.stderr[-600:] + no_size.stderr[-300:])),
+        ("a Word file that isn't a zip is named as one it can't read, in a line, and the next "
+         "file is copied",
+         lambda: no_zip.returncode == 1 and "Traceback" not in no_zip.stderr
+         and "remediate: notes.docx can't be read as a Word file: File is not a zip file; not "
+         "copied" in no_zip.stderr and exists(work, "nozip", "ch1.docx")
+         and not exists(work, "nozip", "notes.docx") or fail(no_zip.stderr[-600:])),
         ("and rewrites a sidecar Excel saved as plain CSV, in Windows-1252, as UTF-8 first, "
          "the image getting its alt text as written",
          lambda: ansi.returncode == 0 and "ansi.csv wasn't UTF-8" in ansi.stderr

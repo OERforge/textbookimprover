@@ -40,7 +40,11 @@ memory, which .wslconfig's memory= sets).
   packed), the run reads a Word source's parts whole, and Pandoc's
   writers put a reference document's parts into every file they write,
   the Word writer its pictures too. A Word file of a real book's chapter
-  is far below it.
+  is far below it. A deck among a part's sources is held to it only
+  where its parts also unpack to more than twice the file's own size
+  (deck_too_large): a deck's video and photographs are as large in the
+  file as they are unpacked, so a teacher's deck of a gigabyte of them
+  is read, and a megabyte's file that says a gigabyte stops the run.
 
 Memory is limited for the run itself, so every program it starts, inside
 the sandbox or not, inherits it; processor time only for the programs it
@@ -109,6 +113,9 @@ DEFAULT_PROCESS_MARGIN = 2048
 # come to, unpacked: every member is read, and a reference document's
 # pictures are written into each file made from it.
 DEFAULT_DOCUMENT_SIZE = 256 << 20
+# How many times its own size a deck's parts may come to before the size
+# above holds it (deck_too_large, whose words say twice).
+DECK_TIMES = 2
 # Seconds past the processor-time limit before the kernel kills a program
 # that ignores the signal it's sent first (SIGXCPU).
 GRACE = 60
@@ -132,6 +139,67 @@ def parse_size(text):
         raise ValueError(f"{text} isn't a size (6G, 6000M)")
     value = int(float(found.group(1)) * UNITS[found.group(2).lower()])
     return value or None
+
+
+def enough(octets):
+    """The least size that's octets or more, as an option reads one
+    (parse_size): megabytes, 513M, or kilobytes below one."""
+    for unit, scale in (("M", 1 << 20), ("K", 1 << 10)):
+        if octets >= scale:
+            return f"{-(-octets // scale)}{unit}"
+    return str(octets)
+
+
+def document_too_large(archive, most):
+    """Why an open zip, a Word source or a reference document, is more
+    than is read of one, in words that follow "whose parts" or "'s
+    parts", or "": what its directory says its members unpack to
+    (bags.declared) is past most, --max-document-size's bytes (None for
+    no limit). The directory alone is read."""
+    if not most:
+        return ""
+    import bags
+    total, name, largest = bags.declared(archive)
+    if total <= most:
+        return ""
+    name = name if len(name) <= 120 else name[:117] + "..."
+    return (f"unpack to {bags.human_size(total)} ({name} alone to "
+            f"{bags.human_size(largest)}), more than the {bags.human_size(most)} a run reads of "
+            "a Word or PowerPoint file. --max-document-size SIZE raises that, for a file you "
+            "trust.")
+
+
+def deck_too_large(archive, most):
+    """Why an open zip, a deck among a book's sources, is more than is
+    read of one, in the same words, or "": its members unpack to more
+    than most, by its directory, and to more than DECK_TIMES the size of
+    the file itself, which the zip has no say in (the archive is one
+    opened from a file). The directory alone is read.
+
+    A deck is held by both where a Word file is held by the first alone,
+    since a deck's bulk is video and photographs, which a zip packs
+    hardly at all: a recorded lecture's deck passes 256 MB in earnest and
+    is nearly as large on disk, where one of 529 KB that says 512 MB is
+    padding, and cost a run 1.1 GB of memory, most of it for its copy
+    (measured, 2026-12-22, the padding zeros). So what a deck can make a
+    run read is at most twice the size of the file the run was given, or
+    the limit; a file an archive unpacked is as large as the unpacker's
+    own limits let it be."""
+    if not most:
+        return ""
+    import bags
+    total, name, largest = bags.declared(archive)
+    if total <= most:
+        return ""
+    packed = os.fstat(archive.fp.fileno()).st_size
+    if total <= DECK_TIMES * packed:
+        return ""
+    name = name if len(name) <= 120 else name[:117] + "..."
+    return (f"unpack to {bags.human_size(total)} ({name} alone to "
+            f"{bags.human_size(largest)}) from a file of {bags.human_size(packed)}, more than "
+            f"the {bags.human_size(most)} read of a deck whose parts unpack to more than twice "
+            "its size. --max-document-size SIZE raises that, for a file you trust: "
+            f"{enough(total)} reads this one, and 0 reads any.")
 
 
 def parse_time(text):
@@ -237,8 +305,9 @@ class Limits:
     of a kind run side by side, as --jobs gives it (None to work out);
     machine, the memory the run has (None where Linux doesn't say);
     document_size, what a Word source's or a reference document's zip may
-    say its members unpack to, in bytes (None for none), which the run
-    asks itself and apply sets nowhere."""
+    say its members unpack to, in bytes (None for none), and a deck's
+    that's packed tight (deck_too_large), which the run asks itself and
+    apply sets nowhere."""
 
     def __init__(self, memory=None, seconds=DEFAULT_SECONDS, jobs=None, machine=None,
                  cpus=None, file_size=DEFAULT_FILE_SIZE, processes=DEFAULT_PROCESS_MARGIN,

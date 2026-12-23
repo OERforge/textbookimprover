@@ -14,7 +14,9 @@ sidecars written back into it, the rest of it left as it was
         --slide-titles slide-titles.csv --reading-order reading-order.csv \\
         --language en --out remediated
 
-convert.py does the same for a target with format: source. Tables get
+convert.py does the same for a target with format: source, and holds a
+Word file and a deck to the same size, by what its zip says its parts
+unpack to (--max-document-size). Tables get
 only what the sidecar declares, unless --include-guesses (Word only); a
 deck's are read from the table-headers sidecar itself, by their keys.
 An HTML page is read with the header pre-pass as convert.py reads it, so
@@ -29,6 +31,7 @@ import argparse
 import json
 import os
 import sys
+import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 import docxremediate  # noqa: E402
@@ -38,9 +41,19 @@ import mdremediate  # noqa: E402
 import pptxparse  # noqa: E402
 import pptxremediate  # noqa: E402
 import projectpaths  # noqa: E402
+import bags  # noqa: E402
 import sidecars  # noqa: E402
 
 DECORATIVE = "[decorative]"
+
+
+def word_too_large(path, most):
+    """Why the Word file at path is more than a run reads of one, in
+    words that follow "'s parts", or "" (limits.document_too_large): asked
+    of its zip's directory, before a part is read. Raises what a file
+    that isn't a zip Python can read does (bags.UNREAD_ZIP)."""
+    with zipfile.ZipFile(path) as archive:
+        return limits.document_too_large(archive, most)
 
 
 def main(argv=None):
@@ -67,10 +80,19 @@ def main(argv=None):
     ap.add_argument("--repair-equations", action="store_true",
                     help="give Word's and PowerPoint's equations the characters they mean, as "
                          "the pipeline's math.repair_equations does")
+    ap.add_argument("--max-document-size", metavar="SIZE",
+                    help="what a Word file may unpack to in all, by what its zip says of its "
+                         "parts, and a deck that unpacks to more than twice its own size (1G, "
+                         "500M; 0 for no limit); by default 256M, as convert.py has it")
     ap.add_argument("--out", required=True, help="folder for the copies")
     args = ap.parse_args(argv)
     # The limits first: what this reads may come from anyone (lib/limits.py).
-    limits.Limits.given().apply()
+    try:
+        given = limits.Limits.given(max_document_size=args.max_document_size)
+    except ValueError as exc:
+        sys.exit(f"remediate: {exc}")
+    given.apply()
+    most = given.document_size
     for path in (args.alt, args.links, args.table_headers, args.slide_titles, args.reading_order):
         said, why = sidecars.rewrite_as_utf8(path) if path else ([], None)
         if why:
@@ -106,6 +128,17 @@ def main(argv=None):
             return 2
         if ext.lower() == ".docx":
             try:
+                large = word_too_large(path, most)
+            except bags.UNREAD_ZIP as exc:
+                print(f"remediate: {path} can't be read as a Word file: {exc}; not copied",
+                      file=sys.stderr)
+                failed += 1
+                continue
+            if large:
+                print(f"remediate: {path}'s parts {large} Not copied.", file=sys.stderr)
+                failed += 1
+                continue
+            try:
                 counts = docxremediate.remediate(
                     path, out, resolved.get(stem, []), alts.get(stem, {}), titles, args.compat,
                     args.include_guesses, replacements={u: r for u, (r, _) in links.items() if r},
@@ -122,7 +155,11 @@ def main(argv=None):
             counts = mdremediate.remediate(path, out, page_alts, links, [], args.language)
         elif ext.lower() == ".pptx":
             try:                # as a run reads a deck before it writes its copy
-                pptxparse.read(path)
+                pptxparse.read(path, most=most)
+            except pptxparse.TooLarge as exc:
+                print(f"remediate: {path}'s parts {exc} Not copied.", file=sys.stderr)
+                failed += 1
+                continue
             except Exception as exc:
                 print(f"remediate: {path} can't be read as a PowerPoint deck: {exc}; not copied",
                       file=sys.stderr)
