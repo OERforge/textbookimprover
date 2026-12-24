@@ -55,11 +55,19 @@ def main():
     if pdfparagraphs.pikepdf is None:
         sys.exit("pikepdf isn't installed (pip install pikepdf, or sudo apt "
                  "install python3-pikepdf).")
-    pdf = pdfparagraphs.pikepdf.open(args.input)
-    if "/StructTreeRoot" not in pdf.Root:
+    # A structure that isn't one stops pikepdf, or the reading of it, with
+    # errors of many kinds.
+    try:
+        pdf = pdfparagraphs.pikepdf.open(args.input)
+        tagged = "/StructTreeRoot" in pdf.Root
+        fixer = pdfparagraphs.find(pdf) if tagged and args.list else None
+        count = pdfparagraphs.remove(pdf) if tagged and not args.list else 0
+    except Exception as exc:
+        sys.exit(f"{args.input} can't be read as a tagged PDF ({type(exc).__name__}: {exc}). "
+                 "Nothing was written.")
+    if not tagged:
         sys.exit("no structure tree -- is this a tagged PDF?")
     if args.list:
-        fixer = pdfparagraphs.find(pdf)
         counts = defaultdict(int)
         for _elem, _parent, pgnum, _n in fixer.doomed:
             counts[pgnum] += 1
@@ -67,7 +75,6 @@ def main():
         for pgnum in sorted(counts, key=lambda x: (x is None, x)):
             print(f"  page {pgnum}: {counts[pgnum]}")
         return 0
-    count = pdfparagraphs.remove(pdf)
     if count is None:
         sys.exit("its parent tree is a number tree with kids, which this "
                  "doesn't rewrite; nothing written.")

@@ -243,7 +243,7 @@ def _package(path):
             manifest = (bags.read_member(archive, "META-INF/manifest.xml")
                         if "META-INF/manifest.xml" in names else b"")
             powerpoint = "ppt/presentation.xml" in names
-    except (OSError, zipfile.BadZipFile, KeyError):
+    except (KeyError, *bags.UNREAD_ZIP):
         return None
     return kind, manifest, powerpoint
 

@@ -138,7 +138,8 @@ def main():
         return 0
     try:
         book = repo.book(args.book)
-    except LookupError as exc:
+        book.collection         # read now, before anything's written
+    except (LookupError, ValueError) as exc:
         sys.exit(str(exc))
     out = args.output or book.slug
     placed = Placed(out, args.part, args.repository, "cnx",

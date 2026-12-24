@@ -743,6 +743,68 @@ def case_trade(work):
 
 # A book of the Connexions archive's, which no recipe knows ---------------
 
+def case_unread(work):
+    """A repository whose books.xml or collection can't be read stops the
+    unpacker with a line, and nothing is written; one whose other book's
+    collection can't be read has its book unpacked; and a number an
+    attribute gives that isn't one, a picture's address that can't be
+    split, and a title too long for a file's name are read past. Each
+    ended in a traceback (measured, 2026-12-23,
+    dummy files)."""
+    refused = {}
+    books, collections = "META-INF/books.xml", "collections/tiny-trade.collection.xml"
+    for name, path, text, words in (
+            ("no XML", books, "dummy", "META-INF/books.xml can't be read ("),
+            ("no collection", collections, None,
+             "collections/tiny-trade.collection.xml isn't in the repository: not unpacked"),
+            ("a collection of no XML", collections, "<dummy>",
+             "collections/tiny-trade.collection.xml can't be read ("),
+            ("a book that names no collection", books, '<container xmlns="https://openstax.org/'
+             'namespaces/book-container"><book slug="tiny-trade"/></container>',
+             "META-INF/books.xml names no collection for the book 'tiny-trade': not unpacked")):
+        repo = os.path.join(work, name.replace(" ", "-"))
+        build_trade(repo)
+        if text is None:
+            os.remove(os.path.join(repo, *path.split("/")))
+        else:
+            write(os.path.join(repo, *path.split("/")), text)
+        out = os.path.join(work, "refused")
+        done = unpack(repo, out, "--book", "tiny-trade")
+        refused[name] = (done.returncode == 1 and done.stderr.startswith(words)
+                         and done.stderr.count("\n") == 1 and not os.path.exists(out),
+                         done.stderr[-400:])
+    repo = os.path.join(work, "odd")
+    build_trade(repo)
+    write(os.path.join(repo, "collections", "other-trade.collection.xml"), "dummy")
+    table = ('<table id="t{0}" summary="Dummy"><tgroup cols="{0}"><colspec colnum="{0}" '
+             'colname="c1"/><tbody><row><entry morerows="{0}">Dummy</entry></row></tbody>'
+             '</tgroup></table>')
+    module(repo, "m10005", "Odd numbers" + " and more" * 600, '<para id="p1">One<newline count="x"/>two'
+           '<space count="\u00b2"/>three <link document="m10009">elsewhere</link></para>'
+           + "".join(table.format(n) for n in ("x", "\u00b2", "9" * 5000))
+           + '<figure id="f1"><media id="m1" alt="Dummy"><image mime-type="image/png" '
+           'src="http://[dummy"/></media></figure>')
+    out = os.path.join(work, "book")
+    odd = unpack(repo, out, "--book", "tiny-trade")
+    name = next((n for n in os.listdir(place(out)) if n.endswith(".html")
+                 and "Odd numbers" in read(out, n)), "") if odd.returncode == 0 else ""
+    page = read(out, name) if name else ""
+    return [
+        ("a repository whose books.xml or collection isn't there, isn't XML, or names nothing "
+         "stops with one line, and nothing is written",
+         lambda: all(ok for ok, _ in refused.values()) or fail(repr(refused))),
+        ("a number that isn't one, in a table's columns and rows and in the spaces asked for, "
+         "a picture's address that can't be split, and another book that can't be read are "
+         "read past, and the page is written",
+         lambda: odd.returncode == 0 and page.count("<table") == 3 and "rowspan" not in page
+         and "One<br" in page and 'src="http://[dummy"' in page
+         or fail(odd.stderr[-900:] + page[-900:])),
+        ("a page whose title is longer than a file's name can be is written under what fits",
+         lambda: "odd-numbers-and-more" in name and 170 < len(name) <= 180
+         or fail(repr(name))),
+    ]
+
+
 def case_archive(work):
     repo = os.path.join(work, "cnx-user-book")
     write(os.path.join(repo, "collections", "a-course.collection.xml"),
@@ -4166,6 +4228,7 @@ def case_guarded_fetch(work):
 
 CASES = [
     ("a repository of OpenStax's, baked as economics", case_trade),
+    ("a repository that can't be read whole, and numbers that aren't", case_unread),
     ("a book of the Connexions archive's", case_archive),
     ("exercises from OpenStax's exercise bank", case_bank),
     ("the bank asked again for newer exercises", case_bank_update),

@@ -303,6 +303,79 @@ def case_browser_save(work):
     ]
 
 
+def case_unread(work):
+    """A web archive that can't be read whole, and addresses that can't be
+    split (http://[ with nothing to close it), which urllib stops on: a
+    WACZ whose directory has a name that isn't UTF-8, one whose archive is
+    encrypted, and one whose list of pages gives a number and such an
+    address for pages; and a page, a record, and a redirect that name one.
+    Each ended in a traceback (measured, 2026-12-23, dummy files)."""
+    import zipfile
+    os.makedirs(work)
+    page = ("<html><head><title>{0}</title></head><body><main><h1>{0}</h1><p>Dummy words. "
+            "<a href='http://[dummy#x'>out</a> <a href='//[dummy'>out</a> "
+            "<a href='/book/two.html'>two</a> <img src='http://[dummy' alt='d'></p>"
+            "</main></body></html>")
+    html_ = "200 OK\r\nContent-Type: text/html"
+    records = b"".join([
+        warc_record(SITE + "book/one.html", html_, page.format("One").encode()),
+        warc_record(SITE + "book/two.html", html_, page.format("Two").encode()),
+        warc_record(SITE + "book/moved.html", "301 Moved\r\nLocation: http://[dummy", b""),
+        warc_record("http://[dummy/three.html", html_, page.format("Three").encode())])
+
+    def packed(name, pages, break_=None):
+        """A WACZ of the records, and pages as its list; break_ is given
+        its bytes to change."""
+        path = os.path.join(work, name)
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("archive/data.warc.gz", records)
+            z.writestr("pages/pages.jsonl", pages)
+        if break_:
+            with open(path, "rb") as fh:
+                data = bytearray(fh.read())
+            break_(data)
+            with open(path, "wb") as fh:
+                fh.write(data)
+        return path
+
+    def misname(data):
+        for sign, field, flag in ((b"PK\x03\x04", 30, 7), (b"PK\x01\x02", 46, 9)):
+            at = data.rindex(sign)
+            data[at + field], data[at + flag] = 0xff, data[at + flag] | 8
+
+    def encrypt(data):
+        for sign, flag in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+            data[data.index(sign) + flag] |= 1
+    listed = ('{"url": 5, "title": 5}\n{"url": "http://[dummy", "title": null}\n'
+              '{"url": "%sbook/one.html", "title": "One"}\n' % SITE)
+    read_out = os.path.join(work, "read")
+    result = unpack([packed("read.wacz", listed)], read_out)
+    refused = {}
+    for name, break_ in (("misnamed.wacz", misname), ("encrypted.wacz", encrypt)):
+        done = unpack([packed(name, listed, break_)], os.path.join(work, "refused"))
+        refused[name] = (done.returncode, done.stderr,
+                         os.path.exists(os.path.join(work, "refused")))
+    pages = sorted(n for n in os.listdir(place(read_out)) if n.endswith(".html")) \
+        if result.returncode == 0 else []
+    return [
+        ("a WACZ whose list of pages gives a number and an address that can't be split is "
+         "unpacked, its pages' links to such an address as they were",
+         lambda: result.returncode == 0 and pages == ["one.html", "two.html"]
+         and 'href="http://[dummy#x"' in read(read_out, "one.html")
+         and 'href="two.html"' in read(read_out, "one.html")
+         or fail(repr(pages) + result.stderr[-800:])),
+        ("one whose directory has a name that isn't UTF-8 stops with a line that says so, "
+         "and so does one whose archive is encrypted, nothing written",
+         lambda: all(code == 1 and "Traceback" not in said and not there
+                     and "Nothing was unpacked." in said
+                     for code, said, there in refused.values())
+         and "misnamed.wacz can't be read: the name of a file in it is marked as UTF-8 and "
+         "isn't." in refused["misnamed.wacz"][1]
+         and "encrypted.wacz can't be read as a web archive: one of its files is encrypted."
+         in refused["encrypted.wacz"][1] or fail(repr(refused))),
+    ]
+
+
 def case_mhtml(work):
     saves = os.path.join(work, "mhtml")
     build_mhtml(saves)
@@ -2327,6 +2400,7 @@ CASES = [
     ("an MHTML set", case_mhtml),
     ("a WARC and a WACZ", case_warc),
     ("a WARC held to an unpacker's limits", case_warc_limits),
+    ("a web archive that can't be read whole, and addresses that can't be split", case_unread),
     ("an encoding, a dot name, and a link, in a stranger's archive or folder",
      case_stranger_names),
     ("a browser's archive of a lesson", case_browser_archive),

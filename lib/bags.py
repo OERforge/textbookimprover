@@ -71,6 +71,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import collections
 import collections.abc
+import contextlib
 import copy
 import hashlib
 import os
@@ -81,6 +82,11 @@ import tarfile
 import unicodedata
 import zipfile
 import zlib
+
+try:
+    import lzma
+except ImportError:     # a Python built without it, whose zipfile doesn't unpack it
+    lzma = None
 
 import archivedates
 
@@ -106,17 +112,23 @@ DEEPEST = 64
 # A tag file read whole (bagit.txt, bag-info.txt, a manifest) is no larger.
 LONGEST_TAG = 64 << 20
 # What reading a zip that isn't one, or one of its members, raises: zipfile's
-# own errors, the decompressor's, a member that's encrypted (RuntimeError)
+# own errors, a decompressor's, a member that's encrypted (RuntimeError)
 # or packed a way Python doesn't unpack (NotImplementedError), and a name
 # marked as UTF-8 that isn't (UnicodeError), in the zip's directory or in
 # the member's own header.
 UNREAD_ZIP = (OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError,
-              NotImplementedError, UnicodeError)
+              NotImplementedError, UnicodeError) + ((lzma.LZMAError,) if lzma else ())
 
 
 class Refused(Exception):
     """An archive unpack() won't write, or a bag write_zip() won't make:
     the message says why."""
+
+
+class Unread(ValueError):
+    """A stranger's package, or a file in one, that can't be read: the
+    message says which and why, in words that follow "can't be read as an
+    EPUB: "."""
 
 
 Found = collections.namedtuple("Found", "problems incomplete warnings info payload fetch files",
@@ -435,9 +447,16 @@ def name_problem(name):
     pieces = path.split("/")
     if any(p in ("", ".", "..") for p in pieces):
         return "its name has an empty part, . or .."
+    return length_problem(path)
+
+
+def length_problem(path):
+    """Why a relative path is too long to write inside a folder, or None:
+    past LONGEST_PATH or DEEPEST, or a name in it past LONGEST_NAME bytes."""
+    pieces = path.split("/")
     if len(path) > LONGEST_PATH or len(pieces) > DEEPEST:
         return f"its name is longer than {LONGEST_PATH} characters or deeper than {DEEPEST}"
-    if any(len(p.encode("utf-8")) > LONGEST_NAME for p in pieces):
+    if any(len(p.encode("utf-8", "surrogateescape")) > LONGEST_NAME for p in pieces):
         return f"a part of its name is longer than {LONGEST_NAME} bytes"
     return None
 
@@ -599,6 +618,76 @@ def read_stream(stream, most):
     if not unpacker.eof:
         raise ValueError("a stream that ends before its data does")
     return data, True
+
+
+def why_unread(error, name=None):
+    """What reading a zip raised (UNREAD_ZIP), or a name it doesn't have
+    (KeyError), as words for a message: of the zip itself, or of the
+    member name. zipfile's own words for some of these are its ZipInfo's,
+    printed, or a codec's. A ValueError of this project's own says why
+    already."""
+    what = "it" if name is None else _shown(name)
+    if isinstance(error, ValueError) and not isinstance(error, UnicodeError):
+        return str(error)
+    if isinstance(error, zipfile.BadZipFile) and "not a zip file" in str(error):
+        return "it isn't a zip"
+    if isinstance(error, KeyError):
+        return f"{what} isn't in it"
+    if isinstance(error, NotImplementedError):
+        return f"{what} is packed in a way that can't be unpacked here"
+    if isinstance(error, UnicodeError):
+        return ("the name of a file in it is marked as UTF-8 and isn't" if name is None
+                else f"{what} has a name marked as UTF-8 that isn't")
+    if isinstance(error, RuntimeError):
+        return f"{what} is encrypted"
+    if isinstance(error, OSError) and error.errno:
+        return f"{what} can't be read ({error.strerror})"
+    if name is None:
+        return f"it's damaged ({error})"
+    return f"{what} is damaged ({error})"
+
+
+@contextlib.contextmanager
+def opened_zip(path):
+    """A stranger's zip, a path or an open file, opened to be read (with),
+    raising Unread where it can't be: its directory is read, and none of
+    its members, which member() reads."""
+    try:
+        archive = zipfile.ZipFile(path)
+    except UNREAD_ZIP as error:
+        raise Unread(why_unread(error)) from None
+    with archive:
+        yield archive
+
+
+def zip_unread(path):
+    """Why the zip at path can't be opened, in why_unread's words, or ""
+    where it can."""
+    try:
+        with opened_zip(path):
+            return ""
+    except Unread as why:
+        return str(why)
+
+
+def member(archive, info):
+    """read_member of a member of a stranger's package, given by its name
+    or its entry, raising Unread where it isn't there or can't be read."""
+    try:
+        return read_member(archive, info)
+    except (KeyError, *UNREAD_ZIP) as error:
+        raise Unread(why_unread(error, getattr(info, "filename", info))) from None
+
+
+def member_unread(archive, name):
+    """Why the member name can't be read, in why_unread's words, or "":
+    read whole, and none of it kept."""
+    try:
+        for _piece in member_pieces(archive, archive.getinfo(name)):
+            pass
+    except (KeyError, *UNREAD_ZIP) as error:
+        return why_unread(error, name)
+    return ""
 
 
 def member_pieces(archive, info):
@@ -768,11 +857,11 @@ def unpack(path, into):
             _unpack_tar(path, into, label)
     except BaseException as error:
         shutil.rmtree(into, ignore_errors=True)
-        if isinstance(error, (zipfile.BadZipFile, tarfile.TarError, EOFError)):
-            raise Refused(f"{label} can't be read whole ({error}); nothing was unpacked")
         if isinstance(error, (OSError, UnicodeError, RuntimeError)) \
                 and not isinstance(error, Refused):
             raise Refused(f"{label} can't be unpacked ({error}); nothing was unpacked")
+        if isinstance(error, (tarfile.TarError, *UNREAD_ZIP)):
+            raise Refused(f"{label} can't be read whole ({error}); nothing was unpacked")
         raise
     return into
 

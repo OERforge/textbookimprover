@@ -46,6 +46,7 @@ import bags  # noqa: E402
 import limits  # noqa: E402
 import projectpaths  # noqa: E402
 import unpacking  # noqa: E402
+import xmltext  # noqa: E402
 from wordrepairs import strike_run, strike_deletions as convert  # noqa: E402,F401
 
 
@@ -89,7 +90,7 @@ def main():
         print(f"{args.docx}: not read ({problem}).", file=sys.stderr)
         return 1
     try:
-        with zipfile.ZipFile(args.docx) as archive:
+        with bags.opened_zip(args.docx) as archive:
             names = archive.namelist()
             if "word/document.xml" not in names:
                 print(f"{args.docx}: no word/document.xml, skipped.",
@@ -97,13 +98,23 @@ def main():
                 print("  A .doc renamed to .docx would look like this.",
                       file=sys.stderr)
                 return 0
-            original = bags.read_member(archive, "word/document.xml").decode("utf-8")
+            original = xmltext.decoded("word/document.xml",
+                                       bags.member(archive, "word/document.xml"))
 
             # Tracked changes can also live in headers, footers and footnotes.
             elsewhere = [n for n in names
                          if n != "word/document.xml" and n.endswith(".xml")
-                         and b"<w:del " in bags.read_member(archive, n)]
-    except zipfile.BadZipFile:
+                         and b"<w:del " in bags.member(archive, n)]
+            # Every part is copied below, so each is read before a copy is
+            # begun.
+            for name in names if args.output else ():
+                why = bags.member_unread(archive, name)
+                if why:
+                    raise bags.Unread(why)
+    except ValueError as exc:       # bags.Unread is one
+        if zipfile.is_zipfile(args.docx):
+            print(f"{args.docx}: not read ({exc}).", file=sys.stderr)
+            return 1
         print(f"{args.docx}: not a valid .docx, skipped.", file=sys.stderr)
         print("  A .docx is a zip archive; this file is not one. Common "
               "causes: an older .doc renamed, or a cloud-storage "

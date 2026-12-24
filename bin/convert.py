@@ -93,7 +93,6 @@ import copy
 import subprocess
 import sys
 import zipfile
-import zlib
 from collections import Counter, OrderedDict
 from html import unescape as html_unescape
 from urllib.parse import unquote
@@ -637,6 +636,8 @@ def run(command, env=None, cwd=None, check=True, capture=False):
         say("+ " + " ".join(shell_quote(c) for c in command))
     if not capture and command[:len(pandocrun.PANDOC)] == pandocrun.PANDOC:
         result = relayed(command, env, cwd)
+    elif capture and command[:len(pandocrun.PANDOC)] == pandocrun.PANDOC:
+        result = pandocrun.captured(command, env=env, cwd=cwd)
     else:
         result = subprocess.run(command, env=env, cwd=cwd, text=True,
                                 capture_output=capture)
@@ -3655,9 +3656,15 @@ def adoc_root_index_text(path):
     written \\sqrt[3\\]{2}, as Asciidoctor reads it (markdown-source.lua);
     Pandoc's reader ends the macro at that \\], and in a footnote loses the
     whole footnote (GIAM's). With &#91; and &#93; it reads to the end, and
-    asciidoc-source.lua turns them back into the brackets."""
-    with open(path, encoding="utf-8") as fh:
-        text = fh.read()
+    asciidoc-source.lua turns them back into the brackets. None too for a
+    file that isn't UTF-8, which Pandoc reads as Latin-1, warning of it."""
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    try:
+        # Its line ends as Python reads a text file's.
+        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError:
+        return None
     if "\\]" not in text:
         return None
 
@@ -4482,14 +4489,12 @@ def read_asciidoc_to_json(base, docs, env, imagesdir=""):
             # The text given on stdin, read from the file's own directory,
             # where its includes are found as they would be from the file.
             folder = P(base).source(os.path.dirname(name))
-            done = subprocess.run(
+            done = pandocrun.captured(
                 [*pandocrun.PANDOC, "-f", "asciidoc", "-t", "json",
                  "-o", P(base).raw(stem),
                  "--lua-filter=" + MARKDOWN_HTML_FILTER,
                  "--lua-filter=" + ASCIIDOC_FILTER,
-                 "--lua-filter=" + MEDIA_FILTER],
-                input=fixed, text=True, env=env, cwd=folder,
-                capture_output=True)
+                 "--lua-filter=" + MEDIA_FILTER], fixed, env=env, cwd=folder)
             sys.stderr.write(projectpaths.pandoc_said(done.stderr))
             if done.returncode:
                 die(f"pandoc couldn't read {name}.")
@@ -4947,11 +4952,10 @@ def raw_figures(path, base, env):
     def made(figures):
         text = "\n\n".join(rawfigure.markdown(f, rawfigure.resolve(f.path, found))
                             for f in figures) + "\n"
-        done = subprocess.run([*pandocrun.PANDOC, "-f", MARKDOWN_READER, "-t", "json",
-                               "--lua-filter=" + MARKDOWN_HTML_FILTER,
-                               "--lua-filter=" + MEDIA_FILTER],
-                              input=text, text=True, capture_output=True, env=env,
-                              cwd=P(base).run_dir())
+        done = pandocrun.captured([*pandocrun.PANDOC, "-f", MARKDOWN_READER, "-t", "json",
+                                   "--lua-filter=" + MARKDOWN_HTML_FILTER,
+                                   "--lua-filter=" + MEDIA_FILTER], text, env=env,
+                                  cwd=P(base).run_dir())
         if done.returncode:
             sys.stderr.write(projectpaths.pandoc_said(done.stderr))
             die("pandoc couldn't read the pictures written as raw LaTeX.")
@@ -5333,11 +5337,9 @@ def read_to_json(base, docs, env, work):
         try:
             moved = docxrepair.repaired_copy(P(base).source(name), repaired,
                                              WORD_HEADINGS, WORD_DELETIONS, notes)
-        except (zipfile.BadZipFile, zlib.error, EOFError) as error:
-            die(f"{name} can't be read as a Word file: a part of it holds more than the "
-                f"file says, or is damaged ({error}). Nothing was converted.")
-        except ValueError as error:
-            die(f"{name} can't be read as a Word file: {error}. Nothing was converted.")
+        except (ValueError, *bags.UNREAD_ZIP) as error:
+            die(f"{name} can't be read as a Word file: "
+                f"{bags.why_unread(error, 'a part of it')}. Nothing was converted.")
         for note in notes:
             say(f"WARNING: {name}: word.headings not applied: {note}.")
         linked = docxrepair.linked_pictures(P(base).source(name))
@@ -5591,8 +5593,9 @@ def read_variant(base, stem, path, work, env):
         repaired = os.path.join(out_dir, name)
         try:
             docxrepair.repaired_copy(path, repaired, WORD_HEADINGS, WORD_DELETIONS)
-        except (zipfile.BadZipFile, zlib.error, EOFError, ValueError) as error:
-            die(f"{name} can't be read as a Word file: {error}.")
+        except (ValueError, *bags.UNREAD_ZIP) as error:
+            die(f"{name} can't be read as a Word file: "
+                f"{bags.why_unread(error, 'a part of it')}.")
         # Its pictures in a folder of the variant's own (ch03.instructors/
         # media), not the page's: Pandoc names a Word file's pictures by
         # its relationship ids, which another Word file reuses for other
@@ -8981,8 +8984,10 @@ def deck_pptxs(target, stems, names, base, language, work):
         try:
             with zipfile.ZipFile(reference) as z:
                 wrong = pptxparse.ill_formed_part(z)
-        except (OSError, zipfile.BadZipFile, zlib.error, EOFError) as error:
-            wrong = ("", str(error))
+        except bags.UNREAD_ZIP as error:
+            die(f"slides.reference_doc is {reference_name} for target {target.name}, which "
+                f"can't be read as a PowerPoint file: "
+                f"{bags.why_unread(error, 'a part of it')}.")
         if wrong:
             die(f"slides.reference_doc is {reference_name} for target {target.name}, whose part "
                 f"{wrong[0]} isn't well-formed XML ({wrong[1]}).")

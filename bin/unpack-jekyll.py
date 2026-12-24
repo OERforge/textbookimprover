@@ -50,12 +50,12 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import posixpath
 import re
 import shutil
-import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -66,12 +66,12 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import yaml
-    from names import safe_stem
+    from names import cut_stem, safe_stem
     from oerconfig import safe_load
     import bags
     from unpacking import (CONTENTS_DEPTH, INSTRUCTION_WHY, SETTINGS_NAME, Placed,
-                           add_part_option, settings_names, write_file, write_report,
-                           summarize)
+                           add_part_option, say_lost, settings_names, write_file,
+                           write_report, summarize)
 except ImportError as exc:
     sys.exit(f"Cannot find the library ({exc}). It should be in a lib/ "
              "directory beside bin/, and PyYAML must be installed.")
@@ -88,8 +88,7 @@ RAW_PATH = re.compile(r"""(\b(?:src|href)\s*=\s*["'])(/[^/"'][^"']*|/)(["'])""",
 
 
 def pandoc(arguments, text):
-    result = subprocess.run(pandocrun.PANDOC + arguments, input=text,
-                            capture_output=True, text=True)
+    result = pandocrun.captured(pandocrun.PANDOC + arguments, text)
     if result.returncode != 0:
         sys.exit("pandoc failed: " + projectpaths.pandoc_said(result.stderr.strip()))
     return result.stdout
@@ -193,9 +192,12 @@ def fix_tree(node, relative, counts):
 
 
 def page_name(relative):
-    """The same rule unpack-site.py applies to a page's URL path."""
+    """The same rule unpack-site.py applies to a page's URL path; one too
+    long for a file's name, a page some folders down, is cut, and told
+    from another by its path's digest."""
     stem = re.sub(r"\.(md|markdown)$", "", relative).replace("/", "-")
-    return safe_stem(stem) or "page"
+    return cut_stem(safe_stem(stem) or "page", ".md",
+                    hashlib.sha256(relative.encode("utf-8", "surrogateescape")).hexdigest()[:8])
 
 
 def localize(target, pages_by_path):
@@ -274,18 +276,23 @@ def main():
         sys.exit(f"{args.source}'s _config.yml is a link, which could lead to "
                  "a file that isn't the site's. Put the file itself there. "
                  "Nothing was unpacked.")
-    placed = Placed(out, args.part, src, "jekyll", from_run=args.from_run)
     config = {}
     if os.path.isfile(os.path.join(src, "_config.yml")):
-        with open(os.path.join(src, "_config.yml"), encoding="utf-8") as fh:
-            try:
+        try:
+            with open(os.path.join(src, "_config.yml"), encoding="utf-8") as fh:
                 config = safe_load(fh) or {}
-            except yaml.YAMLError as exc:
-                sys.exit(f"{args.source}'s _config.yml isn't valid YAML: {exc}")
+        except yaml.YAMLError as exc:
+            sys.exit(projectpaths.lines(
+                f"{args.source}'s _config.yml isn't valid YAML:",
+                projectpaths.passed_on(f"  {exc}"), "Nothing was unpacked."))
+        except OSError as exc:
+            sys.exit(f"{args.source}'s _config.yml can't be read ({exc}). Nothing was "
+                     "unpacked.")
         if not isinstance(config, dict):
             config = {}
+    placed = Placed(out, args.part, src, "jekyll", from_run=args.from_run)
 
-    pages, notes = [], []
+    pages, notes, unread = [], [], {}
     for directory, dirs, files in os.walk(src):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS
                          and not d.startswith("."))
@@ -314,8 +321,13 @@ def main():
             if bags.instruction_file(relative):
                 notes.append((relative, SETTINGS_NAME, INSTRUCTION_WHY + "; left out"))
                 continue
-            with open(path, encoding="utf-8") as fh:
-                text = fh.read()
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+            except (OSError, UnicodeError) as exc:
+                unread[relative] = f"{relative} can't be read ({exc})"
+                notes.append((relative, "unreadable-page", unread[relative] + "; left out"))
+                continue
             m = FRONT.match(text)
             if not m:
                 notes.append((relative, "no-front-matter",
@@ -437,6 +449,7 @@ def main():
             notes.append((page["name"] + ".md", "not-in-navigation",
                           "no nav_order or parent places it"))
     write_report(P(out).report("unpack-report.csv"), notes, P(out).top())
+    say_lost(unread)
     summarize(notes, out, len(pages), placed)
     return 0
 

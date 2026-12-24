@@ -24,6 +24,7 @@ import contextlib
 import itertools
 import posixpath
 import re
+import xml.etree.ElementTree as ET
 import xml.parsers.expat
 
 import bags
@@ -203,9 +204,34 @@ def ill_formed(data):
             for piece in data:
                 parser.Parse(piece, False)
             parser.Parse(b"", True)
-    except xml.parsers.expat.ExpatError as exc:
-        return str(exc)
+    except (xml.parsers.expat.ExpatError, LookupError) as exc:
+        return str(exc)     # LookupError, of an encoding Python doesn't know
     return None
+
+
+def root_of(archive, name):
+    """The root element of the member name of a stranger's package, an
+    open zip, as ElementTree reads it. Raises bags.Unread where the
+    member isn't there, can't be read, or isn't XML, which ElementTree
+    says as its own error, or as another where the XML names an encoding
+    Python doesn't know (LookupError) or can't read XML in (ValueError)."""
+    data = bags.member(archive, name)
+    try:
+        return ET.fromstring(data)
+    except (ET.ParseError, LookupError, ValueError) as error:
+        raise bags.Unread(f"{name} isn't XML that can be read ({error})") from None
+
+
+def decoded(name, data):
+    """The text of a part of a Word file, its bytes data, for code that
+    reads it as UTF-8. Raises ValueError, naming the part, where it's in
+    another encoding, which OPC allows, as UTF-16, and Word never writes;
+    Python's own error would be taken for a zip's, of a name in it."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(f"its part {name} isn't in UTF-8, as Word writes it; save the file "
+                         "again in Word") from None
 
 
 def plain_part(name, data):

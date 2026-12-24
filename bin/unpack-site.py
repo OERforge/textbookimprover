@@ -43,7 +43,7 @@ import os
 import re
 import shutil
 import sys
-from urllib.parse import urlsplit
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
@@ -51,10 +51,12 @@ import projectpaths  # noqa: E402
 
 P = projectpaths.of
 try:
+    import bags
     import htmlparse as hp
     import mathjaxtex
     import pagestyles
     import sitesource
+    from addresses import urlsplit
     from unpacking import (Placed, add_part_option, contents_tree, copied_in,
                            project_yaml, write_report, summarize, zip_problem)
 except ImportError as exc:
@@ -207,6 +209,10 @@ def main():
         problem = zip_problem(given) if os.path.isfile(given) else None
         if problem:
             sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
+        if os.path.isfile(given) and zipfile.is_zipfile(given):
+            why = bags.zip_unread(given)
+            if why:
+                sys.exit(f"{given} can't be read: {why}. Nothing was unpacked.")
     # A web archive the project's upstream/ is given is a copy without what
     # its browser's sign-ins can be in, and the part is unpacked from that
     # copy, as a run would unpack it again (sitesource.cut_down). Its

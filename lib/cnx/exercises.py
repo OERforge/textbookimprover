@@ -97,6 +97,7 @@ import urllib.request
 from lxml import etree
 from lxml import html as lxml_html
 
+from addresses import urlsplit
 from epubsource import sniff
 import fetchnet
 import pandocversion
@@ -298,7 +299,7 @@ class Bank:
     def image(self, url):
         """A picture an exercise shows, from the cache or fetched: its
         path, or None."""
-        ext = os.path.splitext(urllib.parse.urlsplit(url).path)[1].lower()
+        ext = os.path.splitext(urlsplit(url).path)[1].lower()
         if ext not in IMAGE_TYPES:
             ext = ".png"
         name = hashlib.sha1(url.encode("utf-8")).hexdigest()[:16] + ext

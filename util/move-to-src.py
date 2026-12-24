@@ -91,7 +91,7 @@ import re
 import shutil
 import subprocess
 import sys
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -111,6 +111,7 @@ import limits                                        # noqa: E402
 import names                                         # noqa: E402
 import oerconfig                                     # noqa: E402
 import projectpaths                                  # noqa: E402
+from addresses import urlsplit                       # noqa: E402
 
 SETTINGS_FILES = ("project.yaml", "conversion.yaml", "packaging.yaml")
 LEGACY_NAME = "imsmanifest.yaml"

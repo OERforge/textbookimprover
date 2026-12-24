@@ -127,6 +127,8 @@ def validate_with_schema(path):
             resolve_entities=False, load_dtd=False, no_network=True))
     except etree.XMLSyntaxError as exc:
         return False, [f"not well formed: {exc}"]
+    except OSError as exc:      # bytes its encoding doesn't have, to lxml
+        return False, [f"it can't be read: {exc}"]
     # A manifest has no DOCTYPE, and one is where an entity is declared:
     # said here, since an entity left in the tree stops the validator
     # with an error of its own.
@@ -160,6 +162,8 @@ def validate_without_schema(path):
         # An entity that names a file is undefined to this parser, which
         # opens none: said as the declaration it is.
         return False, [DECLARED if builder.declared else f"not well formed: {exc}"]
+    except (OSError, LookupError, ValueError) as exc:   # an encoding Python can't read
+        return False, [f"it can't be read: {exc}"]
     if builder.declared:
         return False, [DECLARED]
 

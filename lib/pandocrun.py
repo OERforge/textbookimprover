@@ -60,6 +60,19 @@ _EMPTY = []
 _MAKING = threading.Lock()
 
 
+def captured(command, text=None, **options):
+    """subprocess.run of a Pandoc command given text, its output and what
+    it says captured as text, each line end as Pandoc wrote it. Python's
+    own reading of a program's text makes a carriage return a line break,
+    so one in a file's name, in what Pandoc says of the file, began a line
+    that was the name's (projectpaths.pandoc_said; measured, 2026-12-23)."""
+    done = subprocess.run(command, input=None if text is None else text.encode("utf-8"),
+                          capture_output=True, **options)
+    done.stdout = done.stdout.decode("utf-8", "replace")
+    done.stderr = done.stderr.decode("utf-8", "backslashreplace")
+    return done
+
+
 def empty():
     """The empty folder, made now if it isn't yet."""
     with _MAKING:

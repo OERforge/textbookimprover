@@ -12621,7 +12621,8 @@ def case_pdf_without_latex(work):
 def case_word_part_lies(work):
     """A Word source with a part that holds more than its zip declares
     (4 MB of zeros declaring 1,000 bytes) stops the run with a line
-    naming the file, not a traceback, before anything is converted."""
+    naming the file, not a traceback, before anything is converted; so
+    does one a part of which is encrypted."""
     import struct
     os.makedirs(work)
     path = place(work, "lies.docx")
@@ -12644,7 +12645,25 @@ def case_word_part_lies(work):
         fh.write(raw)
     result = convert(work, fixtures=())
     said = result.stdout + result.stderr
+    # The same file, that part marked as encrypted and not.
+    raw[offset + 6] |= 1
+    at = raw.find(b"PK\x01\x02")
+    while at >= 0:
+        length = struct.unpack_from("<H", raw, at + 28)[0]
+        if bytes(raw[at + 46:at + 46 + length]) == b"word/extra.xml":
+            raw[at + 8] |= 1
+        at = raw.find(b"PK\x01\x02", at + 4)
+    other = work + "-locked"
+    os.makedirs(other)
+    with open(place(other, "locked.docx"), "wb") as fh:
+        fh.write(raw)
+    locked = convert(other, fixtures=())
+    locked_said = locked.stdout + locked.stderr
     return [
+        ("and one with an encrypted part stops it too, saying so",
+         lambda: locked.returncode != 0 and "locked.docx can't be read as a Word file: a part "
+         "of it is encrypted. Nothing was converted." in locked_said
+         and "Traceback" not in locked_said or fail(locked_said[-800:])),
         ("a Word source whose part holds more than it declares stops the run with a line, "
          "nothing converted",
          lambda: result.returncode != 0 and "lies.docx can't be read as a Word file" in said
@@ -12658,19 +12677,29 @@ def case_word_part_ill_formed(work):
     """A Word source whose document isn't well-formed XML, which can open
     thousands of an element it never closes for the repairs' patterns to
     read on from each to its end, stops the run with a line naming the
-    file and the part, not a traceback, before anything is converted."""
-    os.makedirs(work)
-    path = place(work, "unclosed.docx")
-    with zipfile.ZipFile(os.path.join(FIXTURES, "metadata.docx")) as source, \
-            zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as out:
-        for info in source.infolist():
-            data = source.read(info)
-            if info.filename == "word/document.xml":
-                data = data.replace(b"</w:body>", b"<w:p><m:oMathPara></w:body>", 1)
-            out.writestr(info, data)
-    result = convert(work, fixtures=())
-    said = result.stdout + result.stderr
+    file and the part, not a traceback, before anything is converted; and
+    so does one whose document's relationships are in UTF-16, which
+    Pandoc 3.15 reads and the repairs don't."""
+    def made(folder, name, part, change):
+        os.makedirs(folder)
+        with zipfile.ZipFile(os.path.join(FIXTURES, "metadata.docx")) as source, \
+                zipfile.ZipFile(place(folder, name), "w", zipfile.ZIP_DEFLATED) as out:
+            for info in source.infolist():
+                data = source.read(info)
+                out.writestr(info, change(data) if info.filename == part else data)
+        done = convert(folder, fixtures=())
+        return done, done.stdout + done.stderr
+    result, said = made(work, "unclosed.docx", "word/document.xml", lambda data: data.replace(
+        b"</w:body>", b"<w:p><m:oMathPara></w:body>", 1))
+    wide, wide_said = made(work + "-wide", "wide.docx", "word/_rels/document.xml.rels",
+                           lambda data: data.decode("utf-8").replace("UTF-8", "UTF-16")
+                           .encode("utf-16"))
     return [
+        ("and one whose relationships are in UTF-16 stops it, saying so",
+         lambda: wide.returncode != 0 and "wide.docx can't be read as a Word file: its part "
+         "word/_rels/document.xml.rels isn't in UTF-8, as Word writes it; save the file again "
+         "in Word. Nothing was converted." in wide_said and "Traceback" not in wide_said
+         or fail(wide_said[-800:])),
         ("a Word source whose document isn't well-formed XML stops the run with a line naming "
          "the part, nothing converted",
          lambda: result.returncode != 0 and "unclosed.docx can't be read as a Word file: its "
@@ -12937,6 +12966,11 @@ def case_broken_names(work):
     latex = run("latex", {"five\nDUMMY LINE\n.tex":
                           b"\\documentclass{article}\n\\begin{document}\n\\begin{itemize}\n"
                           b"dummy words\n\\end{document}\n"})
+    # A carriage return, which Python's reading of a program's text makes
+    # a line break: LaTeX that isn't UTF-8, whose reading is captured.
+    returned = run("returned", {"six\rDUMMY LINE.tex": b"\\documentclass{article}\n"
+                                b"\\begin{document}\n\\section{One}\nCaf\xe9.\n"
+                                b"\\end{document}\n"})
     # What Pandoc says of its own, of a file by a name it's given.
     said = started([sys.executable, "-c", "import sys\nsys.path[:0] = [%r, %r]\n"
                     "import convert, projectpaths\n"
@@ -12973,6 +13007,10 @@ def case_broken_names(work):
          and latex[0].returncode != 0 and one_line(latex)
          and "\nError at \"five\n  DUMMY LINE\n  .tex\" (line " in latex[1]
          or fail(repr((stopped[1][-900:], latex[1][-700:])))),
+        ("nor does a warning of a LaTeX book's name with a carriage return in it",
+         lambda: returned[0].returncode == 0 and one_line(returned)
+         and "[WARNING] six\\x0dDUMMY LINE.tex is not UTF-8" in returned[1]
+         or fail(returned[1][-1500:])),
         ("what Pandoc says of its own is shown so too, a carriage return no line break",
          lambda: said.stdout == b"True\n" and b"missing\\x1b[7mDUMMY\\x0d.md" in said.stderr
          and b"\x1b" not in said.stderr or fail(repr((said.stdout, said.stderr[-800:])))),
@@ -16508,7 +16546,7 @@ def case_remediate_docx(work):
         ("a Word file that isn't a zip is named as one it can't read, in a line, and the next "
          "file is copied",
          lambda: no_zip.returncode == 1 and "Traceback" not in no_zip.stderr
-         and "remediate: notes.docx can't be read as a Word file: File is not a zip file; not "
+         and "remediate: notes.docx can't be read as a Word file: it isn't a zip; not "
          "copied" in no_zip.stderr and exists(work, "nozip", "ch1.docx")
          and not exists(work, "nozip", "notes.docx") or fail(no_zip.stderr[-600:])),
         ("a Word file whose copy runs out of memory is named in a line, with what its parts "

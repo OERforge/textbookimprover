@@ -479,7 +479,7 @@ def collect(paths, verbose=False, modes=None):
     for path in paths:
         try:
             src = Source(path)
-        except (zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
+        except (ValueError, LookupError, ET.ParseError, *bags.UNREAD_ZIP) as exc:
             print("  skipped %s: %s" % (path, exc), file=sys.stderr)
             continue
         if modes is not None:

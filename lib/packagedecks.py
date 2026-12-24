@@ -303,7 +303,7 @@ def core_title(path):
             if info is None or info.file_size > MOST_CORE:
                 return ""
             data = bags.read_member(zf, info)
-    except (OSError, zipfile.BadZipFile, KeyError):
+    except (KeyError, *bags.UNREAD_ZIP):
         return ""
     try:
         text, _ = pptxparse.part_text(data)

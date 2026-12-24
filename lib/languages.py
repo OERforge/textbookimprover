@@ -171,7 +171,7 @@ def custom_properties(archive):
         return {}
     try:
         root = ET.fromstring(data)
-    except ET.ParseError:
+    except UNREAD_XML:
         return {}
     out = {}
     for prop in root.iter(CUSTOM + "property"):
@@ -244,6 +244,11 @@ def _complex(rpr):
     return False
 
 
+# What ElementTree raises for a part's bytes it can't read: XML that isn't,
+# one in an encoding Python doesn't know, or can't read XML in.
+UNREAD_XML = (ET.ParseError, LookupError, ValueError)
+
+
 class _Styles:
     """What styles.xml says of the language: the document's defaults, and
     each style's own, by the style it's based on."""
@@ -252,7 +257,7 @@ class _Styles:
         self.defaults, self.styles, self.default, self.cache = {}, {}, {}, {}
         try:
             root = ET.fromstring(data) if data else None
-        except ET.ParseError:
+        except UNREAD_XML:
             root = None
         if root is None:
             return
@@ -292,7 +297,7 @@ def docx_own(path, name=None):
     name = name or os.path.basename(path)
     try:
         archive = zipfile.ZipFile(path)
-    except (OSError, zipfile.BadZipFile):
+    except bags.UNREAD_ZIP:
         return None
     with archive:
         parts = set(archive.namelist())
@@ -302,7 +307,7 @@ def docx_own(path, name=None):
         try:
             body = ET.fromstring(bags.read_member(archive, "word/document.xml")) \
                 if "word/document.xml" in parts else None
-        except ET.ParseError:
+        except UNREAD_XML:
             body = None
         core = None
         if "docProps/core.xml" in parts:
@@ -310,7 +315,7 @@ def docx_own(path, name=None):
                 found = ET.fromstring(
                     bags.read_member(archive, "docProps/core.xml")).find(DC + "language")
                 core = tag(found.text) if found is not None else None
-            except ET.ParseError:
+            except UNREAD_XML:
                 pass
     letters, marked = collections.Counter(), collections.Counter()
 

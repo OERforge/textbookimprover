@@ -1155,8 +1155,7 @@ def metadata_of(path, folder):
     else:
         command = [*pandocrun.PANDOC, "--sandbox", "-f", "markdown", "-t", "json", path]
         stdin = None
-    result = subprocess.run(command, input=stdin, capture_output=True,
-                            text=True, cwd=folder)
+    result = pandocrun.captured(command, stdin, cwd=folder)
     if result.returncode != 0:
         sys.exit(projectpaths.lines(f"pandoc could not read {path}:",
                                     projectpaths.pandoc_said(result.stderr)))

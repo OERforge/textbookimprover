@@ -23,11 +23,11 @@ import html
 import posixpath
 import re
 import zipfile
-import xml.etree.ElementTree as ET
 from urllib.parse import unquote
 
 import bags
 import htmlparse
+import xmltext
 
 
 def local(tag):
@@ -51,7 +51,7 @@ def is_cartridge(path):
         with zipfile.ZipFile(path) as archive, archive.open("imsmanifest.xml") as fh:
             # Only the head: a run asks this of any zip before it's unpacked.
             head = fh.read(6000).decode("utf-8", "replace")
-    except (KeyError, zipfile.BadZipFile):
+    except (KeyError, *bags.UNREAD_ZIP):
         return False
     return "imsccv1p" in head or "/imscc/" in head or \
         "IMS Common Cartridge" in head
@@ -65,10 +65,16 @@ KINDS = (("imsdt", "discussion"), ("imswl", "web-link"),
 
 
 class Cartridge:
+    """A cartridge's manifest, and its files as the archive names them.
+    Raises bags.Unread, here and from read(), for what can't be read."""
+
     def __init__(self, path):
-        self.zip = zipfile.ZipFile(path)
+        try:
+            self.zip = zipfile.ZipFile(path)
+        except bags.UNREAD_ZIP as error:
+            raise bags.Unread(bags.why_unread(error)) from None
         self.names = set(self.zip.namelist())
-        root = ET.fromstring(bags.read_member(self.zip, "imsmanifest.xml"))
+        root = xmltext.root_of(self.zip, "imsmanifest.xml")
         self.resources = {}
         for element in root.iter():
             if local(element.tag) != "resource":
@@ -100,7 +106,7 @@ class Cartridge:
                               if local(e.tag) == "organization"]
 
     def read(self, path):
-        return bags.read_member(self.zip, path)
+        return bags.member(self.zip, path)
 
     def kind(self, identifier):
         """page, source, file, or the kind of activity a resource is."""
@@ -163,8 +169,8 @@ class Cartridge:
         """(title, url) of a web link resource."""
         resource = self.resources[identifier]
         try:
-            root = ET.fromstring(self.read(resource["href"]))
-        except (KeyError, ET.ParseError):
+            root = xmltext.root_of(self.zip, resource["href"])
+        except bags.Unread:
             return "", ""
         title = text_of(next((e for e in root.iter() if local(e.tag) == "title"),
                              None))

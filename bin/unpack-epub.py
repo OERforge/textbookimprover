@@ -48,11 +48,13 @@ import projectpaths  # noqa: E402
 
 P = projectpaths.of
 try:
+    import bags
     import epubsource
     from unpacking import (SETTINGS_NAME, Placed, add_part_option, contents_tree,
-                           outside_part, project_yaml, settings_names, sort_people,
-                           write_file, write_report, summarize, zip_problem)
-    from names import safe_stem
+                           lost_pages, note_unread, outside_part, project_yaml, say_lost,
+                           settings_names, sort_people, write_file, write_report,
+                           summarize, zip_problem)
+    from names import cut_stem, safe_stem, told_apart
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
              "beside bin/.")
@@ -64,7 +66,7 @@ def page_names(package):
     """{archive path: page name} for the spine, the navigation document
     left out. A name is the file's own, made safe for a link; two files
     of one name in different directories take their directory as well."""
-    names, taken = {}, set()
+    names, taken, numbers = {}, set(), {}
     for path, _linear in package.spine:
         if path == package.nav_path:
             continue
@@ -73,13 +75,10 @@ def page_names(package):
             stem = safe_stem(posixpath.splitext(
                 posixpath.relpath(path, package.root or "."))[0]
                 .replace("/", "-"))
+        stem = cut_stem(stem, ".html")
         # Two files of one name but for the extension, in one directory
         # (chapter1.xhtml and chapter1.html), still meet: number them.
-        base_stem, n = stem, 2
-        while stem in taken:
-            stem, n = f"{base_stem}-{n}", n + 1
-        taken.add(stem)
-        names[path] = stem
+        names[path] = told_apart(stem, taken, numbers)
     return names
 
 
@@ -98,11 +97,30 @@ def main():
     problem = zip_problem(args.epub)
     if problem:
         sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
-    package = epubsource.Package(args.epub)
+    try:
+        package = epubsource.Package(args.epub)
+    except bags.Unread as why:
+        sys.exit(f"{args.epub} can't be read as an EPUB: {why}. Nothing was unpacked.")
+    notes = []                           # (where, check, detail)
+    # A page the archive lacks, or holds and can't be read, is left out
+    # before any page is named or written, so that none links to it.
+    pages = {path for path, _linear in package.spine}
+    lost = lost_pages(package.archive, [path for path, _linear in package.spine
+                                        if path != package.nav_path], "the spine", notes)
+    package.spine = [(path, linear) for path, linear in package.spine if path not in lost]
+    names = page_names(package)
+    if not names:
+        sys.exit(f"{args.epub} has no page that can be read"
+                 + (f" ({next(iter(lost.values()))})" if lost else "")
+                 + ". Nothing was unpacked.")
+    # The order, from the navigation: read before anything's written too.
+    unread = []
+    outline = package.outline(unread)
+    for path, why in unread:
+        notes.append((path, "navigation-unread", f"{why}; the pages it doesn't give are in "
+                      "contents in the spine's order"))
     placed = Placed(out, args.part, args.epub, "epub", from_run=args.from_run)
     os.makedirs(out, exist_ok=True)
-    names = page_names(package)
-    notes = []                           # (where, check, detail)
 
     # The pages: text as shipped, references moved.
     links_to_pages = {}
@@ -124,7 +142,6 @@ def main():
 
     # Everything else the manifest names, where it sat, but a name a
     # program run in the part's folder may take for its own settings.
-    pages = {p for p, _ in package.spine}
     refused = settings_names([
         posixpath.relpath(path, package.root or ".")
         for path, _kind, _props in package.manifest.values()
@@ -134,9 +151,8 @@ def main():
             continue
         try:
             data = package.read(path)
-        except KeyError:
-            notes.append((path, "missing-from-archive",
-                          "the manifest names a file the archive lacks"))
+        except bags.Unread as why:
+            note_unread(package.archive, path, why, "the manifest", notes)
             continue
         # Where it sat from the package's folder is where it goes in the
         # part's: one the manifest names above that folder, or by a path
@@ -150,6 +166,10 @@ def main():
         if relative in refused:
             notes.append((path, SETTINGS_NAME, refused[relative]))
             continue
+        why = bags.length_problem(relative)
+        if why:
+            notes.append((path[:200], "name-too-long", f"{why}; not written"))
+            continue
         write_file(out, relative, data)
         shown = kind.startswith("image/") or relative.lower().endswith(
             IMAGE_EXTENSIONS) or "/images/" in "/" + relative.lower()
@@ -158,8 +178,7 @@ def main():
                           f"declared {kind or 'nothing'}; begins "
                           + repr(data[:40].decode("latin-1").strip())))
 
-    # The order, from the navigation.
-    tree, named = contents_tree(package.outline(), names, notes)
+    tree, named = contents_tree(outline, names, notes)
     flagged = {}
     for path, count in links_to_pages.items():
         if len(names) >= 6 and count >= 0.6 * (len(names) - 1):
@@ -184,6 +203,7 @@ def main():
                                       + os.path.basename(args.epub), meta, tree,
                                       flagged, unnamed, title))
     write_report(P(out).report("unpack-report.csv"), notes, P(out).top())
+    say_lost(lost)
     summarize(notes, out, len(names), placed)
     return 0
 

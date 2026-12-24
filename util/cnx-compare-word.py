@@ -246,7 +246,7 @@ def main():
         a = html_tokens(os.path.join(args.pages, name + ".html"), args.math)
         try:
             b = word_tokens(os.path.join(args.word, name + ".docx"), args.math)
-        except zipfile.BadZipFile as exc:
+        except (KeyError, *bags.UNREAD_ZIP) as exc:
             print(f"{name}.docx: not read ({exc})", file=sys.stderr)
             continue
         ratio, diffs = compare(a, b)

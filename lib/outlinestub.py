@@ -47,6 +47,7 @@ import zipfile
 
 import bags
 import pdfsave
+import xmltext
 
 OPF = "http://www.idpf.org/2007/opf"
 CONTAINER = "urn:oasis:names:tc:opendocument:xmlns:container"
@@ -90,12 +91,17 @@ def _epub_parts(data):
     document's path or None, toc.ncx's path or None)."""
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
-        container = ET.fromstring(bags.read_member(z, "META-INF/container.xml"))
+    except bags.UNREAD_ZIP as error:
+        raise Unreadable("it can't be read as an EPUB: " + bags.why_unread(error)) from None
+    try:
+        container = xmltext.root_of(z, "META-INF/container.xml")
         rootfile = container.find(f".//{{{CONTAINER}}}rootfile")
         opf_path = rootfile.get("full-path") if rootfile is not None else None
-        opf = ET.fromstring(bags.read_member(z, opf_path))
-    except (zipfile.BadZipFile, KeyError, ET.ParseError, TypeError, ValueError):
-        raise Unreadable("it can't be read as an EPUB: no package document") from None
+        if not opf_path:
+            raise bags.Unread("no package document")
+        opf = xmltext.root_of(z, opf_path)
+    except bags.Unread as why:
+        raise Unreadable(f"it can't be read as an EPUB: {why}") from None
     folder = posixpath.dirname(opf_path)
     nav = ncx = None
     manifest = opf.find(f"{{{OPF}}}manifest")
@@ -127,12 +133,11 @@ def outline_of(data, ending):
         import epubsource
         z, *_ = _epub_parts(data)
         z.close()
-        with_name = io.BytesIO(data)
         try:
-            package = epubsource.Package(with_name)
-        except Exception as exc:
-            raise Unreadable(f"it can't be read as an EPUB ({type(exc).__name__})") from None
-        return [(depth, title) for depth, title, _target, _fragment in package.outline()]
+            found = epubsource.Package(io.BytesIO(data)).outline()
+        except bags.Unread as why:
+            raise Unreadable(f"it can't be read as an EPUB: {why}") from None
+        return [(depth, title) for depth, title, _target, _fragment in found]
     raise Unreadable("it isn't a PDF or an EPUB")
 
 
@@ -154,9 +159,13 @@ def _pdf_stub(data):
     if not entries:
         raise Unreadable("it's a PDF with no bookmarks, so there's no outline to keep")
     made = pikepdf.new()
-    for page in reader.pages:
-        box = page.mediabox
-        made.add_blank_page(page_size=(float(box.width), float(box.height)))
+    try:
+        sizes = [(float(page.mediabox.width), float(page.mediabox.height))
+                 for page in reader.pages]
+    except Exception as exc:      # a page with no size, or one that isn't one
+        raise Unreadable(f"a page of it can't be read ({type(exc).__name__})") from None
+    for size in sizes:
+        made.add_blank_page(page_size=size)
     with made.open_outline() as kept:
         parents = []
         for depth, title, page in entries:
@@ -191,6 +200,10 @@ def _epub_stub(data):
     # would change how every module after writes XML: they're written with
     # ElementTree's own prefixes, which a reader of namespaces reads the same.
     package = ET.tostring(opf, encoding="utf-8", xml_declaration=True)
+    try:
+        kept = [(each[1], bags.member(z, each[1])) for each in (nav, ncx) if each]
+    except bags.Unread as why:
+        raise Unreadable(f"it can't be read as an EPUB: {why}") from None
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as made:
         def put(name, body, method=zipfile.ZIP_DEFLATED):
@@ -201,8 +214,7 @@ def _epub_stub(data):
         put("mimetype", b"application/epub+zip", zipfile.ZIP_STORED)
         put("META-INF/container.xml", bags.read_member(z, "META-INF/container.xml"))
         put(opf_path, package)
-        for each in (nav, ncx):
-            if each:
-                put(each[1], bags.read_member(z, each[1]))
+        for name, body in kept:
+            put(name, body)
     z.close()
     return out.getvalue()

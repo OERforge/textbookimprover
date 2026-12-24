@@ -891,33 +891,34 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
             named = [row for row in keep if row[0] == "equation" and row[1] in ("", dname)]
             equations = setting(target, "math.repair_equations")
             repairing = repairing or equations
-            if equations and path not in tex:
-                tex[path] = equation_tex(path)
-            known = tex.get(path, {})
             own, replacing = spoken[name]
             minus = None
-            if setting(target, "math.minus_in_text"):
-                key = (path, equations)
-                if key not in signs:
-                    signs[key] = None
-                    if not has_en_dash(deck, alts):
-                        pass
-                    elif tex_pandoc_problem():
-                        unsigned.append(name)
-                    else:
-                        import pptxsource
-                        api = api or [pptxsource.api_version()]
-                        signs[key] = minus_signs(path, alts, tables, titles, orders, keep,
-                                                 dname, api[0], equations)
-                        if signs[key] is None:
-                            unsigned.append(name)
-                signing = signing or not tex_pandoc_problem()
-                if signs[key]:
-                    minus, rows, minus_kept = signs[key]
-                    for before, after in rows:
-                        math_rows.setdefault(("minus", dname, before, after), None)
-                    kept.update(minus_kept)
             try:
+                # What the copy needs is read of the deck first, whole too.
+                if equations and path not in tex:
+                    tex[path] = equation_tex(path)
+                known = tex.get(path, {})
+                if setting(target, "math.minus_in_text"):
+                    key = (path, equations)
+                    if key not in signs:
+                        signs[key] = None
+                        if not has_en_dash(deck, alts):
+                            pass
+                        elif tex_pandoc_problem():
+                            unsigned.append(name)
+                        else:
+                            import pptxsource
+                            api = api or [pptxsource.api_version()]
+                            signs[key] = minus_signs(path, alts, tables, titles, orders, keep,
+                                                     dname, api[0], equations)
+                            if signs[key] is None:
+                                unsigned.append(name)
+                    signing = signing or not tex_pandoc_problem()
+                    if signs[key]:
+                        minus, rows, minus_kept = signs[key]
+                        for before, after in rows:
+                            math_rows.setdefault(("minus", dname, before, after), None)
+                        kept.update(minus_kept)
                 counts = pptxremediate.remediate(
                     path, destination, alts, tables, titles, own, deck=dname, orders=orders,
                     problems=problems, links=links, equations=equations, fonts=plan,
@@ -928,6 +929,7 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
                     minus=minus)
             except MemoryError:
                 counts = None
+                signs.pop((path, equations), None)
             if counts is None:
                 # A copy reads every part of its deck whole, and writes
                 # them: a deck of 3.1 MB holding 3 GB ended a run here in a

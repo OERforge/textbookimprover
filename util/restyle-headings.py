@@ -86,16 +86,25 @@ def parse_map(text):
         sys.exit(f"--map: {problem}.")
 
 
+BODY = "word/document.xml"
+
+
 def read(path):
     # A zip from anyone is held to a bag's limits before it's read, and each
     # part to the size it gives (unpacking.zip_problem, bags.read_member).
     problem = unpacking.zip_problem(path)
     if problem:
-        raise zipfile.BadZipFile(problem)
-    with zipfile.ZipFile(path) as archive:
-        return {info.filename: bags.read_member(archive, info)
-                for info in archive.infolist()}, \
-            [info for info in archive.infolist()]
+        raise bags.Unread(problem)
+    with bags.opened_zip(path) as archive:
+        parts = {info.filename: bags.member(archive, info) for info in archive.infolist()}
+        if BODY not in parts:
+            raise bags.Unread(f"{BODY} isn't in it")
+        for name in (BODY, "word/styles.xml", "docProps/core.xml"):
+            try:
+                parts.get(name, b"").decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise bags.Unread(f"{name} isn't UTF-8 ({exc})") from None
+        return parts, list(archive.infolist())
 
 
 def main():
@@ -133,7 +142,7 @@ def main():
 
     try:
         document, infos = read(args.file)
-    except zipfile.BadZipFile as exc:
+    except bags.Unread as exc:
         print(f"{args.file}: not read ({exc})", file=sys.stderr)
         return 1
     styles, names = paragraph_styles(document)

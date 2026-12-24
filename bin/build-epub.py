@@ -1554,8 +1554,7 @@ def build(paths, name, resolved, keep, intermediates=None):
         command += downsample.resource_args(scaled, originals=paths.originals())
         # Run in the content directory: image paths in the intermediates
         # are relative to it.
-        result = subprocess.run(command, cwd=paths.run_dir(), capture_output=True,
-                                text=True, env=environment)
+        result = pandocrun.captured(command, cwd=paths.run_dir(), env=environment)
         if result.stderr.strip():
             print(projectpaths.pandoc_said(result.stderr.rstrip()), file=sys.stderr)
         if result.returncode != 0:

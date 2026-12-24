@@ -38,12 +38,14 @@ import projectpaths  # noqa: E402
 
 P = projectpaths.of
 try:
+    import bags
     import cartridgesource as cs
     import epubsource
     from unpacking import (SETTINGS_NAME, Placed, add_part_option, contents_tree,
-                           outside_part, project_yaml, settings_names, write_file,
-                           write_report, summarize, zip_problem)
-    from names import safe_stem
+                           lost_pages, note_unread, outside_part, project_yaml, say_lost,
+                           settings_names, write_file, write_report, summarize,
+                           zip_problem)
+    from names import cut_stem, safe_stem, told_apart
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
              "beside bin/.")
@@ -75,20 +77,30 @@ def main():
     problem = zip_problem(args.cartridge)
     if problem:
         sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
+    try:
+        cartridge = cs.Cartridge(args.cartridge)
+    except bags.Unread as why:
+        sys.exit(f"{args.cartridge} can't be read as a Common Cartridge: {why}. Nothing was "
+                 "unpacked.")
     if not cs.is_cartridge(args.cartridge):
         sys.exit(f"{args.cartridge} isn't a Common Cartridge: no "
                  "imsmanifest.xml of one in it.")
-    placed = Placed(out, args.part, args.cartridge, "cartridge",
-                    ["--linked-documents"] if args.linked_documents else [], from_run=args.from_run)
-    cartridge = cs.Cartridge(args.cartridge)
-    os.makedirs(out, exist_ok=True)
     notes = []
     archive = cartridge.names
+    # A page the archive holds and can't be read is left out before it's
+    # named, so that nothing links to it: each is asked of once.
+    asked, lost = set(), {}
+
+    def readable(path):
+        if path not in asked:
+            asked.add(path)
+            lost.update(lost_pages(cartridge.zip, [path], "the manifest", notes))
+        return path not in lost
 
     # Name every page and Word source, in outline order, then any page the
     # outline doesn't list. A name is the file's own, made safe for a link;
     # a second file with that name takes a number.
-    names, taken, order = {}, set(), []
+    names, taken, numbers, order = {}, set(), {}, []
 
     def name(path):
         if path in names:
@@ -99,13 +111,10 @@ def main():
         # a trailing dot.
         stem = re.sub(r"[.-]{2,}", "-", safe_stem(
             os.path.splitext(posixpath.basename(path))[0])).strip(".-") or "page"
-        candidate, n = stem, 2
-        while candidate.lower() in taken:
-            candidate, n = f"{stem}-{n}", n + 1
-        taken.add(candidate.lower())
-        names[path] = candidate
+        stem = cut_stem(stem, os.path.splitext(path)[1])
+        names[path] = told_apart(stem, taken, numbers, fold=str.lower)
         order.append(path)
-        return candidate
+        return names[path]
 
     outline = cartridge.outline()
     listed, entries = set(), []
@@ -120,6 +129,8 @@ def main():
                 notes.append((title, "missing-from-archive",
                               f"the manifest names {path}, which the "
                               "cartridge lacks"))
+                continue
+            if not readable(path):
                 continue
             if ref in listed:
                 notes.append((title, "listed-twice",
@@ -148,7 +159,7 @@ def main():
         if identifier in listed or cartridge.kind(identifier) != "page":
             continue
         path = cs.path_in(archive, resource["href"])
-        if path not in archive or path in names:
+        if path not in archive or path in names or not readable(path):
             continue
         markup = cartridge.read(path).decode("utf-8", "replace")
         if cs.unpublished(markup):
@@ -176,6 +187,8 @@ def main():
                 continue
             if not args.linked_documents:
                 kept.setdefault(target, page_path)
+                continue
+            if not readable(target):
                 continue
             name(target)
             # Canvas's link text is often the file's own name; a title
@@ -239,10 +252,20 @@ def main():
         if resource["type"].lower().startswith("webcontent"):
             files.update(cs.path_in(archive, h)
                          for h in resource["files"] or [resource["href"]])
+    # A path from the top of a disk (//name), which the manifest can
+    # write and no file of an archive has, is above itself forever: such a
+    # cartridge has no one directory.
     root = posixpath.dirname(sorted(files)[0]) if files else ""
     while root and not all(f.startswith(root + "/") for f in files):
-        root = posixpath.dirname(root)
+        above = posixpath.dirname(root)
+        root = above if above != root else ""
 
+    if lost and not order:
+        sys.exit(f"{args.cartridge} has no page that can be read "
+                 f"({next(iter(lost.values()))}). Nothing was unpacked.")
+    placed = Placed(out, args.part, args.cartridge, "cartridge",
+                    ["--linked-documents"] if args.linked_documents else [], from_run=args.from_run)
+    os.makedirs(out, exist_ok=True)
     titles = {path: title for _, title, path, _ in entries if path}
     unresolved = set()
     for path in order:
@@ -274,7 +297,7 @@ def main():
     # Every other file a webcontent resource uses, where it sat, but a
     # name a program run in the part's folder may take for its own
     # settings.
-    pages = set(order)
+    pages, unread = set(order), set(lost)
     copied = 0
     used = [cs.path_in(archive, href)
             for resource in cartridge.resources.values()
@@ -289,7 +312,7 @@ def main():
             continue
         for href in resource["files"] or [resource["href"]]:
             path = cs.path_in(archive, href)
-            if path in pages or path not in archive:
+            if path in pages or path not in archive or path in unread:
                 continue
             # The archive's own name for it, which the manifest repeats,
             # decides where it lands: one leading out of the root would
@@ -304,9 +327,20 @@ def main():
                 if (path, SETTINGS_NAME, refused[relative]) not in notes:
                     notes.append((path, SETTINGS_NAME, refused[relative]))
                 continue
+            why = bags.length_problem(relative)
+            if why:
+                unread.add(path)
+                notes.append((path[:200], "name-too-long", f"{why}; not written"))
+                continue
             if os.path.exists(P(out).source(*relative.split("/"))):
                 continue
-            write_file(out, relative, cartridge.read(path))
+            try:
+                data = cartridge.read(path)
+            except bags.Unread as why:
+                unread.add(path)
+                note_unread(cartridge.zip, path, why, "the manifest", notes)
+                continue
+            write_file(out, relative, data)
             copied += 1
 
     tree, named = contents_tree(entries, names, notes)
@@ -321,6 +355,7 @@ def main():
                                          if cartridge.version else ""),
                                       meta, tree, {}, unnamed, title))
     write_report(P(out).report("unpack-report.csv"), notes, P(out).top())
+    say_lost(lost)
     summarize(notes, out, len(order), placed)
     if copied:
         print(f"{copied} other file(s) kept where the cartridge had them.")

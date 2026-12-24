@@ -51,12 +51,13 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 
 try:
-    import yaml
+    import yaml  # noqa: F401 -- what the configuration library reads with
 except ImportError:
     sys.exit("This needs PyYAML:\n    sudo apt install python3-yaml")
 
 try:
     import oerconfig
+    import unpacking
 except ImportError:
     sys.exit("Cannot find the configuration library; it belongs in lib/.")
 
@@ -113,15 +114,6 @@ def page_title(base, stem):
     return " ".join(text.split())
 
 
-def quote(value):
-    text = str(value)
-    if text == "":
-        return '""'
-    if re.search(r'[:#\n"\'{}\[\]&*!|>%@`]', text) or text != text.strip():
-        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    return text
-
-
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
     projectpaths.name_from_project(stdout=True)
@@ -134,8 +126,12 @@ def main():
     # The limits first: what this reads may come from anyone (lib/limits.py).
     limits.Limits.given().apply()
 
-    tree = ET.parse(args.manifest)
-    root = tree.getroot()
+    try:
+        root = ET.parse(args.manifest).getroot()
+    except (OSError, ET.ParseError, LookupError, ValueError) as exc:
+        # The last two are of an encoding Python doesn't know or can't
+        # read XML in.
+        sys.exit(f"{args.manifest} can't be read as XML: {exc}. Nothing was written.")
 
     identifier = root.get("identifier") or "course"
 
@@ -162,36 +158,46 @@ def main():
         if rid and href and href.endswith(".html"):
             hrefs[rid] = href[:-5]
 
-    lines = []
     skipped = [0]
 
-    def walk(item, depth):
-        pad = "  " * depth
-        ref = item.get("identifierref")
-        label = ""
-        for child in item:
-            if strip_ns(child.tag) == "title" and child.text:
-                label = child.text.strip()
-                break
-        children = [c for c in item if strip_ns(c.tag) == "item"]
-
-        if ref and ref in hrefs and not children:
-            stem = hrefs[ref]
-            actual = page_title(args.dir, stem)
-            if actual is not None and actual == label:
-                skipped[0] += 1
-                lines.append(f"{pad}  - {quote(stem)}")
-            else:
-                lines.append(f"{pad}  - page: {quote(stem)}")
-                if label:
-                    lines.append(f"{pad}    title: {quote(label)}")
-            return
-
-        if children:
-            lines.append(f"{pad}  - title: {quote(label)}")
-            lines.append(f"{pad}    items:")
-            for child in children:
-                walk(child, depth + 2)
+    def contents_of(items):
+        """The items as the contents project.yaml has, in order, and how
+        many are pages. Without calling itself, since a stranger's
+        manifest can nest its items past Python's limit; one deeper than a
+        book's contents go is refused."""
+        contents, pages = [], 0
+        levels = [(iter(items), contents)]
+        while levels:
+            level, into = levels[-1]
+            item = next(level, None)
+            if item is None:
+                levels.pop()
+                continue
+            ref = item.get("identifierref")
+            label = ""
+            for child in item:
+                if strip_ns(child.tag) == "title" and child.text:
+                    label = re.sub(r"\s*\n\s*", " ", child.text.strip())
+                    break
+            children = [c for c in item if strip_ns(c.tag) == "item"]
+            if ref and ref in hrefs and not children:
+                stem = hrefs[ref]
+                actual = page_title(args.dir, stem)
+                pages += 1
+                if actual is not None and actual == label:
+                    skipped[0] += 1
+                    into.append(stem)
+                else:
+                    into.append({"page": stem, "title": label} if label else {"page": stem})
+            elif children:
+                if len(levels) == unpacking.CONTENTS_DEPTH:
+                    sys.exit(f"{args.manifest}'s outline nests more than "
+                             f"{unpacking.CONTENTS_DEPTH} levels deep, deeper than a book's "
+                             "contents. Nothing was written.")
+                group = {"title": label, "items": []}
+                into.append(group)
+                levels.append((iter(children), group["items"]))
+        return contents, pages
 
     organization = None
     for element in root.iter():
@@ -209,16 +215,13 @@ def main():
             break
         top = inner
 
-    for item in top:
-        walk(item, 0)
+    contents, pages = contents_of(top)
 
     # Written through the configuration library rather than assembled by
     # hand, so a key added to a schema appears here without anyone having
     # to remember this file exists. Hand-built YAML in one place and a
     # schema in another is how the v0.1 sample writer came to be missing
     # three settings.
-    contents = yaml.safe_load("\n".join(["contents:"] + lines))["contents"]
-
     project_doc = {"project": {
         "identifier": identifier,
         "title": title or identifier,
@@ -272,7 +275,6 @@ def main():
         "  the defaults apply without one. For a documented one to add targets to:",
         "    python3 bin/read-conversion-config.py --init -d ."))
 
-    pages = sum(1 for line in lines if "- " in line and "title:" not in line)
     print(f"{pages} page entries.")
     if skipped[0]:
         print(f"{skipped[0]} title(s) omitted because the pages already "

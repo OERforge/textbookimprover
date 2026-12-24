@@ -150,7 +150,8 @@ def main(argv=None):
             try:
                 large = word_too_large(path, most)
             except bags.UNREAD_ZIP as exc:
-                print(f"remediate: {path} can't be read as a Word file: {exc}; not copied",
+                print(f"remediate: {path} can't be read as a Word file: "
+                      f"{bags.why_unread(exc)}; not copied",
                       file=sys.stderr)
                 failed += 1
                 continue
@@ -163,8 +164,9 @@ def main(argv=None):
                     path, out, resolved.get(stem, []), alts.get(stem, {}), titles, args.compat,
                     args.include_guesses, replacements={u: r for u, (r, _) in links.items() if r},
                     language=args.language, equations=args.repair_equations)
-            except ValueError as exc:
-                print(f"remediate: {path} can't be read as a Word file: {exc}; not copied",
+            except (ValueError, *bags.UNREAD_ZIP) as exc:
+                print(f"remediate: {path} can't be read as a Word file: "
+                      f"{bags.why_unread(exc, 'one of its parts')}; not copied",
                       file=sys.stderr)
                 failed += 1
                 continue
@@ -174,11 +176,18 @@ def main(argv=None):
                 print(out_of_memory(path), file=sys.stderr)
                 failed += 1
                 continue
-        elif ext.lower() in (".html", ".htm"):
-            counts = htmlremediate.remediate(path, out, resolved_html.get(stem, []), page_alts,
-                                             links, args.language)
-        elif ext.lower() == ".md":
-            counts = mdremediate.remediate(path, out, page_alts, links, [], args.language)
+        elif ext.lower() in (".html", ".htm", ".md"):
+            try:
+                if ext.lower() == ".md":
+                    counts = mdremediate.remediate(path, out, page_alts, links, [],
+                                                   args.language)
+                else:
+                    counts = htmlremediate.remediate(path, out, resolved_html.get(stem, []),
+                                                     page_alts, links, args.language)
+            except UnicodeDecodeError as exc:
+                print(f"remediate: {path} isn't UTF-8 ({exc}); not copied", file=sys.stderr)
+                failed += 1
+                continue
         elif ext.lower() == ".pptx":
             problems, counts = [], None
             try:                # as a run reads a deck before it writes its copy

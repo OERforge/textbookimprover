@@ -1480,7 +1480,7 @@ def remediate(source, destination, tables=None, alts=None, titles=None, compat=F
     source_parts = dict(parts)
     # Each part's text as a parser reads it (xmltext.plain), and a part
     # written again only where a decision changed that text.
-    text = lambda n: xmltext.plain(parts[n].decode("utf-8"))
+    text = lambda n: xmltext.plain(xmltext.decoded(n, parts[n]))
     changed = set()
     if "word/document.xml" in parts:
         xml = text("word/document.xml")

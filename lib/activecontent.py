@@ -2235,7 +2235,7 @@ def check_folder(folder):
                         found = [("too big to check", 1, "")] if data is None \
                             else _found_in(info.filename, data)
                         rows += [(where, info.filename) + row for row in found]
-            except (zipfile.BadZipFile, OSError) as exc:
+            except bags.UNREAD_ZIP as exc:
                 rows.append((where, "", f"not read ({type(exc).__name__})", 1, ""))
     return rows
 
@@ -2411,7 +2411,7 @@ def _epub_page_findings(path, where):
                 found = [("too big to check", 1, "")] if data is None \
                     else _page_findings(info.filename, data)
                 rows += [(where, info.filename) + row for row in found]
-    except (zipfile.BadZipFile, OSError) as exc:
+    except bags.UNREAD_ZIP as exc:
         rows.append((where, "", f"not read ({type(exc).__name__})", 1, ""))
     return rows
 

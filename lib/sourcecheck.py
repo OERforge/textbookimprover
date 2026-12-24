@@ -63,7 +63,8 @@ def own_copy(path, out):
         with zipfile.ZipFile(out) as z:
             docxrepair.refuse_typed(bags.Members(z))
     except bags.UNREAD_ZIP as error:
-        raise RuntimeError(f"it can't be read as a Word file ({error})")
+        raise RuntimeError("it can't be read as a Word file ("
+                           + bags.why_unread(error, "a part of it") + ")")
     except ValueError as error:
         raise RuntimeError(str(error))
 
@@ -178,7 +179,7 @@ def picture(path, kind):
             try:
                 with zipfile.ZipFile(path) as archive:
                     return hashlib.sha256(bags.read_member(archive, "word/" + src)).hexdigest()
-            except (OSError, KeyError, zipfile.BadZipFile):
+            except (KeyError, *bags.UNREAD_ZIP):
                 return src
         if src.lower().startswith(EXTERNAL):
             return src

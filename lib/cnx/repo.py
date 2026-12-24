@@ -55,7 +55,7 @@ CXLXT = "http://katalysteducation.org/cxlxt/1.0"
 # book), so one with a slash, a backslash, or "..", which a collection or
 # books.xml could hold, would name a file outside the repository or the
 # folder unpacked into.
-PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 
 
 class OutsideRepository(OSError):
@@ -76,6 +76,19 @@ PARSER = etree.XMLParser(remove_blank_text=False, resolve_entities=False,
 
 def parse(path):
     return etree.parse(path, PARSER)
+
+
+def named(root, path):
+    """The root element of a file that says what a repository holds, its
+    books.xml or a collection. Raises ValueError, saying which file and
+    why, where it isn't there or isn't XML that can be read: nothing of
+    the book is known without it."""
+    try:
+        return parse(path).getroot()
+    except (OSError, etree.XMLSyntaxError) as error:
+        why = "isn't in the repository" if not os.path.exists(path) else \
+            f"can't be read ({error})"
+        raise ValueError(f"{os.path.relpath(path, root)} {why}: not unpacked") from None
 
 
 class Book:
@@ -101,7 +114,10 @@ class Book:
     @property
     def collection(self):
         if self._collection is None:
-            self._collection = Collection(self.collection_path)
+            if self.collection_path is None:
+                raise ValueError(f"META-INF/books.xml names no collection for the book "
+                                 f"{self.slug!r}: not unpacked")
+            self._collection = Collection(self.collection_path, self.repo.root)
         return self._collection
 
     def __repr__(self):
@@ -133,10 +149,9 @@ class Node:
 class Collection:
     """A collection file: the book's metadata and its outline."""
 
-    def __init__(self, path):
+    def __init__(self, path, within):
         self.path = path
-        tree = parse(path)
-        root = tree.getroot()
+        root = named(within, path)
         meta = root.find(f"{{{COLLXML}}}metadata")
         self.title = _text(meta, "md:title")
         self.slug = _text(meta, "md:slug")
@@ -196,8 +211,11 @@ class Repo:
         container = os.path.join(self.root, "META-INF", "books.xml")
         books = []
         if os.path.isfile(container):
-            for el in parse(container).getroot().iter(f"{{{CONTAINER}}}book"):
-                books.append(Book(self, el.get("slug"), el.get("style"),
+            for el in named(self.root, container).iter(f"{{{CONTAINER}}}book"):
+                # A book with no slug is named for its collection's file.
+                slug = el.get("slug") or os.path.basename(
+                    el.get("href") or "").replace(".collection.xml", "")
+                books.append(Book(self, slug, el.get("style"),
                                   el.get("href"), el.get("collection-id")))
         if not books:
             # No container: every collection file is a book, named for

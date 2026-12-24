@@ -74,6 +74,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import bags  # noqa: E402
 import findings as findings_lib  # noqa: E402
 import projectpaths
 import sandbox
@@ -386,8 +387,8 @@ def zip_problems(epub):
     try:
         with zipfile.ZipFile(epub) as archive:
             entries = archive.infolist()
-    except (zipfile.BadZipFile, OSError, ValueError, EOFError) as exc:
-        return [f"its ZIP directory couldn't be read ({exc})"]
+    except bags.UNREAD_ZIP as exc:
+        return [f"its ZIP directory couldn't be read ({bags.why_unread(exc)})"]
     problems, seen = [], {}
     for entry in entries:
         name = entry.filename

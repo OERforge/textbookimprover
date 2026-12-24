@@ -110,7 +110,7 @@ def picture_changes(before, after, name):
                     a, b = bags.read_member(old, info), bags.read_member(new, info.filename)
                     if a != b:
                         changes[sha256(data=a)] = sha256(data=b)
-    except (zipfile.BadZipFile, OSError, ValueError, EOFError, NotImplementedError):
+    except (KeyError, ValueError, *bags.UNREAD_ZIP):
         pass
     return changes
 

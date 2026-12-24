@@ -1332,7 +1332,11 @@ def set_core_title(xml, title, replace=False):
             element.setAttribute("xmlns", DC)
         root.insertBefore(element, root.firstChild)
     element.appendChild(doc.createTextNode(title))
-    written = root.toxml()
+    try:
+        written = root.toxml()
+    except RecursionError:
+        return xml, 0, "its properties (docProps/core.xml) nest deeper than a deck's do, so " \
+            "their title is left as it is"
     return (head.group(1) if head else "") + written, 1, None
 
 
@@ -1538,6 +1542,17 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
             texts[part], encodings[part] = pptxparse.part_text(parts[part])
         return texts[part]
 
+    def is_text(part):
+        """Whether a part's bytes are the text they say. Every part the
+        copy edits is, or the reading above would have refused the deck,
+        but its properties, which it passes over where they can't be
+        read."""
+        try:
+            text_of(part)
+        except UnicodeError:
+            return False
+        return True
+
     # A page's minus signs in the deck's text, first, in the paragraphs
     # as the deck has them, which is where the reading numbered them.
     minus = minus or {}
@@ -1556,6 +1571,8 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
     # What PowerPoint can't read as written is put right first, so the
     # decisions go into XML it reads.
     for part in sorted({part for part, _problem in parsed.malformed}):
+        if not is_text(part):
+            continue
         xml, removed, declared = repair_part(text_of(part))
         if removed or declared:
             texts[part] = xml
@@ -1773,7 +1790,9 @@ def remediate(source, destination, alts=None, tables=None, titles=None, language
         counts["language"] += 1 if edits else 0
     core = parsed.core_part
     if core_title and core in parts and (own_title or not parsed.core_title):
-        xml, n, why = set_core_title(text_of(core), core_title, replace=bool(own_title))
+        xml, n, why = set_core_title(text_of(core), core_title, replace=bool(own_title)) \
+            if is_text(core) else (None, 0, "its properties (docProps/core.xml) can't be read "
+                                   "as text, so their title is left as it is")
         if n:
             texts[core] = xml
             counts["core_title"] += 1

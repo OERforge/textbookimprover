@@ -258,6 +258,27 @@ def depth(root):
     return deepest
 
 
+# What no XML document can hold, an EPUB's page among them.
+NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+# A character a page writes by its number.
+CHARACTER = re.compile("&#(?:[xX]([0-9a-fA-F]{1,6})|([0-9]{1,7}))(?![0-9a-fA-F]);?")
+
+
+def _held_by_xml(text):
+    """A page's text with a space for each character XML can't hold, those
+    it writes by number (&#1;) too, for lxml. libxml2 keeps one, and lxml
+    then refuses the text it's in wherever a reader here sets an element's
+    text or tail to it, as each does that takes an element out (ValueError;
+    measured, 2026-12-23). No page shows one, and a space still parts the
+    words it stood between, a TeX command from the letter after it."""
+    def kept(match):
+        code = int(match.group(1), 16) if match.group(1) else int(match.group(2))
+        return " " if code < 0x110000 and NOT_XML.match(chr(code)) else match.group(0)
+    return CHARACTER.sub(kept, NOT_XML.sub(" ", text))
+
+
 def parse(text):
     """The document's root element (<html>). Unread where it can't be
     read whole: nested deeper than MAX_DEPTH, stopping html5lib, or, with
@@ -279,7 +300,7 @@ def parse(text):
     else:
         import lxml.html
         parser = lxml.html.HTMLParser()
-        root = lxml.html.document_fromstring(text, parser=parser)
+        root = lxml.html.document_fromstring(_held_by_xml(text), parser=parser)
         for error in parser.error_log:
             if error.type_name == "ERR_RESOURCE_LIMIT" or "XML_PARSE_HUGE" in error.message \
                     or "Excessive depth" in error.message:

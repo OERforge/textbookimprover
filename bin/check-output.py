@@ -239,8 +239,15 @@ def main():
     pptxs = [p for p in args.pptx if os.path.exists(p)]
     pptx_findings = []
     for path in pptxs:
-        pptx_findings += pptxcheck.check(pptxparse.read(path), os.path.basename(path),
-                                         kind="pptx")
+        name = os.path.basename(path)
+        try:
+            deck = pptxparse.read(path)
+        except Exception as exc:        # a deck with a password, or no deck at all
+            pptx_findings.append(findings_lib.Finding(
+                name, "pptx-unreadable", (str(exc) or type(exc).__name__)[:200], file=name,
+                kind="pptx"))
+            continue
+        pptx_findings += pptxcheck.check(deck, name, kind="pptx")
 
     written = bool(findings or pdf_findings or pptx_findings or wcag_findings)
     if args.report:

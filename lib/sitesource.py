@@ -58,13 +58,14 @@ import posixpath
 import re
 import shutil
 import uuid
-from urllib.parse import (quote, unquote, unquote_to_bytes, urldefrag, urljoin,
-                          urlsplit)
+from urllib.parse import quote, unquote, unquote_to_bytes
 
 import bags
 import htmlparse as hp
 import projectpaths
 import unpacking
+from addresses import urldefrag, urljoin, urlsplit
+from names import LONGEST_NAME, cut_stem, told_apart  # noqa: F401 -- LONGEST_NAME, for its readers
 
 REFERENCE_ATTRIBUTES = ("href", "src", "poster", "data",
                         "{http://www.w3.org/1999/xlink}href", "xlink:href")
@@ -771,6 +772,14 @@ class Unreadable(ValueError):
     record that isn't one. What it says names the file."""
 
 
+def _unreadable(label, error):
+    """The Unreadable for what reading a web archive raised. zipfile's
+    words for a WACZ's member that's encrypted are its entry's, printed."""
+    if isinstance(error, (RuntimeError, UnicodeError)):
+        error = bags.why_unread(error, "one of its files")
+    return Unreadable(f"{label} can't be read as a web archive: {error}")
+
+
 class _Budget:
     """What a web archive may expand to as its records are read, the
     limits a project archive's zip is held to (unpacking.over_limits): no
@@ -1058,11 +1067,11 @@ def load_warc(paths, spool=None):
     site.kind = "WARC"
     htmls, aliases, seeds, parts, edtech = [], [], [], [], []
     for path in sorted(paths):
-        seeds += _recorded_pages(path)
         label = os.path.basename(path)
         budget = _Budget(label)
         held = site.held.setdefault(label, Held())
         try:
+            seeds += _recorded_pages(path)
             for _, stream in _warc_streams(path, budget):
                 with stream:
                     for _, _, headers, block in _record_heads(stream):
@@ -1073,8 +1082,8 @@ def load_warc(paths, spool=None):
         except _Broken as exc:
             raise Unreadable(f"{label} can't be read as a web archive: {exc.args[0]}") \
                 from None
-        except (EOFError, OSError, zlib.error, zipfile.BadZipFile, ValueError) as exc:
-            raise Unreadable(f"{label} can't be read as a web archive: {exc}") from None
+        except (ValueError, *bags.UNREAD_ZIP) as exc:
+            raise _unreadable(label, exc) from None
     for url, earlier in aliases:
         key = site.by_url.get(resource_address(earlier))
         if key:
@@ -1083,7 +1092,7 @@ def load_warc(paths, spool=None):
     # WACZ lists them), or else the first HTML fetched, which for a crawl
     # is where it started. A browser fetches other sites' HTML first
     # often enough (a sign-in relay, a share widget).
-    host = urlsplit(seeds[0]).netloc if seeds else (
+    host = next((host for host in (urlsplit(url).netloc for url in seeds) if host), "") or (
         urlsplit(htmls[0][0]).netloc if htmls else "")
     for url, text in htmls:
         if urlsplit(url).netloc == host:
@@ -1121,7 +1130,7 @@ def _read_record(site, label, budget, held, headers, block, htmls, aliases, part
     if kind_of_record == "request":
         return
     budget.record()
-    if not url.startswith(("http://", "https://")):
+    if not url.startswith(("http://", "https://")) or not urlsplit(url).netloc:
         return
     if head is None:
         if kind_of_record == "response":
@@ -1286,7 +1295,7 @@ class _Block:
             data = self._stream.read(count) if count else b""
         except TooMuch:
             raise
-        except (EOFError, OSError, zlib.error, zipfile.BadZipFile, ValueError) as exc:
+        except (ValueError, *bags.UNREAD_ZIP) as exc:
             raise _Broken(str(exc)) from None
         self.left -= len(data)
         if len(data) < count:
@@ -1792,8 +1801,8 @@ def cut_down(path, folder, blank=False):
         raise
     except _Broken as exc:
         raise Unreadable(f"{label} can't be read as a web archive: {exc.args[0]}") from None
-    except (EOFError, OSError, zlib.error, zipfile.BadZipFile, ValueError) as exc:
-        raise Unreadable(f"{label} can't be read as a web archive: {exc}") from None
+    except (ValueError, *bags.UNREAD_ZIP) as exc:
+        raise _unreadable(label, exc) from None
     return cut
 
 
@@ -2260,9 +2269,9 @@ def _recorded_pages(path):
                 entry = json.loads(line)
             except (ValueError, RecursionError):
                 continue
-            if isinstance(entry, dict) and entry.get("url"):
+            if isinstance(entry, dict) and isinstance(entry.get("url"), str):
                 urls.append(entry["url"])
-        return urls
+        return [url for url in urls if url]
 
 
 def _html_in_json(body):
@@ -2304,9 +2313,12 @@ def is_warc(path):
     if not os.path.isfile(path):
         return False
     if zipfile.is_zipfile(path):
-        with zipfile.ZipFile(path) as archive:
-            return any(name.startswith("archive/") and ".warc" in name
-                       for name in archive.namelist())
+        try:
+            with zipfile.ZipFile(path) as archive:
+                return any(name.startswith("archive/") and ".warc" in name
+                           for name in archive.namelist())
+        except bags.UNREAD_ZIP:     # bags.zip_unread says why
+            return False
     with open(path, "rb") as fh:
         head = fh.read(2)
     try:
@@ -2375,7 +2387,7 @@ def page_names(site, leaf=False):
     numbered = {m.group(1) for u in site.pages for m in
                 [re.fullmatch(r"(\w+)=\d+", urlsplit(u).query)] if m}
     zero = numbered.pop() + "=0" if one_path and len(numbered) == 1 else ""
-    taken = set()
+    taken, numbers = set(), {}
     for url, page in site.pages.items():
         path = urlsplit(url).path
         rest = posixpath.relpath(path, common) if (
@@ -2391,35 +2403,23 @@ def page_names(site, leaf=False):
         stem, changed = plain_name(stem, ".html", "")
         if changed:
             site.notes.append((url[:200], "name-changed", changed + f": {stem}.html"))
-        base, n = stem, 2
-        while stem in taken:
-            stem, n = f"{base}-{n}", n + 1
-        taken.add(stem)
-        page.name = stem
-
-
-# The longest name a page or a resource is written under, in UTF-8's
-# bytes: a file system takes 255, and a name from an address can be any
-# length (one of 300 characters ended the unpacking in a traceback;
-# measured, 2026-12-18).
-LONGEST_NAME = 180
+        page.name = told_apart(stem, taken, numbers)
 
 
 def plain_name(stem, extension, tail):
     """(a stem to write a file under, what was changed or ""): stem with
     no dot at its start, as no unpacker writes a name beginning with one
     (a program run in the folder may take it for its own settings), and
-    cut, with tail put after it so two long names stay apart, where it and
-    its extension pass LONGEST_NAME."""
+    cut, with tail put after it, where it's too long for a file's name
+    (names.cut_stem)."""
     changed = ""
     plain = stem.lstrip(".")
     if plain != stem:
         changed = "written without the dot its name began with"
         stem = plain or "file"
-    room = LONGEST_NAME - len(extension.encode("utf-8"))
-    if len(stem.encode("utf-8")) > room:
-        end = "-" + tail if tail else ""
-        stem = stem.encode("utf-8")[:max(room - len(end), 1)].decode("utf-8", "ignore") + end
+    cut = cut_stem(stem, extension, tail)
+    if cut != stem:
+        stem = cut
         changed = (changed + ", and " if changed else "") + "its name cut to a length a file can have"
     return stem, changed
 

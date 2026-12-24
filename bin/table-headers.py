@@ -78,11 +78,10 @@ import argparse
 import json
 import os
 import sys
-import zipfile
-import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import bags  # noqa: E402
 import projectpaths  # noqa: E402
 import sidecars  # noqa: E402
 import tablecensus as tc  # noqa: E402
@@ -324,7 +323,7 @@ def tables_in(path):
     the report want to know about it."""
     try:
         body = tc.read_body(path)
-    except (KeyError, OSError, zipfile.BadZipFile, ET.ParseError) as exc:
+    except bags.Unread as exc:
         raise RuntimeError("%s: cannot read (%s)" % (path, exc))
     if body is None:
         return []

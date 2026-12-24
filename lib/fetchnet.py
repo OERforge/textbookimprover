@@ -147,6 +147,17 @@ def _context(insecure):
     return context
 
 
+def _split(url):
+    """An address's parts and the port it names, or Refused where it can't
+    be split (a bracket it never closes in its host) or names no port a
+    server can have: a redirect's address is whatever a server says."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        return parts, parts.port
+    except ValueError:
+        raise Refused("its address isn't one that can be read") from None
+
+
 def get(url, out, most, insecure=False, allowed=(), timeout=60, deadline=None,
         chain=None):
     """The bytes at url written to out, a file open for writing: no more
@@ -158,7 +169,7 @@ def get(url, out, most, insecure=False, allowed=(), timeout=60, deadline=None,
     for _ in range(REDIRECTS + 1):
         if chain is not None:
             chain.append(url)
-        parts = urllib.parse.urlsplit(url)
+        parts, port = _split(url)
         scheme = parts.scheme.lower()
         if scheme not in schemes:
             raise Refused(f"it's a {scheme or 'relative'}: address, and only "
@@ -169,7 +180,7 @@ def get(url, out, most, insecure=False, allowed=(), timeout=60, deadline=None,
         host = parts.hostname
         if not host:
             raise Refused("its address has no host")
-        port = parts.port or (443 if scheme == "https" else 80)
+        port = port or (443 if scheme == "https" else 80)
         proxy = None if urllib.request.proxy_bypass(host) \
             else urllib.request.getproxies().get(scheme)
         try:
@@ -179,6 +190,8 @@ def get(url, out, most, insecure=False, allowed=(), timeout=60, deadline=None,
             if not proxy:
                 raise Refused(f"its host {host} isn't found ({error.strerror or error})")
             addresses = set()           # the proxy looks it up
+        except UnicodeError:            # a part of the name too long, or empty
+            raise Refused(f"its host {host} isn't a name a server can have") from None
         refused = sorted(a for a in addresses if not check(a))
         if refused:
             raise Refused(f"its host {host} is at {refused[0]}, which isn't on the public "
@@ -207,7 +220,10 @@ def get(url, out, most, insecure=False, allowed=(), timeout=60, deadline=None,
                 location = response.getheader("Location")
                 if not location:
                     raise Refused(f"it redirects ({response.status}) to nowhere")
-                url = urllib.parse.urljoin(url, location)
+                try:
+                    url = urllib.parse.urljoin(url, location)
+                except ValueError:
+                    url = location      # refused above, as one that can't be read
                 continue
             if response.status != 200:
                 raise Refused(f"its server answered {response.status} "
@@ -299,7 +315,7 @@ def git_get(url, commit, within, repo, out, most, insecure=False, allowed=(), de
     if not url.isascii() or not url.isprintable() or " " in url:
         raise Refused("its address isn't printable ASCII with no space; give a name outside "
                       "ASCII in its xn-- form")
-    parts = urllib.parse.urlsplit(url)
+    parts, port = _split(url)
     if parts.scheme.lower() not in schemes:
         raise Refused(f"it's a {parts.scheme or 'relative'}: address, and git is given "
                       + " and ".join(s + ":" for s in schemes) + " alone")
@@ -312,11 +328,13 @@ def git_get(url, commit, within, repo, out, most, insecure=False, allowed=(), de
         parts.scheme.lower())
     try:
         addresses = {info[4][0] for info in socket.getaddrinfo(
-            host, parts.port or 443, type=socket.SOCK_STREAM)}
+            host, port or 443, type=socket.SOCK_STREAM)}
     except socket.gaierror as error:
         if not proxy:
             raise Refused(f"its host {host} isn't found ({error.strerror or error})")
         addresses = set()
+    except UnicodeError:
+        raise Refused(f"its host {host} isn't a name a server can have") from None
     refused = sorted(a for a in addresses if not public(a, allowed))
     if refused:
         raise Refused(f"its host {host} is at {refused[0]}, which isn't on the public "
@@ -336,7 +354,7 @@ def git_get(url, commit, within, repo, out, most, insecure=False, allowed=(), de
     if addresses and not proxy and not literal:
         version = _git_version()
         if version >= PINNED_GIT:
-            port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+            port = port or (443 if parts.scheme.lower() == "https" else 80)
             config += ["-c", "http.curloptResolve=" + _pin(host, port, addresses)]
         elif notes is not None:
             notes["unpinned"] = ".".join(map(str, version)) or "unknown"

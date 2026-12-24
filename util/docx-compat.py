@@ -55,6 +55,7 @@ import bags  # noqa: E402
 import limits  # noqa: E402
 import projectpaths  # noqa: E402
 import unpacking  # noqa: E402
+import xmltext  # noqa: E402
 
 SETTINGS_PART = "word/settings.xml"
 SETTINGS_TYPE = ("application/vnd.openxmlformats-officedocument."
@@ -94,11 +95,10 @@ def legacy_options(path):
     Word would not normally write. None of the 1,027 files in the five
     books here carries one, so this reports rather than acts.
     """
-    with zipfile.ZipFile(path) as archive:
-        try:
-            settings = bags.read_member(archive, SETTINGS_PART).decode("utf8", "ignore")
-        except KeyError:
+    with bags.opened_zip(path) as archive:
+        if SETTINGS_PART not in archive.namelist():
             return []
+        settings = bags.member(archive, SETTINGS_PART).decode("utf8", "ignore")
     block = FIND_COMPAT.search(settings)
     if not block:
         return []
@@ -108,17 +108,17 @@ def legacy_options(path):
 
 def read_mode(path):
     """The declared compatibility mode, or None if the file does not say.
-    A zip that would expand past a bag's limits is refused first, as
-    BadZipFile (unpacking.zip_problem), and every part is read no further
-    than the size it gives (bags.read_member)."""
+    A zip that would expand past a bag's limits is refused first
+    (unpacking.zip_problem), and every part is read no further than the
+    size it gives (bags.read_member). Raises bags.Unread for a file that
+    can't be read, as each reader here does."""
     problem = unpacking.zip_problem(path)
     if problem:
-        raise zipfile.BadZipFile(problem)
-    with zipfile.ZipFile(path) as archive:
-        try:
-            settings = bags.read_member(archive, SETTINGS_PART).decode("utf8", "ignore")
-        except KeyError:
+        raise bags.Unread(problem)
+    with bags.opened_zip(path) as archive:
+        if SETTINGS_PART not in archive.namelist():
             return None
+        settings = bags.member(archive, SETTINGS_PART).decode("utf8", "ignore")
     found = FIND_MODE.search(settings)
     if not found:
         return None
@@ -192,21 +192,21 @@ def set_mode(path, mode, output=None):
                                          dir=os.path.dirname(os.path.abspath(target)))
     os.close(handle)
     try:
-        with zipfile.ZipFile(path) as source:
+        with bags.opened_zip(path) as source:
             names = source.namelist()
             with zipfile.ZipFile(temporary, "w") as out:
                 for info in source.infolist():
-                    data = bags.read_member(source, info)
+                    data = bags.member(source, info)
                     if info.filename == SETTINGS_PART:
                         data = patch_settings(
-                            data.decode("utf8"), mode).encode("utf8")
+                            xmltext.decoded(info.filename, data), mode).encode("utf8")
                     elif info.filename == "[Content_Types].xml" \
                             and SETTINGS_PART not in names:
-                        data = add_part(data.decode("utf8"), SETTINGS_PART,
+                        data = add_part(xmltext.decoded(info.filename, data), SETTINGS_PART,
                                         SETTINGS_TYPE).encode("utf8")
                     elif info.filename == "word/_rels/document.xml.rels" \
                             and SETTINGS_PART not in names:
-                        data = add_rel(data.decode("utf8"), "settings.xml",
+                        data = add_rel(xmltext.decoded(info.filename, data), "settings.xml",
                                        SETTINGS_REL,
                                        "rIdCompat").encode("utf8")
                     out.writestr(info, data)
@@ -251,11 +251,11 @@ def main():
     for path in args.files:
         try:
             before = read_mode(path)
-        except (zipfile.BadZipFile, OSError) as exc:
-            print("%s: %s" % (path, exc), file=sys.stderr)
+            legacy = legacy_options(path)
+        except bags.Unread as exc:
+            print("%s: not read (%s)" % (path, exc), file=sys.stderr)
             status = 1
             continue
-        legacy = legacy_options(path)
         if not args.mode:
             note = "" if before == "15" else \
                 "  (Word opens this in Compatibility Mode)"
@@ -268,7 +268,13 @@ def main():
                   "override some of the layout rules mode %s asks for. "
                   "Word's own Convert would clear them."
                   % (path, ", ".join(legacy), args.mode), file=sys.stderr)
-        written = set_mode(path, args.mode, args.output)
+        try:
+            written = set_mode(path, args.mode, args.output)
+        except ValueError as exc:       # bags.Unread is one
+            print("%s: not set, since it can't be read whole (%s)" % (path, exc),
+                  file=sys.stderr)
+            status = 1
+            continue
         after = read_mode(written)
         if after != args.mode:
             print("%s: failed to set mode (still %s)" % (path, after or "unset"),

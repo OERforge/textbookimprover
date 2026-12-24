@@ -5480,6 +5480,36 @@ def case_out_of_memory(work):
             line.startswith("ERROR: big.pptx wasn't read: the run ran out of memory reading it")
             for line in said) and not any("couldn't be read" in line for line in said), \
         (code, copies, [line for line in said if "big" in line])
+    # What a run reads of a deck before its copy, the equations the math
+    # repairs change and a page's minus signs.
+    real_tex, real_signs = deckrun.equation_tex, deckrun.minus_signs
+    real_setting, real_dash = deckrun.setting, deckrun.has_en_dash
+    real_pandoc = deckrun.tex_pandoc_problem
+    for key in ("equation_tex", "minus_signs"):
+        def stand_in(path, *arguments, key=key):
+            if os.path.basename(path) == "big.pptx":
+                raise MemoryError()
+            return {} if key == "equation_tex" else None
+        try:
+            deckrun.setting = lambda target, name, *default: name in (
+                "math.repair_equations", "math.minus_in_text") or real_setting(
+                    target, name, *default)
+            deckrun.has_en_dash = lambda deck, alts: True
+            deckrun.tex_pandoc_problem = lambda: ""
+            deckrun.equation_tex = stand_in if key == "equation_tex" else lambda path: {}
+            deckrun.minus_signs = stand_in if key == "minus_signs" else \
+                lambda *arguments: None
+            code, said, copies = run(key, {})
+        finally:
+            deckrun.equation_tex, deckrun.minus_signs = real_tex, real_signs
+            deckrun.setting, deckrun.has_en_dash = real_setting, real_dash
+            deckrun.tex_pandoc_problem = real_pandoc
+        yield "and so is one that runs out as %s read for its copy" % (
+            "its equations are" if key == "equation_tex" else "a page's minus signs are"), \
+            code == 1 and copies == ["other.pptx", "plain.pptx"] and any(
+                line.startswith("ERROR: copies's copy of big.pptx wasn't written: the run ran "
+                                "out of memory") for line in said), \
+            (code, copies, [line for line in said if "big" in line])
     # util/remediate.py, with stand-ins of the same kind in a process of
     # its own: its copy of a deck ended in a traceback there.
     driver = ("import os, runpy, sys\nsys.path.insert(0, sys.argv[1])\n"

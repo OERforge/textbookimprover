@@ -350,12 +350,12 @@ def inspect(path):
             except Exception:
                 pass
         pages = len(reader.pages)
+        info = reader.metadata or {}
     except Exception as exc:
         out.append(Finding(name, "pdf-unreadable", str(exc)[:200], file=name,
                            kind="pdf"))
         return facts, out
 
-    info = reader.metadata or {}
     facts["file"] = describe_input(path)
     facts["pages"] = pages
     try:

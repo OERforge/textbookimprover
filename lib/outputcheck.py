@@ -43,12 +43,13 @@ import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 from html.parser import HTMLParser
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, unquote
 
 import bags
 import alttext
 import limits
 import projectpaths
+from addresses import urlsplit
 
 # What a link names that isn't a file of the set, a scheme in any case
 # ("Http://", as a source typed it) compared lowercased.
@@ -127,10 +128,7 @@ TRUE_VALUES = ("1", "true", "yes", "on")
 def _asks_to_play(src):
     """Whether a frame's address asks its player to start by itself, with
     sound (AUTOPLAY_NAMES)."""
-    try:
-        query = urlsplit(src or "").query
-    except ValueError:
-        return False
+    query = urlsplit(src or "").query
     plays = muted = False
     for name, value in parse_qsl(query, keep_blank_values=True):
         name = name.lower().rstrip("]").rsplit("[", 1)[-1]
@@ -705,7 +703,7 @@ def epub_documents(path):
             if not opf_name or opf_name not in names:
                 return []
             opf = ET.fromstring(bags.read_member(archive, opf_name))
-    except (KeyError, ET.ParseError, ValueError, *bags.UNREAD_ZIP):
+    except (LookupError, ET.ParseError, ValueError, *bags.UNREAD_ZIP):
         return []
     opf_dir = posixpath.dirname(opf_name)
     manifest = {}
@@ -748,7 +746,7 @@ def _epub_findings(path):
                                         "ascii", "replace")))
         try:
             container = ET.fromstring(bags.read_member(archive, "META-INF/container.xml"))
-        except (KeyError, ET.ParseError) as exc:
+        except (LookupError, ET.ParseError) as exc:     # none there, or in no known encoding
             return findings + [Finding(where, "no-container", str(exc))]
         rootfile = container.find(
             ".//{urn:oasis:names:tc:opendocument:xmlns:container}rootfile")
@@ -758,7 +756,7 @@ def _epub_findings(path):
                                        str(opf_name))]
         try:
             opf = ET.fromstring(bags.read_member(archive, opf_name))
-        except ET.ParseError as exc:
+        except (LookupError, ET.ParseError) as exc:
             return findings + [Finding(opf_name, "not-well-formed", str(exc))]
         opf_dir = posixpath.dirname(opf_name)
 

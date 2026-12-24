@@ -73,11 +73,12 @@ import mimetypes
 import os
 import re
 import unicodedata
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, unquote
 
 import identifiers
 import licenses
 import people
+from addresses import urlsplit
 
 NAME = "ro-crate-metadata.json"
 VERSION = "1.3"

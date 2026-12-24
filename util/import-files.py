@@ -94,6 +94,7 @@ import filekinds                                     # noqa: E402
 import limits                                        # noqa: E402
 import projectpaths                                  # noqa: E402
 import sidecars                                      # noqa: E402
+from addresses import urljoin, urlsplit              # noqa: E402
 from names import by_url, case_match                 # noqa: E402
 
 PAGE_EXTENSIONS = (".md", ".markdown", ".html", ".htm", ".xhtml", ".adoc", ".asciidoc")
@@ -332,7 +333,7 @@ class Import:
             return self.remote(name, how, value)
         fragment = ""
         if url == "file":
-            parts = urllib.parse.urlsplit(name)
+            parts = urlsplit(name)
             if parts.netloc not in ("", "localhost"):
                 raise Stop(f"a file: URL on another machine ({parts.netloc})")
             return self.outside(urllib.parse.unquote(parts.path), how, value, "")
@@ -454,7 +455,7 @@ class Import:
                 raise Stop(f"and what it gave is {filekinds.WORDS.get(found, found)}, not a "
                            "picture, so it isn't saved")
             digest = sha256(data=data)
-            last = urllib.parse.unquote(urllib.parse.urlsplit(full).path.rsplit("/", 1)[-1])
+            last = urllib.parse.unquote(urlsplit(full).path.rsplit("/", 1)[-1])
             stem = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.splitext(last)[0]).strip("-.")[:48]
             target = f"remote/{digest[:12]}-{stem or 'picture'}{filekinds.EXTENSION_OF[found]}"
             self.copies[full] = (target, data, digest)
@@ -606,7 +607,11 @@ def fetch_url(url, allowed=public, limit=MAX_BYTES, timeout=TIMEOUT, chain=None)
     for _ in range(REDIRECTS + 1):
         if chain is not None:
             chain.append(url)
-        parts = urllib.parse.urlsplit(url)
+        try:
+            parts = urllib.parse.urlsplit(url)
+            port = parts.port
+        except ValueError:      # a bracket it never closes in it, or no port
+            raise Stop("a URL that can't be read as one") from None
         scheme = parts.scheme.lower()
         if scheme not in ("http", "https"):
             raise Stop(f"a {scheme}: URL, which isn't fetched here; fetch it yourself")
@@ -615,7 +620,7 @@ def fetch_url(url, allowed=public, limit=MAX_BYTES, timeout=TIMEOUT, chain=None)
         host = parts.hostname
         if not host:
             raise Stop("a URL with no host")
-        port = parts.port or (443 if scheme == "https" else 80)
+        port = port or (443 if scheme == "https" else 80)
         proxy = None if urllib.request.proxy_bypass(host) \
             else urllib.request.getproxies().get(scheme)
         try:
@@ -625,6 +630,8 @@ def fetch_url(url, allowed=public, limit=MAX_BYTES, timeout=TIMEOUT, chain=None)
             if not proxy:
                 raise Stop(f"its host {host} isn't found ({exc.strerror or exc})")
             addresses = set()
+        except UnicodeError:    # a part of the name too long, or empty
+            raise Stop(f"its host {host} isn't a name a server can have") from None
         refused = sorted(a for a in addresses if not allowed(a))
         if refused:
             raise Stop(f"its host {host} is at {refused[0]}, which isn't on the public internet")
@@ -654,7 +661,7 @@ def fetch_url(url, allowed=public, limit=MAX_BYTES, timeout=TIMEOUT, chain=None)
                 location = response.getheader("Location")
                 if not location:
                     raise Stop(f"a redirect ({response.status}) to nowhere")
-                url = urllib.parse.urljoin(url, location)
+                url = urljoin(url, location)
                 continue
             if response.status != 200:
                 raise Stop(f"its server answered {response.status} {response.reason}")
@@ -677,7 +684,7 @@ def plaintext(chain):
     on the way could have answered for the server, or None when every one
     was https:."""
     for url in chain:
-        if urllib.parse.urlsplit(url).scheme.lower() == "http":
+        if urlsplit(url).scheme.lower() == "http":
             return url
     return None
 

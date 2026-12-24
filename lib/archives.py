@@ -1063,7 +1063,8 @@ def _accessibility(path):
             container = ET.fromstring(bags.read_member(z, "META-INF/container.xml"))
             rootfile = next((e for e in container.iter() if e.tag.endswith("rootfile")), None)
             opf = ET.fromstring(bags.read_member(z, rootfile.get("full-path")))
-    except (OSError, KeyError, AttributeError, TypeError, zipfile.BadZipFile, ET.ParseError):
+    except (LookupError, AttributeError, TypeError, ValueError, ET.ParseError,
+            *bags.UNREAD_ZIP):
         return {}
     for meta in opf.iter():
         if not meta.tag.endswith("}meta"):

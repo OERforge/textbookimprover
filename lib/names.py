@@ -65,6 +65,41 @@ def safe_stem(stem):
     return _segment(stem.replace("/", "-")) if stem.strip("/") else "page"
 
 
+# The longest name a page or a resource is written under, in UTF-8's
+# bytes: a file system takes 255, a run adds its own endings to a page's,
+# and a name from an address, an EPUB, or a cartridge can be any length
+# (one of 300 characters ended the unpacking in a traceback; measured,
+# 2026-12-18 and 2026-12-23).
+LONGEST_NAME = 180
+
+
+def cut_stem(stem, extension, tail=""):
+    """A stem cut, with tail put after it so two long names stay apart,
+    where it and its extension pass LONGEST_NAME."""
+    room = LONGEST_NAME - len(extension.encode("utf-8"))
+    if len(stem.encode("utf-8")) <= room:
+        return stem
+    end = "-" + tail if tail else ""
+    return stem.encode("utf-8")[:max(room - len(end), 1)].decode("utf-8", "ignore") + end
+
+
+def told_apart(stem, taken, numbers, fold=str):
+    """stem, or, where it's taken, stem with the first number after it
+    that isn't, and taken given it: how the unpackers tell apart two pages
+    that come to one name. numbers, {a stem: the number its next search
+    begins at}, is kept by the caller with taken, so a stem's number goes
+    on from the last one given: begun at 2 each time, thousands of pages
+    of one name cost their square (bags.written_stem). fold: what two
+    names are compared by, str.lower where case can't tell them apart."""
+    n = numbers.get(fold(stem), 2)
+    candidate = stem
+    while fold(candidate) in taken:
+        candidate, n = f"{stem}-{n}", n + 1
+    numbers[fold(stem)] = n
+    taken.add(fold(candidate))
+    return candidate
+
+
 def is_safe(path):
     return safe_path(path) == path
 

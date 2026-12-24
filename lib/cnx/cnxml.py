@@ -704,7 +704,7 @@ class Converter:
             # writes neither, and their stylesheet adds what it shows.
             sep = el.get("item-sep", ";")
             start = el.get("start-value", "1")
-            start = int(start) if start.strip().isdigit() else 1
+            start = _whole(start, 1)
             items = el.findall(f"{{{CNXML}}}item")
             for i, item in enumerate(items):
                 if i:
@@ -822,16 +822,14 @@ class Converter:
         dst.append(out)
 
     def do_newline(self, el, dst):
-        count = int(el.get("count", "1") or 1)
-        for _ in range(max(count, 1)):
+        for _ in range(min(max(_whole(el.get("count"), 1), 1), MOST_REPEATED)):
             br = E("br")
             if el.get("effect") == "underline":
                 br.set("class", "underline")
             dst.append(br)
 
     def do_space(self, el, dst):
-        count = int(el.get("count", "1") or 1)
-        append_text(dst, " " * max(count, 1))
+        append_text(dst, " " * min(max(_whole(el.get("count"), 1), 1), MOST_REPEATED))
 
     def do_cite(self, el, dst):
         if el.get("target-id"):
@@ -1109,15 +1107,14 @@ class Converter:
     def tgroup(self, group, table):
         """CALS to HTML: spans from colspecs and spanspecs, morerows as
         rowspan, thead cells as th."""
-        cols = int(group.get("cols", "0") or 0)
+        cols = _whole(group.get("cols"), 0)
         names = {}
         widths = []
         n = 0
         for spec in group.findall(f"{{{CNXML}}}colspec"):
             # A number that isn't one (Organic Chemistry's colnum="col1")
             # is the column's place.
-            colnum = (spec.get("colnum") or "").strip()
-            n = int(colnum) if colnum.isdigit() else n + 1
+            n = _whole(spec.get("colnum"), n + 1)
             if spec.get("colname"):
                 names[spec.get("colname")] = n
             widths.append(spec.get("colwidth"))
@@ -1160,8 +1157,9 @@ class Converter:
                         column += span
                     else:
                         column += 1
-                    if entry.get("morerows"):
-                        cell.set("rowspan", str(int(entry.get("morerows")) + 1))
+                    more = _whole(entry.get("morerows"), None)
+                    if more is not None:
+                        cell.set("rowspan", str(more + 1))
                     align = entry.get("align")
                     if align in ("left", "right", "center", "justify"):
                         cell.set("style", f"text-align: {align}")
@@ -1183,9 +1181,22 @@ class Converter:
             table.set("data-colwidths", ",".join(w or "" for w in widths))
 
 
+# How many line breaks or spaces a <newline> or a <space> may ask for: its
+# count is whatever the source says.
+MOST_REPEATED = 1000
+
+
+def _whole(text, default):
+    """The whole number an attribute gives, or default where it gives
+    none: nothing, another word, or more digits than a book's numbers
+    have. int() stops on "x", on "\u00b2" (which isdigit() takes for a digit),
+    and on more than 4,300 digits."""
+    text = (text or "").strip()
+    return int(text) if re.fullmatch("[0-9]{1,6}", text) else default
+
+
 def _span(cell, name):
-    value = (cell.get(name) or "1").strip()
-    return int(value) if value.isdigit() and int(value) > 0 else 1
+    return max(1, _whole(cell.get(name), 1))
 
 
 def close_empty_columns(table):

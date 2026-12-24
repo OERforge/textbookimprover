@@ -2545,12 +2545,14 @@ def check_audit_tools_bounded():
         tracemalloc.start()
         try:
             result = call()
-        except Exception as exc:        # a BadZipFile, or what reading on raised
+        except Exception as exc:        # one of unread, or what reading on raised
             result = exc
         top = tracemalloc.get_traced_memory()[1]
         tracemalloc.stop()
         return top, result
     audit = load(os.path.join(ROOT, "bin", "audit.py"), "audit_bounded")
+    import bags
+    unread = (zipfile.BadZipFile, bags.Unread)
     tools = {name: load(os.path.join(ROOT, "util", name + ".py"), name.replace("-", "_"))
              for name in ("docx-compat", "restyle-headings", "slim-corpus", "table-census",
                           "table-samples")}
@@ -2636,13 +2638,12 @@ def check_audit_tools_bounded():
          or fail(repr((ran.returncode, rows, ran.stderr[-300:])))),
         ("the same declaring 1,000 bytes refused by the audit's own reading and each "
          "tool's in little memory, where reading it whole takes 16 MB",
-         lambda: all(top < 2 << 20 and (result in (None, "")
-                                        or isinstance(result, zipfile.BadZipFile))
+         lambda: all(top < 2 << 20 and (result in (None, "") or isinstance(result, unread))
                      for top, result in measured.values())
          and census[0] < 2 << 20 and "lying.docx: cannot read" in err.getvalue()
          or fail(repr((measured, census, err.getvalue()[-300:])))),
         ("and declared truly, refused by each tool before it's read",
-         lambda: all(r is None or isinstance(r, zipfile.BadZipFile) and "expand" in str(r)
+         lambda: all(r is None or isinstance(r, unread) and "expand" in str(r)
                      for r in refused_first.values())
          and untracked.returncode == 1 and "expand" in untracked.stderr
          or fail(repr((refused_first, untracked.returncode, untracked.stderr[-200:])))),
@@ -2723,7 +2724,7 @@ def _bounded_count(node, most=1 << 20):
     return count is not None and 0 <= count <= most
 
 
-def _whole_zip_reads(source, makers=("ZipFile",), counted=()):
+def _whole_zip_reads(source, makers=("ZipFile", "opened_zip"), counted=()):
     """The calls in a module's source that read a member of a zip with no
     bound: ZipFile.read(name), and ZipFile.read passed on to be called
     elsewhere; a member's stream read with no count, a
@@ -2956,11 +2957,14 @@ def check_zip_reads_bounded():
         "    return zipfile.Path(path, 'o.xml').read_bytes()\n"
         "def n(path, reader):\n"
         "    with zipfile.ZipFile(path) as z:\n"
-        "        return reader(z.read), reader(lambda name: bags.read_member(z, name))\n")
+        "        return reader(z.read), reader(lambda name: bags.read_member(z, name))\n"
+        "def o(path):\n"
+        "    with bags.opened_zip(path) as z:\n"
+        "        return bags.member(z, 'p.xml'), z.read('q.xml')\n")
     flagged = sorted(c.lineno for c in _whole_zip_reads(
         sample, counted=("_write_member", "_Counted")))
     elsewhere = sorted(c.lineno for c in _whole_zip_reads(sample))
-    sources, makers = {}, {"ZipFile"}
+    sources, makers = {}, {"ZipFile", "opened_zip"}
     for folder in ("bin", "lib", "util"):
         for name in sorted(os.listdir(os.path.join(ROOT, folder))):
             if not name.endswith(".py"):
@@ -2981,15 +2985,16 @@ def check_zip_reads_bounded():
          or fail(repr(flagged))),
         ("and a member's stream handed to a parser or a text wrapper, made and parsed, "
          "returned, or to a GzipFile read whole; a subclass of ZipFile's reads; "
-         "zipfile.Path; and ZipFile.read passed on, to be called where the reading can't "
+         "zipfile.Path; the read of a zip bags.opened_zip opened; and ZipFile.read passed on, "
+         "to be called where the reading can't "
          "see it; and passes over a copy by shutil.copyfileobj, a stream given to "
          "_write_member or _Counted, a GzipFile _Counted reads, a stream closed, and a "
          "reader passed on that reads through bags.read_member",
-         lambda: [n for n in flagged if n > 31] == [34, 36, 42, 44, 46, 51, 53, 56]
+         lambda: [n for n in flagged if n > 31] == [34, 36, 42, 44, 46, 51, 53, 56, 59]
          or fail(repr(flagged))),
         ("and a stream given to _write_member or _Counted outside the module that "
          "defines it",
-         lambda: [n for n in elsewhere if n > 31] == [34, 36, 39, 41, 42, 44, 46, 51, 53, 56]
+         lambda: [n for n in elsewhere if n > 31] == [34, 36, 39, 41, 42, 44, 46, 51, 53, 56, 59]
          or fail(repr(elsewhere))),
         ("no module in bin/, lib/, or util/ reads a zip's member whole, or by a count that "
          "doesn't hold it to what it declares",
@@ -18772,7 +18777,9 @@ def check_pages_in_time():
                 '<mjx-c class="mjx-c78"></mjx-c></mjx-mi></mjx-math></mjx-container></p>'
                 "</body></html>")
         out, counts = mathjax.rebuilt(page)
-        return counts["rebuilt"] == 2 and counts["tex"] == 1 and "<mn>12</mn>" in out \
+        # A page is given to lxml with a space for each (htmlparse).
+        number = "<mn>1 2</mn>" if backend == "lxml" else "<mn>12</mn>"
+        return counts["rebuilt"] == 2 and counts["tex"] == 1 and number in out \
             and "<mi></mi><mn>3</mn>" in out and ">a b c</script>" in out \
             and not re.search("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", out)
 
@@ -19229,6 +19236,142 @@ def check_executable_bits():
              lambda: not wrong or fail(", ".join(wrong)))]
 
 
+def check_unread_zips():
+    """What a stranger's zip that can't be read raises, in words
+    (bags.why_unread): a file that's no zip, a name marked as UTF-8 that
+    isn't, a member that isn't there, is encrypted, is packed in a way
+    Python doesn't unpack, or is damaged, LZMA's as well as the others',
+    which has an error of its own. bags.member raises each as bags.Unread,
+    bags.member_unread says it, and bags.unpack refuses the zip, leaving
+    nothing of it: a damaged LZMA or deflated member ended unpack in a
+    traceback (measured, 2026-12-23)."""
+    import bags
+    work = scratch()
+    ways = {"stored": zipfile.ZIP_STORED, "deflated": zipfile.ZIP_DEFLATED,
+            "bzip2": zipfile.ZIP_BZIP2}
+    if bags.lzma:
+        ways["lzma"] = zipfile.ZIP_LZMA
+
+    def made(name, change=None, way=zipfile.ZIP_STORED):
+        path = os.path.join(work, name + ".zip")
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("a.txt", b"".join(b"dummy %d " % n for n in range(200)), way)
+        with open(path, "rb") as fh:
+            data = bytearray(fh.read())
+        if change:
+            change(data)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return path
+
+    def both(field, value):
+        """A change to a field of the member's own header and the
+        directory's: its place in each, and the byte's new value."""
+        def change(data):
+            for sign, at in ((b"PK\x03\x04", field[0]), (b"PK\x01\x02", field[1])):
+                data[data.index(sign) + at] = value
+        return change
+
+    def named(data):
+        both((7, 9), 8)(data)
+        both((30, 46), 0xff)(data)
+
+    def damage(data):
+        at = data.index(b"a.txt") + 5
+        for n in range(at + 12, at + 24):
+            data[n] ^= 0xff
+    path = os.path.join(work, "none.zip")
+    with open(path, "w") as fh:
+        fh.write("dummy words")
+    said = {"none": bags.zip_unread(path), "named": bags.zip_unread(made("named", named)),
+            "whole": bags.zip_unread(made("whole"))}
+    members = {}
+    for name, (path, member) in dict(
+            {"gone": (made("whole"), "b.txt"), "whole": (made("whole"), "a.txt"),
+             "encrypted": (made("encrypted", both((6, 8), 1)), "a.txt"),
+             "packed": (made("packed", both((8, 10), 98)), "a.txt")},
+            **{way: (made(way, damage, kind), "a.txt") for way, kind in ways.items()}).items():
+        with zipfile.ZipFile(path) as archive:
+            why = bags.member_unread(archive, member)
+            try:
+                raised = bags.member(archive, member)[:5]
+            except bags.Unread as error:
+                raised = str(error)
+        try:
+            bags.unpack(path, os.path.join(work, "out-" + name))
+            unpacked = ""
+        except bags.Refused as error:
+            unpacked = str(error)
+        members[name] = (why, raised, unpacked,
+                         os.path.exists(os.path.join(work, "out-" + name)))
+    return [
+        ("a file that isn't a zip, and one whose directory has a name that isn't UTF-8, are "
+         "said to be so, and one that opens gives nothing",
+         lambda: said == {"none": "it isn't a zip", "whole": "",
+                          "named": "the name of a file in it is marked as UTF-8 and isn't"}
+         or fail(repr(said))),
+        ("a member that isn't there, is encrypted, or is packed in a way that can't be "
+         "unpacked is said to be, and a whole one is read",
+         lambda: members["gone"][:2] == ("b.txt isn't in it",) * 2
+         and members["encrypted"][:2] == ("a.txt is encrypted",) * 2
+         and members["packed"][:2] == ("a.txt is packed in a way that can't be unpacked here",) * 2
+         and members["whole"][:3] == ("", b"dummy", "") or fail(repr(members))),
+        ("a damaged one is said to be, and its zip refused with nothing left of it, however "
+         "it's packed",
+         lambda: all(members[way][0].startswith("a.txt is damaged (")
+                     and members[way][1] == members[way][0]
+                     and members[way][2].endswith("; nothing was unpacked") and not members[way][3]
+                     for way in ways) or fail(repr(members))),
+    ]
+
+
+def check_unsplit_addresses():
+    """An address urllib can't split (http://[ with nothing to close it),
+    which a stranger's page can link to, given back by lib/addresses.py as
+    one with no host, and any other as urllib gives it; and an address
+    refused by the fetches that can't be split, names no port a server can
+    have, or has a host no name server is asked for, a redirect's among
+    them. Nothing is fetched."""
+    import urllib.parse
+    import addresses
+    import fetchnet
+    import_files = load(os.path.join(ROOT, "util", "import-files.py"), "import_files_split")
+    odd = ("http://[dummy/a#b", "//[dummy", "https://[dummy]/a?b")
+    plain = ("https://example.org/a?b#c", "a/b.html#c", "mailto:dummy", "", "../a")
+
+    def as_urllib(url):
+        return addresses.urlsplit(url) == urllib.parse.urlsplit(url) \
+            and addresses.urldefrag(url) == urllib.parse.urldefrag(url) \
+            and addresses.urljoin("https://example.org/d/", url) \
+            == urllib.parse.urljoin("https://example.org/d/", url)
+    refused = {}
+    for url in ("https://[dummy/", "https://example.org:dummy/", "https://example.org:99999/",
+                "https://" + "d" * 70 + ".example.org/"):
+        for name, get in (("fetchnet", lambda: fetchnet.get(url, io.BytesIO(), 9)),
+                          ("import-files", lambda: import_files.fetch_url(url))):
+            try:
+                get()
+                refused[name, url[:24]] = "fetched"
+            except (fetchnet.Refused, import_files.Stop) as why:
+                refused[name, url[:24]] = str(why)
+    return [
+        ("an address that can't be split has no host, and what's in it is its path; joined to "
+         "another it's itself",
+         lambda: [addresses.urlsplit(url).netloc for url in odd] == [""] * len(odd)
+         and addresses.urlsplit(odd[0])[:3] == ("http", "", "//[dummy/a#b")
+         and addresses.urldefrag(odd[0]) == ("http://[dummy/a", "b")
+         and all(addresses.urljoin("https://example.org/", url) == url for url in odd)
+         or fail(repr([tuple(addresses.urlsplit(url)) for url in odd]))),
+        ("any other is what urllib gives", lambda: all(as_urllib(url) for url in plain)),
+        ("neither fetch asks for one, for a port no server has, or for a host with a part too "
+         "long for a name, and says so",
+         lambda: len(refused) == 8 and all(
+             "can't be read" in why or "one that can be read" in why
+             or "isn't a name a server can have" in why for why in refused.values())
+         or fail(repr(refused))),
+    ]
+
+
 def check_pdf_saved_steady():
     """A PDF saved with an ID made from what it holds (lib/pdfsave.py),
     with pikepdf's own deterministic_id and, where a pikepdf has none
@@ -19401,6 +19544,323 @@ def check_contents_settled():
          and build_cartridge.yaml_scalar("01-intro") == "01-intro"
          and build_cartridge.yaml_scalar("A title") == "A title"
          or fail(repr([build_cartridge.yaml_scalar(title) for title in titles]))),
+    ]
+
+
+def check_unknown_encoding():
+    """XML that names an encoding Python doesn't know, which ElementTree
+    raises LookupError for, not its own error: read past where a Word
+    file's language is asked for and where a picture's XMP is stripped,
+    which takes it out whole, and refused as a ValueError in a deck, as
+    every other part that can't be read is. Each ended in a traceback
+    (measured, 2026-12-23), as the audit did at a Word file whose
+    relationships aren't UTF-8, though they say they are."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import docxrepair
+    import languages
+    import metastrip
+    import pptxparse
+    head = b"<?xml version='1.0' encoding='dummy-9'?>"
+    path = os.path.join(scratch(), "odd.docx")
+    with zipfile.ZipFile(os.path.join(HERE, "fixtures", "tables-b.docx")) as whole, \
+            zipfile.ZipFile(path, "w") as odd:
+        for name in whole.namelist():
+            if name not in ("docProps/core.xml", "docProps/custom.xml", "word/styles.xml"):
+                odd.writestr(name, whole.read(name))
+        for name in ("docProps/core.xml", "docProps/custom.xml", "word/styles.xml"):
+            odd.writestr(name, head + b"<dummy/>")
+    latin = os.path.join(os.path.dirname(path), "latin.docx")
+    with zipfile.ZipFile(path) as whole, zipfile.ZipFile(latin, "w") as odd:
+        for name in whole.namelist():
+            data = whole.read(name)
+            odd.writestr(name, data.replace(b"</Relationships>", b"<!-- \xe9 --></Relationships>"))
+
+    def deck():
+        try:
+            pptxparse.parse_xml(head + b"<dummy/>")
+        except ValueError as why:
+            return "isn't XML that can be read (unknown encoding: dummy-9)" in str(why)
+        return False
+    return [
+        ("a Word file whose styles and properties name an unknown encoding is asked its "
+         "language and says none of theirs", lambda: languages.docx_own(path) is not False),
+        ("a picture's XMP in one is taken out whole",
+         lambda: metastrip.filter_xmp(head + b"<dummy/>", "private", ())
+         == (None, ["XMP (unreadable, taken out whole)"])),
+        ("and a deck's part in one is refused, saying so", deck),
+        ("a Word file whose relationships aren't UTF-8 is asked which pictures are decorative",
+         lambda: docxrepair.decorative_media(latin) == docxrepair.decorative_media(path)),
+    ]
+
+
+def check_unread_by_word_tools():
+    """Each tool for a Word file on one it can't read: no zip, a zip whose
+    directory has a name that isn't UTF-8, one with no document, one whose
+    document is no XML, isn't UTF-8, or is encrypted, one with another
+    part damaged, and one with a tracked deletion and a damaged picture.
+    Each names the file and says why, where it was a
+    traceback (measured, 2026-12-23), and leaves no copy; a tool that
+    reads the document alone reads a file whose other part is damaged.
+    And the readers that ask such a file one thing, and pass over one
+    they can't read or say it, as they do one that's no zip."""
+    work = scratch()
+    whole = os.path.join(HERE, "fixtures", "tables-b.docx")
+    with zipfile.ZipFile(whole) as z:
+        parts = [(info.filename, z.read(info)) for info in z.infolist()]
+    document, other, picture = "word/document.xml", "docProps/app.xml", "word/media/dummy.png"
+
+    def made(name, change=None, **changes):
+        path = os.path.join(work, name + ".docx")
+        with zipfile.ZipFile(path, "w") as z:
+            for part, data in parts:
+                data = changes.get("document", data) if part == document else data
+                if data is not None:
+                    z.writestr(part, data)
+            if change == "picture":
+                z.writestr(picture, "dummy")
+        with open(path, "rb") as fh:
+            data = bytearray(fh.read())
+        for sign, field, flags in ((b"PK\x03\x04", 30, 6), (b"PK\x01\x02", 46, 8)):
+            at = data.find(sign)
+            while change and at >= 0:
+                name = {"misnamed": other, "damaged": other, "encrypted": document,
+                        "picture": picture}[change]
+                if data[at + field:at + field + len(name)] == name.encode():
+                    if change == "encrypted":
+                        data[at + flags] |= 1
+                    elif change == "misnamed":
+                        data[at + field], data[at + flags + 1] = 0xff, data[at + flags + 1] | 8
+                    elif field == 30:
+                        data[at + field + len(name)] ^= 0xff
+                at = data.find(sign, at + 4)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return os.path.basename(path)
+    with open(os.path.join(work, "none.docx"), "w") as fh:
+        fh.write("dummy words")
+    text = dict(parts)[document]
+    files = ["none.docx", made("misnamed", "misnamed"), made("gone", document=None),
+             made("no-xml", document=b"dummy"),
+             made("latin", document=text.replace(b"</w:body>", b"<!-- \xe9 --></w:body>")),
+             made("encrypted", "encrypted"), made("damaged", "damaged"),
+             made("picture", "picture", document=text.replace(
+                 b"<w:body>", b'<w:body><w:p><w:del w:id="9" w:author="Dummy"><w:r><w:delText>'
+                 b"dummy</w:delText></w:r></w:del></w:p>"))]
+    tools = {"table-census": ["util/table-census.py"],
+             "restyle-headings": ["util/restyle-headings.py", "-o", "copy.docx", "--demote"],
+             "untrack-deletions": ["util/untrack-deletions.py", "-o", "copy.docx"],
+             "docx-compat": ["util/docx-compat.py", "--set", "15", "-o", "copy.docx"],
+             "remediate": ["util/remediate.py", "--out", "copies"],
+             "table-headers": ["bin/table-headers.py"]}
+    said, copied = {}, []
+    for name, (script, *arguments) in tools.items():
+        for file in files:
+            done = subprocess.run([sys.executable, os.path.join(ROOT, *script.split("/")), file,
+                                   *arguments], capture_output=True, text=True, cwd=work,
+                                  stdin=subprocess.DEVNULL)
+            said[name, file] = done.stdout + done.stderr
+            for place in ("copy.docx", os.path.join("copies", file)):
+                path = os.path.join(work, place)
+                if os.path.exists(path):
+                    copied.append((name, file))
+                    os.remove(path)
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import acecheck
+    import activecontent
+    import archives
+    import docxrepair
+    import importpages
+
+    def asked(path):
+        with open(path, "rb") as fh:
+            data = fh.read()
+        return (docxrepair.linked_pictures(path), archives._accessibility(path),
+                acecheck.zip_problems(path), importpages.rewrite_docx(data, lambda t: t)[1],
+                [row[2] for row in activecontent.check(path)])
+    answers = {}
+    for file in files:
+        try:
+            answers[file] = asked(os.path.join(work, file))
+        except Exception as error:
+            answers[file] = repr(error)
+    # What each tool can do with a file it can read enough of: the census
+    # and the headers' tool read the document alone, the compatibility
+    # mode's its settings, and those that change its text find none to
+    # change in a document of no XML.
+    fine = {(name, file) for name in ("table-census", "table-headers")
+            for file in ("damaged.docx", "picture.docx")} \
+        | {("docx-compat", file) for file in ("gone.docx", "no-xml.docx", "latin.docx")} \
+        | {(name, "no-xml.docx") for name in ("restyle-headings", "untrack-deletions",
+                                              "remediate")}
+    return [
+        ("no tool for a Word file ends in a traceback on one it can't read, and each names the "
+         "file",
+         lambda: not [key for key, words in said.items() if "Traceback" in words
+                      or key not in fine and key[1] not in words]
+         or fail(repr({key: words[-300:] for key, words in said.items() if "Traceback" in words
+                       or key not in fine and key[1] not in words}))),
+        ("and none leaves a copy of one it couldn't read whole",
+         lambda: not [key for key in copied if key not in fine] or fail(repr(copied))),
+        ("a part is said by what's wrong with it",
+         lambda: all(words in said[key] for key, words in {
+             ("table-census", "misnamed.docx"): "the name of a file in it is marked as UTF-8 and "
+                                                "isn't",
+             ("table-census", "gone.docx"): "word/document.xml isn't in it",
+             ("restyle-headings", "encrypted.docx"): "word/document.xml is encrypted",
+             ("restyle-headings", "latin.docx"): "word/document.xml isn't UTF-8 (",
+             ("untrack-deletions", "damaged.docx"): "docProps/app.xml is damaged (",
+             ("untrack-deletions", "picture.docx"): "word/media/dummy.png is damaged (",
+             ("docx-compat", "damaged.docx"): "docProps/app.xml is damaged (",
+             ("untrack-deletions", "latin.docx"): "its part word/document.xml isn't in UTF-8",
+             ("remediate", "latin.docx"): "its part word/document.xml isn't in UTF-8",
+             ("remediate", "encrypted.docx"): "one of its parts is encrypted",
+             ("remediate", "damaged.docx"): "one of its parts is damaged ("}.items())
+         or fail(repr({key: words[-300:] for key, words in said.items()})[:3000])),
+        ("a reader that asks one thing of a file passes over one it can't read, or says so",
+         lambda: all(isinstance(found, tuple) and found[:2] == ([], {})
+                     for found in answers.values())
+         and answers["none.docx"][2] == ["its ZIP directory couldn't be read (it isn't a zip)"]
+         and answers["misnamed.docx"][2] == [
+             "its ZIP directory couldn't be read (the name of a file in it is marked as UTF-8 "
+             "and isn't)"]
+         and answers["misnamed.docx"][3] == [
+             "it isn't a Word file (the name of a file in it is marked as UTF-8 and isn't)"]
+         and all(answers[file][4] for file in ("none.docx", "misnamed.docx", "encrypted.docx",
+                                               "damaged.docx"))
+         or fail(repr(answers)[:3000])),
+    ]
+
+
+def check_names_told_apart():
+    """names.told_apart, which numbers the pages of one name, and
+    names.cut_stem, which cuts one too long for a file: a number goes on
+    from the last one given, so 20,000 pages of one name aren't read over
+    for each, and a name cut with a tail stays apart from another."""
+    import names
+    taken, numbers = set(), {}
+    given = [names.told_apart(stem, taken, numbers) for stem in ("a", "a-2", "a", "a", "b", "a")]
+    folded = [names.told_apart(stem, lower, counts, fold=str.lower)
+              for lower, counts in [(set(), {})] for stem in ("A", "a", "A")]
+    long = "é" * 200
+    cut = [names.cut_stem(long, ".html"), names.cut_stem(long, ".html", "12345678")]
+
+    def in_time():
+        many, counts, start = set(), {}, time.process_time()
+        for _ in range(20000):
+            names.told_apart("page", many, counts)
+        return len(many) == 20000 and "page-20000" in many \
+            and time.process_time() - start < 5
+    return [
+        ("a second page of a name takes the first number that's free, told apart without case "
+         "where asked",
+         lambda: given == ["a", "a-2", "a-3", "a-4", "b", "a-5"] and folded == ["A", "a-2", "A-3"]
+         or fail(repr((given, folded)))),
+        ("20,000 of one name are numbered in time", in_time),
+        ("a name too long for a file is cut to what one holds, between two characters, its tail "
+         "after it, and another is as it was",
+         lambda: all(len((stem + ".html").encode("utf-8")) <= names.LONGEST_NAME for stem in cut)
+         and set(cut[0]) == {"é"} and cut[1].endswith("é-12345678")
+         and names.cut_stem("a", ".html") == "a" or fail(repr(cut))),
+    ]
+
+
+def check_unread_by_tools():
+    """What the tools on their own say of a file they can't read, each a
+    line where it was a traceback: the output check, of a PowerPoint file
+    that's no deck and a PDF whose properties are a list, and it goes on
+    to the next; util/fix-empty-paragraphs.py, of a PDF whose structure
+    has a number for its map of roles; util/remediate.py, of a
+    page and a Markdown file that aren't UTF-8, and it goes on too; and
+    bin/validate-manifest.py and util/manifest-to-yaml.py, of a manifest
+    that isn't XML, that's in an encoding Python doesn't know, or whose
+    outline nests past a book's. A manifest that can be read is written as
+    settings, a title that looks like a number a title still."""
+    work = scratch()
+
+    def write(name, data):
+        path = os.path.join(work, *name.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return path
+
+    def tool(*arguments):
+        return subprocess.run([sys.executable, os.path.join(ROOT, *arguments[0].split("/")),
+                               *arguments[1:]], capture_output=True, text=True, cwd=work,
+                              stdin=subprocess.DEVNULL)
+    write("no.pptx", b"dummy words")
+    write("page.html", b"<html lang='en'><body><p>Dummy</p></body></html>")
+    write("latin.html", b"<p>Caf\xe9</p>")
+    write("latin.md", b"Caf\xe9\n")
+    checked = tool("bin/check-output.py", "--quick", "page.html", "--pptx", "no.pptx",
+                   "--report", "report.csv")
+    copied = tool("util/remediate.py", "latin.html", "latin.md", "page.html", "--out", "copies")
+    odd = write("odd.pdf", b"")
+    pdfs = None
+    if importlib.util.find_spec("pikepdf"):
+        import pikepdf
+        with pikepdf.new() as pdf:
+            pdf.add_blank_page()
+            pdf.Root.MarkInfo = pikepdf.Dictionary(Marked=True)
+            pdf.Root.StructTreeRoot = pdf.make_indirect(pikepdf.Dictionary(
+                RoleMap=5, K=pikepdf.Dictionary(S=pikepdf.Name.P), ParentTree=5))
+            pdf.trailer["/Info"] = pdf.make_indirect(pikepdf.Array([1, 2]))
+            pdf.save(odd)
+        pdfs = (tool("bin/check-output.py", "--quick", "page.html", "--pdf", "odd.pdf"),
+                tool("util/fix-empty-paragraphs.py", "odd.pdf", "mended.pdf"))
+    head = b'<manifest xmlns="http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1" identifier="d">'
+    item, title = b"<item identifier='i%d'>", b"<title>%s</title>"
+    resources = (b"<resources><resource identifier='R' type='webcontent' href='1984.html'>"
+                 b"<file href='1984.html'/></resource></resources></manifest>")
+    nested = head + b"<organizations><organization>" + b"".join(
+        item % n + title % b"Dummy" + b"<item identifierref='R'/>" for n in range(3000)) + b"</item>" * 3000 + \
+        b"</organization></organizations>" + resources
+    good = head + b"<organizations><organization><item identifier='r'>" + item % 1 + \
+        title % b"2026" + b"<item identifier='i2' identifierref='R'>" + title % (b"9" * 5000) + \
+        b"</item></item>" + b"<item identifier='i3' identifierref='R'/></item></organization>" \
+        b"</organizations>" + resources
+    manifests = {}
+    for name, data in {"no-xml": b"dummy", "nested": nested, "good": good,
+                       "encoded": b"<?xml version='1.0' encoding='dummy-9'?><manifest/>"}.items():
+        path = write(name + "/imsmanifest.xml", data)
+        manifests[name] = (tool("util/manifest-to-yaml.py", path, "-d", name),
+                           tool("bin/validate-manifest.py", path),
+                           os.path.exists(os.path.join(work, name, "project.yaml")))
+    contents = None
+    if manifests["good"][2] and yaml:
+        with open(os.path.join(work, "good", "project.yaml"), encoding="utf-8") as fh:
+            contents = yaml.safe_load(fh)["project"]["contents"]
+    return [
+        ("the output check finds a PowerPoint file unreadable and checks the rest",
+         lambda: checked.returncode == 0 and "Traceback" not in checked.stderr
+         and "no.pptx: pptx-unreadable: File is not a zip file" in checked.stderr
+         and "1 page(s) and 1 PowerPoint file(s)" in checked.stderr
+         or fail(checked.stderr[-700:])),
+        ("a PDF whose properties and structure aren't what they should be is a finding, and "
+         "isn't mended, with a line from each",
+         lambda: pdfs is None or "odd.pdf: pdf-unreadable: " in pdfs[0].stderr
+         and "odd.pdf can't be read as a tagged PDF (" in pdfs[1].stderr
+         and pdfs[1].returncode == 1 and not os.path.exists(os.path.join(work, "mended.pdf"))
+         and not any("Traceback" in done.stderr for done in pdfs)
+         or fail(pdfs[0].stderr[-700:] + pdfs[1].stderr[-700:])),
+        ("a page and a Markdown file that aren't UTF-8 are named and not copied, and the next "
+         "is",
+         lambda: copied.returncode == 1 and copied.stderr.count(" isn't UTF-8 (") == 2
+         and "Traceback" not in copied.stderr
+         and os.listdir(os.path.join(work, "copies")) == ["page.html"]
+         or fail(copied.stderr[-700:])),
+        ("a manifest that can't be read, or nests past a book's contents, is refused by both "
+         "in a line or two, and nothing is written",
+         lambda: all(done.returncode == 1 and "Traceback" not in done.stderr + checks.stderr
+                     and not there and done.stderr.endswith("Nothing was written.\n")
+                     and (checks.returncode != 0 or name == "nested")
+                     for name, (done, checks, there) in manifests.items() if name != "good")
+         or fail(repr({k: (v[0].stderr[-300:], v[1].stderr[-300:], v[2])
+                       for k, v in manifests.items()}))),
+        ("a title that's a number is a title, whatever its digits",
+         lambda: not yaml or contents == [
+             {"title": "2026", "items": [{"page": "1984", "title": "9" * 5000}]},
+             {"page": "1984"}] or fail(repr((contents, manifests["good"][0].stderr[-600:]))[:900])),
     ]
 
 
@@ -33955,10 +34415,17 @@ GROUPS = [
     ("what util/move-to-src.py reads in a page, LaTeX, and AsciiDoc read in time",
      check_move_names_in_time),
     ("each script executable and nothing else", check_executable_bits),
+    ("a stranger's zip that can't be read, or a file in it, and what's said of it",
+     check_unread_zips),
+    ("an address that can't be split, in a stranger's page or a fetch", check_unsplit_addresses),
     ("a PDF saved with an ID from its content, with an older pikepdf too",
      check_pdf_saved_steady),
     ("a settings file that isn't UTF-8, or holds half a character", check_unread_settings),
     ("contents of a shape nothing can walk, and titles that are numbers", check_contents_settled),
+    ("pages of one name told apart, and a name too long cut", check_names_told_apart),
+    ("what the tools on their own say of a file they can't read", check_unread_by_tools),
+    ("what each tool for a Word file says of one it can't read", check_unread_by_word_tools),
+    ("XML in an encoding Python doesn't know", check_unknown_encoding),
     ("a settings file nested past what the settings need refused in time",
      check_settings_nesting_bounded),
     ("a stranger's page read only as deep as both parsers and the walks can",

@@ -54,7 +54,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import os
 import sys
-import zipfile
 from collections import Counter
 
 # The classification lives beside bin/ in lib/, shared with the
@@ -69,6 +68,7 @@ from tablecensus import (q, all_tables, classify,  # noqa: E402
                          guess_table, nearby_label, book_files)
 import sidecars  # noqa: E402
 import unpacking  # noqa: E402
+import xmltext  # noqa: E402
 
 
 # --------------------------------------------------------------------------
@@ -80,8 +80,6 @@ GUESSES = ("both", "first-row", "first-column", "none", "unknown")
 
 def census(items, verbose=False):
     """items: (path, book) pairs, as book_files gives them."""
-    import xml.etree.ElementTree as ET
-
     out = sidecars.csv_writer(sys.stdout)
     out.writerow(["Source", "Label", "Kind", "Guess", "Rows", "Columns",
                   "Depth", "Evidence", "Book"])
@@ -95,14 +93,13 @@ def census(items, verbose=False):
         try:
             problem = unpacking.zip_problem(path)
             if problem:
-                raise zipfile.BadZipFile(problem)
-            with zipfile.ZipFile(path) as z:
-                xml = bags.read_member(z, "word/document.xml")
-        except (KeyError, OSError, zipfile.BadZipFile) as exc:
+                raise bags.Unread(problem)
+            with bags.opened_zip(path) as z:
+                root = xmltext.root_of(z, "word/document.xml")
+        except bags.Unread as exc:
             print(f"{path}: cannot read ({exc})", file=sys.stderr)
             continue
         per["files"] += 1
-        root = ET.fromstring(xml)
         body = root.find(q("body"))
         if body is None:
             continue

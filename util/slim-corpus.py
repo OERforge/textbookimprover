@@ -42,7 +42,7 @@ def slim(data):
                     and info.file_size > bags.MOST_RATIO * max(info.compress_size, 1):
                 return None
             xml = bags.read_member(docx, info)
-    except (KeyError, zipfile.BadZipFile):
+    except (KeyError, *bags.UNREAD_ZIP):
         return None
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
@@ -95,7 +95,7 @@ def main():
                         if problem:
                             raise zipfile.BadZipFile(problem)
                         archive = zipfile.ZipFile(path)
-                    except zipfile.BadZipFile:
+                    except bags.UNREAD_ZIP:
                         unreadable.append(rel)
                         continue
                     book = os.path.splitext(rel)[0]
@@ -104,7 +104,7 @@ def main():
                         if base.lower().endswith(".docx") and not base.startswith("~$"):
                             try:
                                 member = bags.read_member(archive, inner)
-                            except zipfile.BadZipFile:
+                            except bags.UNREAD_ZIP:
                                 unreadable.append(book + "/" + inner)
                                 continue
                             add(book + "/" + inner, member)

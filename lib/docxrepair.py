@@ -230,7 +230,7 @@ def screentips(path):
     found = []
     try:
         z = zipfile.ZipFile(path)
-    except (OSError, zipfile.BadZipFile):
+    except bags.UNREAD_ZIP:
         return found
     with z:
         names = set(z.namelist())
@@ -340,8 +340,10 @@ def decorative_media(docx_path):
                            ("word/footnotes.xml", "word/_rels/footnotes.xml.rels")):
             if part not in names:
                 continue
-            xml = _text(bags.read_member(z, part))
-            relxml = _text(bags.read_member(z, rels)) if rels in names else ""
+            # The audit asks this of a file no run has refused for a part
+            # that isn't UTF-8 (repaired_copy).
+            xml = _text(bags.read_member(z, part), "replace")
+            relxml = _text(bags.read_member(z, rels), "replace") if rels in names else ""
             targets = {}
             for m in re.finditer(r"<Relationship\b[^<>]*>", relxml):
                 ident = re.search(r'Id="([^"]+)"', m.group(0))
@@ -1725,7 +1727,7 @@ def linked_pictures(path):
                         target = re.search(r'Target="([^"]*)"', rel)
                         if target and target.group(1) not in found:
                             found.append(target.group(1))
-    except (OSError, zipfile.BadZipFile, KeyError):
+    except (KeyError, *bags.UNREAD_ZIP):
         return []
     return found
 
@@ -1843,10 +1845,10 @@ def repaired_copy(source, destination, headings="keep", deletions="accept", note
     setting that can't apply to the file is appended to notes. Raises
     ValueError where a part declares a document type (typed_parts), and
     where a part the repairs read (READ_PARTS, and the document's
-    relationships) isn't well-formed XML, which Pandoc's reader refuses
-    too: such a part can open thousands of an element it never closes,
-    which the patterns here would each read on from to its end
-    (xmltext.ill_formed)."""
+    relationships) isn't in UTF-8, which they read it as, or isn't
+    well-formed XML, which Pandoc's reader refuses too: such a part can
+    open thousands of an element it never closes, which the patterns here
+    would each read on from to its end (xmltext.ill_formed)."""
     import wordrepairs
     moved = 0
     with zipfile.ZipFile(source) as zin:
@@ -1858,6 +1860,7 @@ def repaired_copy(source, destination, headings="keep", deletions="accept", note
             wrong = xmltext.ill_formed(data)
             if wrong:
                 raise ValueError(f"its part {name} isn't well-formed XML ({wrong})")
+            xmltext.decoded(name, data)
     parts = {name: xmltext.plain_part(name, data) for name, data in parts.items()}
     _, _, problem = wordrepairs.apply(parts, headings, deletions)
     if problem and notes is not None:

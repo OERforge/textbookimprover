@@ -66,11 +66,12 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import html as html_module
 import json
 import re
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import unquote
 
 import htmlparse as hp
 import mathjaxtex
 import sitesource
+from addresses import urljoin, urlsplit
 
 MATTER = {"Front Matter": "front", "Back Matter": "back"}
 # Attributes the site's scripts and editor use and a book has no use for:

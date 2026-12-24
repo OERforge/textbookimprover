@@ -77,7 +77,7 @@ def resolve_other_books(repo, book, baked, report):
         document, _, target = link.get("href")[len("cnx-module:"):] \
             .partition("#")
         other = next((b for b in others if document in modules.setdefault(
-            b.slug, {n.module for n in b.collection.modules()})), None)
+            b.slug, _modules_of(b))), None)
         if other is None or not other.style:
             link.set("href", f"https://cnx.org/content/{document}"
                      + (f"#{target}" if target else ""))
@@ -98,6 +98,15 @@ def resolve_other_books(repo, book, baked, report):
             link.text = link.text or (page.title if page else document)
         report(where, "link-to-other-book",
                f"to {other.slug}: {link.get('href')}")
+
+
+def _modules_of(book):
+    """The modules another book of the repository has, or none where its
+    collection can't be read: a link to it is then one to no book here."""
+    try:
+        return {n.module for n in book.collection.modules()}
+    except ValueError:
+        return set()
 
 
 def _names(repo, other):

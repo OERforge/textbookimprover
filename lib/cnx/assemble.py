@@ -35,10 +35,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import os
 import posixpath
 import re
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
 from lxml import etree
 
+from addresses import urlsplit
 from epubsource import sniff
 
 from . import cnxml

@@ -872,6 +872,235 @@ def listing(folder):
     return sorted(found)
 
 
+def rezipped(path, source, changes=(), marked=(), damaged=()):
+    """The zip source written again at path: each member changes names
+    given its new bytes, or left out for None; each of marked given a name
+    marked as UTF-8 that isn't, in its own header and, where the pair's
+    second is True, in the zip's directory; and a byte of the content of
+    each of damaged changed, so its checksum is wrong."""
+    changes = dict(changes)
+    with zipfile.ZipFile(source) as old:
+        members = [(info.filename, old.read(info)) for info in old.infolist()]
+    with zipfile.ZipFile(path, "w") as new:
+        for name, data in members:
+            data = changes.get(name, data)
+            if data is not None:
+                new.writestr(name, data)
+    with open(path, "rb") as fh:
+        data = bytearray(fh.read())
+    for name in damaged:
+        sized = len(name.encode()).to_bytes(2, "little") + b"\0\0" + name.encode()
+        data[data.index(sized) + len(sized)] ^= 1
+    for name, listed in marked:
+        for sign, field, flag in ((b"PK\x03\x04", 30, 7), (b"PK\x01\x02", 46, 9)):
+            at = data.find(sign)
+            while at >= 0 and (listed or field == 30):
+                if data[at + field:at + field + len(name)] == name.encode():
+                    data[at + field] = 0xff
+                    data[at + flag] |= 8
+                at = data.find(sign, at + 4)
+    with open(path, "wb") as fh:
+        fh.write(data)
+
+
+def report_of(out):
+    with open(P(out).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
+        return {(r["Where"], r["Check"]) for r in csv.DictReader(fh)}
+
+
+def case_unread(work):
+    """An EPUB, a cartridge, and a Jekyll site that can't be read whole.
+    What says what the package holds (the zip's directory, an EPUB's
+    container and package document, a cartridge's manifest, a site's
+    _config.yml) stops the unpacker with a line saying what can't be read
+    and why, and nothing written; a page or a file that isn't there, or is
+    damaged, encrypted, or named by bytes that aren't UTF-8, is left out,
+    named in the report, and, for a page, warned of, and the rest is
+    unpacked. Each ended in a traceback, some with part of the book
+    written (measured, 2026-12-23). The files here hold dummy words, and
+    what's wrong with each is a byte or a name."""
+    os.makedirs(work)
+    whole, stops = os.path.join(work, "whole.epub"), {}
+    build_epub(whole)
+    given = os.path.join(work, "given.epub")
+    container, package = "META-INF/container.xml", "OEBPS/book.opf"
+    refused = {
+        "no zip": (None, "it isn't a zip."),
+        "a name": (dict(marked=[("OEBPS/style.css", True)]),
+                   "the name of a file in it is marked as UTF-8 and isn't."),
+        "no container": (dict(changes={container: None}), container + " isn't in it."),
+        "a container of no XML": (dict(changes={container: b"dummy"}),
+                                  container + " isn't XML that can be read ("),
+        "a container that names nothing": (dict(changes={container: b"<dummy/>"}),
+                                           container + " names no package document."),
+        "a container that leads nowhere": (dict(changes={package: None}),
+                                           package + " isn't in it."),
+        "a package in no known encoding": (
+            dict(changes={package: b"<?xml version='1.0' encoding='dummy-9'?><package/>"}),
+            package + " isn't XML that can be read ("),
+        "a package with no spine": (
+            dict(changes={package: re.sub("<spine>.*</spine>", "", OPF, flags=re.S)}),
+            package + ", its package document, has no spine."),
+        "a damaged package": (dict(damaged=[package]), package + " is damaged ("),
+    }
+    for name, (how, words) in refused.items():
+        if how is None:
+            with open(given, "w") as fh:
+                fh.write("dummy words\n")
+        else:
+            rezipped(given, whole, **how)
+        out = os.path.join(work, "refused")
+        done = tool("unpack-epub.py", given, "-o", out)
+        stops[name] = (done.returncode, done.stderr, os.path.exists(out),
+                       done.stderr.startswith(f"{given} can't be read as an EPUB: {words}"[:-1])
+                       and done.stderr.endswith("Nothing was unpacked.\n")
+                       and done.stderr.count("\n") == 1)
+
+    # Pages: one the archive lacks and one whose name isn't UTF-8 in its
+    # own header, a picture that's damaged, and a page's long name.
+    section, credits_ = "OEBPS/text/section-1-1.xhtml", "OEBPS/text/credits.xhtml"
+    long_name = "n" * 240
+    rezipped(given, whole, changes={section: None, package: OPF.replace(
+        "</manifest>", f'<item id="l1" href="text/{long_name}.xhtml" '
+        f'media-type="application/xhtml+xml"/><item id="l2" href="{long_name * 2}.txt" '
+        'media-type="text/plain"/></manifest>').replace("</spine>", '<itemref idref="l1"/></spine>'),
+        "OEBPS/nav.xhtml": NAV.replace('<nav epub:type="toc"><ol>', '<nav epub:type="toc"><ol>'
+                                       '<li><a href="http://[dummy#x">Out</a></li>'),
+        "OEBPS/text/chapter 1.xhtml": PAGES["OEBPS/text/chapter 1.xhtml"].replace(
+            "</section>", '<p><a href="http://[dummy#x">out</a></p></section>')},
+             marked=[(credits_, False)], damaged=["OEBPS/images/curve.png"])
+    with zipfile.ZipFile(given, "a") as z:
+        z.writestr(f"OEBPS/text/{long_name}.xhtml", XHTML.format(title="Long", body="<p>d</p>"))
+        z.writestr(f"OEBPS/{long_name * 2}.txt", "dummy")
+    out = os.path.join(work, "partly")
+    partly = tool("unpack-epub.py", given, "-o", out)
+    kept = sorted(n for n in listing(P(out).sources()))
+    rezipped(given, whole, damaged=["OEBPS/nav.xhtml"])
+    unnavigated = os.path.join(work, "unnavigated")
+    navigation = tool("unpack-epub.py", given, "-o", unnavigated)
+    rezipped(given, whole, changes={name: None for name in PAGES})
+    pageless = tool("unpack-epub.py", given, "-o", os.path.join(work, "pageless"))
+
+    # A cartridge the same way.
+    course = os.path.join(work, "whole.imscc")
+    page = "<html><head><title>{0}</title></head><body><p>A page. <a href='{1}'>on</a></p></body></html>"
+    with zipfile.ZipFile(course, "w") as z:
+        z.writestr("imsmanifest.xml", SMALL_CARTRIDGE.replace(
+            '<file href="a.html"/>', '<file href="a.html"/><file href="d.txt"/>').replace(
+            "</resources>", '<resource identifier="B" type="webcontent" href="b.html">'
+            '<file href="b.html"/></resource></resources>'))
+        z.writestr("a.html", page.format("Page A", "b.html"))
+        z.writestr("b.html", page.format("Page B", "a.html"))
+        z.writestr("d.txt", "dummy\n")
+    lms = os.path.join(work, "lms")
+    given = os.path.join(work, "given.imscc")
+    rezipped(given, course, marked=[("b.html", False)], damaged=["d.txt"])
+    half = tool("unpack-cartridge.py", given, "-o", lms)
+    course_stops = {}
+    for name, how in {"a name": dict(marked=[("d.txt", True)]),
+                      "a damaged manifest": dict(damaged=["imsmanifest.xml"]),
+                      "a manifest of no XML": dict(changes={"imsmanifest.xml": b"dummy"}),
+                      "no manifest": dict(changes={"imsmanifest.xml": None})}.items():
+        rezipped(given, course, **how)
+        done = tool("unpack-cartridge.py", given, "-o", os.path.join(work, "refused"))
+        course_stops[name] = (done.returncode, done.stderr,
+                              os.path.exists(os.path.join(work, "refused")))
+    # A file named by a path from a disk's top, which has no folder above
+    # it: looking for the folder that holds every file never ended.
+    with zipfile.ZipFile(course) as z:
+        manifest = z.read("imsmanifest.xml").decode("utf-8")
+    rezipped(given, course, changes={"imsmanifest.xml": manifest.replace(
+        '<file href="d.txt"/>', '<file href="//d.txt"/>')})
+    try:
+        rooted = subprocess.run(["python3", os.path.join(BIN, "unpack-cartridge.py"), given, "-o",
+                                 os.path.join(work, "rooted")], capture_output=True, text=True,
+                                timeout=60)
+    except subprocess.TimeoutExpired:
+        rooted = None
+
+    # A Jekyll site with a page that isn't UTF-8, and one whose settings
+    # aren't.
+    site = os.path.join(work, "site")
+    folder = "k" * 100
+    for name, data in {"_config.yml": b"title: Dummy\n", "index.md": b"---\ntitle: A\n---\nA.\n",
+                       "odd.md": b"---\ntitle: B\n---\nCaf\xe9.\n",
+                       f"{folder}/{folder}/one.md": b"---\ntitle: C\n---\nC.\n",
+                       f"{folder}/{folder}/two.md": b"---\ntitle: D\n---\nD.\n"}.items():
+        os.makedirs(os.path.dirname(os.path.join(site, name)), exist_ok=True)
+        with open(os.path.join(site, name), "wb") as fh:
+            fh.write(data)
+    book = os.path.join(work, "book")
+    jekyll = tool("unpack-jekyll.py", site, "-o", book)
+    with open(os.path.join(site, "_config.yml"), "wb") as fh:
+        fh.write(b"title: Caf\xe9\n")
+    settings = tool("unpack-jekyll.py", site, "-o", os.path.join(work, "refused"))
+    pages = sorted(n for n in os.listdir(P(book).sources()) if n.endswith(".md"))
+    return [
+        ("an EPUB whose zip, container, or package document can't be read stops the unpacker "
+         "with one line that says which and why, and nothing is written",
+         lambda: all(code == 1 and not there and as_said
+                     for code, _, there, as_said in stops.values())
+         or fail(repr({k: v[:3] for k, v in stops.items() if not v[3]}))),
+        ("a page the archive lacks, and one whose name isn't UTF-8, are left out and warned of, "
+         "the first by name; a damaged picture is left out; and the rest is unpacked",
+         lambda: partly.returncode == 0 and "Traceback" not in partly.stderr
+         and "WARNING: 2 page(s) couldn't be read and are left out: " + section
+         + " isn't in it, and more. unpack-report.csv names each.\n" in partly.stderr
+         and kept == ["chapter-1.html", "images/file1.html", "n" * 175 + ".html", "style.css"]
+         and {(section, "missing-from-archive"), (credits_, "unreadable-in-archive"),
+              ("OEBPS/images/curve.png", "unreadable-in-archive"),
+              (("OEBPS/" + long_name * 2)[:200], "name-too-long")} <= report_of(out)
+         or fail(repr((kept, sorted(report_of(out)))) + partly.stderr[-600:])),
+        ("a link to a page left out isn't made one to a page of the book, and an address that "
+         "can't be split is left as it was",
+         lambda: 'href="text/section-1-1.xhtml#deep"' in read(P(out).source("chapter-1.html"))
+         and 'href="http://[dummy#x"' in read(P(out).source("chapter-1.html"))
+         or fail(read(P(out).source("chapter-1.html")))),
+        ("a navigation document that can't be read leaves the pages in the spine's order, and "
+         "the report says so",
+         lambda: navigation.returncode == 0
+         and ("OEBPS/nav.xhtml", "navigation-unread") in report_of(unnavigated)
+         and re.findall(r"page: (\S+)", read(P(unnavigated).project_file()))
+         == ["chapter-1", "section-1-1", "credits"]
+         or fail(navigation.stderr[-500:] + read(P(unnavigated).project_file()))),
+        ("an EPUB none of whose pages can be read stops, with nothing written",
+         lambda: pageless.returncode == 1
+         and "has no page that can be read (OEBPS/text/chapter 1.xhtml isn't in it). Nothing "
+         "was unpacked." in pageless.stderr and not os.path.exists(os.path.join(work, "pageless"))
+         or fail(pageless.stderr[-500:])),
+        ("a cartridge's page and file that can't be read are left out the same way, the page "
+         "warned of",
+         lambda: half.returncode == 0
+         and "WARNING: 1 page(s) couldn't be read and are left out: b.html has a name marked "
+         "as UTF-8 that isn't. unpack-report.csv" in half.stderr
+         and listing(P(lms).sources()) == ["a.html"]
+         and {("b.html", "unreadable-in-archive"), ("d.txt", "unreadable-in-archive")}
+         <= report_of(lms) or fail(half.stderr[-500:] + repr(listing(P(lms).sources())))),
+        ("and one whose zip or manifest can't be read stops with a line",
+         lambda: all(code == 1 and not there and "Traceback" not in said
+                     and "given.imscc can't be read as a Common Cartridge: " in said
+                     and "Nothing was unpacked." in said
+                     for code, said, there in course_stops.values())
+         or fail(repr(course_stops))),
+        ("a cartridge that names a file by a path from a disk's top is unpacked without it",
+         lambda: rooted is not None and rooted.returncode == 0
+         and "a.html" in listing(P(os.path.join(work, "rooted")).sources())
+         or fail("it didn't end" if rooted is None else rooted.stderr[-500:])),
+        ("a Jekyll site's page that isn't UTF-8 is left out, warned of, and in the report, and "
+         "two pages whose folders make their names too long are each written",
+         lambda: jekyll.returncode == 0 and ("odd.md", "unreadable-page") in report_of(book)
+         and "WARNING: 1 page(s) couldn't be read and are left out: odd.md can't be read (" \
+         in jekyll.stderr and len(pages) == 3 and "index.md" in pages
+         and all(len(n) <= 180 for n in pages) or fail(repr(pages) + jekyll.stderr[-500:])),
+        ("and a site whose _config.yml isn't stops, saying so",
+         lambda: settings.returncode == 1 and "Traceback" not in settings.stderr
+         and "'s _config.yml isn't valid YAML:\n  it isn't UTF-8 (" in settings.stderr
+         and settings.stderr.endswith("\nNothing was unpacked.\n")
+         and not os.path.exists(os.path.join(work, "refused"))
+         or fail(settings.stderr[-500:])),
+    ]
+
+
 def case_part(work):
     """An unpacker given --part writes a project laid out with src/: the
     sources in the part's folder, the report under output/, the file it
@@ -1502,6 +1731,7 @@ CASES = [
     ("a Jekyll site's Markdown", case_jekyll),
     ("a Jekyll site's front matter that can't be read", case_jekyll_front_matter),
     ("a Jekyll site with links in its folder", case_jekyll_links),
+    ("packages and sites that can't be read whole", case_unread),
     ("an unpacker writing a part of a project", case_part),
     ("a run unpacking a part's upstream file", case_from),
     ("a part fetched by its repository's address and commit", case_from_address),

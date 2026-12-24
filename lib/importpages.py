@@ -75,7 +75,6 @@ import subprocess
 import sys
 import urllib.parse
 import zipfile
-import zlib
 
 import activecontent
 import archives
@@ -1086,8 +1085,8 @@ def docx_problem(data):
     it, as before it's rewritten."""
     try:
         infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
-    except (zipfile.BadZipFile, OSError, ValueError) as error:
-        return f"it isn't a Word file ({error})"
+    except bags.UNREAD_ZIP as error:
+        return f"it isn't a Word file ({bags.why_unread(error)})"
     if sum(i.file_size for i in infos) > DOCX_MOST or any(
             i.file_size > bags.RATIO_FROM
             and i.file_size > bags.MOST_RATIO * max(i.compress_size, 1) for i in infos):
@@ -1114,8 +1113,8 @@ def rewrite_docx(data, change):
         return data, [problem]
     try:
         return _rewritten_docx(data, change)
-    except (zipfile.BadZipFile, EOFError, zlib.error) as error:
-        return data, [f"a part of it can't be read ({projectpaths.shown(str(error))})"]
+    except bags.UNREAD_ZIP as error:
+        return data, [f"a part of it can't be read ({bags.why_unread(error, 'it')})"]
 
 
 def _rewritten_docx(data, change):

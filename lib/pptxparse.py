@@ -192,6 +192,8 @@ def parse_xml(data, problems=None):
         raise ValueError(xmltext.type_refused("one of its parts", "PowerPoint"))
     try:
         return ET.fromstring(data)
+    except LookupError as exc:
+        raise ValueError(f"one of its parts isn't XML that can be read ({exc})") from None
     except ET.ParseError as exc:
         if "unbound prefix" not in str(exc):
             raise

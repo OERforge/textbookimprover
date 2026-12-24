@@ -190,6 +190,8 @@ CHECKS = OrderedDict([
                             "WCAG 2.0 SC 3.1.1 (A)", "source")),
     # pptx: what a PowerPoint deck says about itself, PowerPoint's own
     # checker's results first (its names in parentheses)
+    ("pptx-unreadable", ("the file could not be read as a PowerPoint deck", "error", "",
+                         "manual")),
     ("pptx-slide-no-title", ("a slide with no title (PowerPoint's Missing Slide Title)", "error",
                              "WCAG 2.0 SC 2.4.6 (AA)", "sidecar")),
     ("pptx-object-no-alt", ("a picture, chart, SmartArt graphic, embedded object, or media "

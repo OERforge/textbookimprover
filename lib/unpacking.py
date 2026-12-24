@@ -275,6 +275,40 @@ def zip_problem(path):
     return None
 
 
+def lost_pages(archive, paths, by, notes):
+    """Of the paths by names as pages, those the archive, an open zip,
+    lacks, or holds and can't be read: {path: why}, each in notes. Every
+    page is read, and none kept, so an unpacker knows what it can't have
+    before it names a page, or writes one."""
+    lost = {}
+    for path in dict.fromkeys(paths):
+        why = bags.member_unread(archive, path)
+        if why:
+            lost[path] = why
+            note_unread(archive, path, why, by, notes)
+    return lost
+
+
+def note_unread(archive, path, why, by, notes):
+    """The report's line on a file by names that the archive lacks, or
+    holds and can't be read, for the reason why (bags.why_unread)."""
+    if path in archive.NameToInfo:
+        notes.append((path, "unreadable-in-archive", f"{why}; left out"))
+    else:
+        notes.append((path, "missing-from-archive",
+                      f"{by} names a file the archive lacks"))
+
+
+def say_lost(lost):
+    """The warning on the pages lost_pages found: said while the rest are
+    unpacked, since a book short of a chapter still reads as a book."""
+    if lost:
+        first = next(iter(lost.values()))
+        print(f"WARNING: {len(lost)} page(s) couldn't be read and are left out: {first}"
+              + (", and more" if len(lost) > 1 else "")
+              + ". unpack-report.csv names each.", file=sys.stderr)
+
+
 def add_part_option(parser):
     import argparse
     # convert.py's own way of starting an unpacker, in a project it holds

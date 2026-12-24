@@ -322,7 +322,7 @@ def filter_xmp(packet, level, keep, kept=None):
     text = re.sub(rb"<\?xpacket[^>]*\?>", b"", packet).strip(b"\x00 \r\n\t")
     try:
         root = ET.fromstring(text)
-    except ET.ParseError:
+    except (ET.ParseError, LookupError, ValueError):    # an encoding Python doesn't know
         return None, ["XMP (unreadable, taken out whole)"]
     base = XMP_KEPT if kept is None else kept
     kept_ns = {ns: (None if names is None else set(names)) for ns, names in base.items()}

@@ -44,10 +44,9 @@ import hashlib
 import os
 import re
 import sys
-import zipfile
-import xml.etree.ElementTree as ET
 
 import bags
+import xmltext
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -1253,11 +1252,10 @@ def table_key(tbl, keys=None):
 
 
 def read_body(path):
-    """The w:body of a .docx, or None if there is no document to read."""
-    with zipfile.ZipFile(path) as archive:
-        xml = bags.read_member(archive, "word/document.xml")
-    root = ET.fromstring(xml)
-    return root.find(q("body"))
+    """The w:body of a .docx, or None if there is no document to read.
+    Raises bags.Unread, saying why, where the file can't be read."""
+    with bags.opened_zip(path) as archive:
+        return xmltext.root_of(archive, "word/document.xml").find(q("body"))
 
 
 # --------------------------------------------------------------------------

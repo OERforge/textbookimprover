@@ -193,8 +193,11 @@ def pdf_outline(path):
                                     "    sudo apt install python3-pypdf",
                                     "or, on Ubuntu 22.04, pip3 install --user pypdf"))
 
-    reader = PdfReader(path)
-    if not reader.outline:
+    try:
+        outline = PdfReader(path).outline
+    except Exception as exc:        # pypdf raises what it likes at a damaged PDF
+        sys.exit(f"{path} can't be read as a PDF ({exc or type(exc).__name__}).")
+    if not outline:
         sys.exit(f"{path} has no bookmarks, so there is no outline to read.")
 
     entries = []
@@ -206,7 +209,7 @@ def pdf_outline(path):
             else:
                 entries.append((depth, clean_title(str(item.title))))
 
-    walk(reader.outline, 0)
+    walk(outline, 0)
     return entries
 
 
@@ -215,17 +218,13 @@ def epub_outline(path):
     navigation document's toc, or toc.ncx for an EPUB 2. Read by
     lib/epubsource.py, which unpack-epub.py uses too, so the two can't
     disagree about a book's outline."""
-    import xml.etree.ElementTree as ET
-    import zipfile
+    import bags
     import epubsource
     try:
-        package = epubsource.Package(path)
-    except zipfile.BadZipFile:
-        sys.exit(f"{path} is not an EPUB (not a zip archive).")
-    except (KeyError, ET.ParseError, ValueError) as exc:
-        sys.exit(f"{path} has no readable package document: {exc}")
-    entries = [(depth, clean_title(title))
-               for depth, title, _target, _fragment in package.outline()]
+        outline = epubsource.Package(path).outline()
+    except bags.Unread as why:
+        sys.exit(f"{path} can't be read as an EPUB: {why}.")
+    entries = [(depth, clean_title(title)) for depth, title, _target, _fragment in outline]
     if not entries:
         sys.exit(f"{path} has no table of contents to read: no toc nav in "
                  "its navigation document, and no toc.ncx.")
@@ -1713,7 +1712,7 @@ def main():
     # --init writes its samples before a first run has written any pages,
     # and a package of decks alone holds none.
     listed = [] if decks_alone else \
-        os.listdir(pages_dir) if os.path.isdir(pages_dir) or not args.init else []
+        os.listdir(pages_dir) if os.path.isdir(pages_dir) else []
     stems = sorted((f[:-5] for f in listed if f.endswith(".html")),
                    key=natural_key)
     if not stems and not args.init and not decks_alone:

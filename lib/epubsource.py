@@ -41,11 +41,12 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import posixpath
 import re
 import zipfile
-import xml.etree.ElementTree as ET
-from urllib.parse import quote, unquote, urldefrag
+from urllib.parse import quote, unquote
 
 import bags
 import filekinds
+import xmltext
+from addresses import urldefrag
 
 NS = {"c": "urn:oasis:names:tc:opendocument:xmlns:container",
       "opf": "http://www.idpf.org/2007/opf",
@@ -91,17 +92,25 @@ class Package:
 
     def __init__(self, path):
         self.path = path
-        self.archive = zipfile.ZipFile(path)
-        container = ET.fromstring(bags.read_member(self.archive, "META-INF/container.xml"))
+        try:
+            self.archive = zipfile.ZipFile(path)
+        except bags.UNREAD_ZIP as error:
+            raise bags.Unread(bags.why_unread(error)) from None
+        container = xmltext.root_of(self.archive, "META-INF/container.xml")
         rootfile = container.find(".//c:rootfile", NS)
-        if rootfile is None:
-            raise ValueError(f"{path} names no package document")
-        self.opf_path = rootfile.get("full-path")
+        self.opf_path = rootfile.get("full-path") if rootfile is not None else None
+        if not self.opf_path:
+            raise bags.Unread("META-INF/container.xml names no package document")
         self.root = posixpath.dirname(self.opf_path)
-        opf = ET.fromstring(bags.read_member(self.archive, self.opf_path))
+        opf = xmltext.root_of(self.archive, self.opf_path)
         self.version = opf.get("version", "")
 
-        meta = opf.find("opf:metadata", NS)
+        meta, manifest, spine = (opf.find("opf:" + tag, NS)
+                                 for tag in ("metadata", "manifest", "spine"))
+        for tag, found in (("metadata", meta), ("manifest", manifest), ("spine", spine)):
+            if found is None:
+                raise bags.Unread(f"{self.opf_path}, its package document, has no {tag}")
+
         def every(tag):
             return [" ".join((e.text or "").split())
                     for e in meta.findall("dc:" + tag, NS)
@@ -112,7 +121,7 @@ class Package:
         self.people = people(meta)
 
         self.manifest = {}                 # id -> (archive path, type, props)
-        for item in opf.find("opf:manifest", NS):
+        for item in manifest:
             if not isinstance(item.tag, str):
                 continue
             href = unquote(item.get("href", ""))
@@ -121,7 +130,6 @@ class Package:
                 item.get("media-type", ""),
                 (item.get("properties") or "").split())
 
-        spine = opf.find("opf:spine", NS)
         self.spine = []                    # (archive path, linear)
         for ref in spine:
             entry = self.manifest.get(ref.get("idref"))
@@ -135,17 +143,38 @@ class Package:
              if kind == "application/x-dtbncx+xml"), None)
 
     def read(self, name):
-        return bags.read_member(self.archive, name)
+        """A file of the package, whole. Raises bags.Unread where it isn't
+        there or can't be read."""
+        return bags.member(self.archive, name)
 
-    def outline(self):
+    def unread(self, name):
+        """Why a file of the package can't be read, or ""."""
+        return bags.member_unread(self.archive, name)
+
+    def _navigation(self, name, problems):
+        """The root of the navigation document or of toc.ncx, or None where
+        there is none or it can't be read, which problems is told."""
+        if not name:
+            return None
+        try:
+            return xmltext.root_of(self.archive, name)
+        except bags.Unread as why:
+            if problems is None:
+                raise
+            problems.append((name, str(why)))
+            return None
+
+    def outline(self, problems=None):
         """The table of contents as (depth, title, archive path, fragment),
         from the navigation document, or from toc.ncx when there is none
         or it names nothing. Titles have their whitespace collapsed and
-        are otherwise as the publisher wrote them."""
+        are otherwise as the publisher wrote them. One of the two that
+        can't be read is told to problems, a list, as (its path, why), and
+        passed over; without the list it raises bags.Unread."""
         entries = []
-        if self.nav_path:
+        nav = self._navigation(self.nav_path, problems)
+        if nav is not None:
             base = posixpath.dirname(self.nav_path)
-            nav = ET.fromstring(self.read(self.nav_path))
             toc = next((n for n in nav.iter("{%s}nav" % NS["x"])
                         if n.get("{%s}type" % NS["epub"]) == "toc"), None)
             if toc is None:
@@ -175,9 +204,9 @@ class Package:
                               for sub in reversed(li.findall("x:ol", NS))]
             if toc is not None and toc.find("x:ol", NS) is not None:
                 walk(toc.find("x:ol", NS), 0)
-        if not entries and self.ncx_path:
+        ncx = None if entries else self._navigation(self.ncx_path, problems)
+        if ncx is not None:
             base = posixpath.dirname(self.ncx_path)
-            ncx = ET.fromstring(self.read(self.ncx_path))
 
             def walk_points(node, depth):
                 # As walk(), in order and without calling itself.
@@ -191,7 +220,7 @@ class Package:
                     text = point.find("ncx:navLabel/ncx:text", NS)
                     content = point.find("ncx:content", NS)
                     href, fragment = urldefrag(
-                        content.get("src") if content is not None else "")
+                        (content.get("src") if content is not None else "") or "")
                     entries.append((depth, " ".join(
                         (text.text or "").split()) if text is not None else "",
                         posixpath.normpath(posixpath.join(

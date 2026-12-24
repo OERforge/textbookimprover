@@ -40,6 +40,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import re
 
+from names import cut_stem, told_apart
+
 from .bake.core import class_test, has_class, slug, text_of
 
 PREFIXED = re.compile(r"^(m[0-9A-Za-z]+)__(.+)$")
@@ -118,18 +120,15 @@ def collect(book):
     order."""
     body = book.body
     pages = []
-    names = {}
+    taken, numbers = set(), {}
     # Keyed by the elements themselves, which keeps lxml's proxies alive
     # and so the same objects when the walk meets them again.
     chapter_numbers = {c: n for n, c in enumerate(book.chapters(), 1)}
     unit_numbers = {u: n for n, u in enumerate(book.units(), 1)}
 
     def unique(name):
-        base, n = name or "page", 2
-        while name in names:
-            name, n = f"{base}-{n}", n + 1
-        names[name] = True
-        return name
+        # No longer than a file's name can be, whatever the title is.
+        return told_apart(cut_stem(name or "page", ".html"), taken, numbers)
 
     def page_record(el, group, chapter_n):
         kind = "composite" if el.get("data-type") == "composite-page" \
