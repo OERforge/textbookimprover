@@ -17712,6 +17712,16 @@ def check_log_lines_quoted():
               build_pdf.error_block("\n".join(["! stop"] + ["x"] * 19 + ["l.3 dummy"])),
               build_pdf.error_block("\n".join(["! stop"] + ["x"] * 18 + ["l.3 dummy", "after"])),
               build_pdf.error_block("no error here"))
+    # An error past the block's length, of a dummy book whose LaTeX is a
+    # line; and a font's name fontspec breaks its line after, as the log
+    # has it and as a run quotes it.
+    past = "\n".join(["! dummy stop"] + ["x"] * 40 + ["l.1 dummy line"])
+    placed = build_pdf.latex_stopped(1, 1, past, "", "dummy line", "", {})
+    font = ["! Package fontspec Error: ",
+            "(fontspec)                The font \"Dummy Serif Condensed Display\" cannot be",
+            "(fontspec)                found; this may be but usually is not a fontspec"]
+    advised = [latexbuild.failure_advice("\n".join(lines))
+               for lines in (font, projectpaths.log_lines(font))]
     return [
         ("a log's lines are each two spaces in, given as a text or as a list, an empty line "
          "left empty",
@@ -17728,13 +17738,21 @@ def check_log_lines_quoted():
          lambda: errors == ["  ! dummy stop\n  " + mark + "\n\n  l.12 dummy text",
                             "  ! a second error\n  " + mark + "\n  l.14 dummy"]
          or fail(repr(errors))),
-        ("an error's block ends at the line that says where it was, and at twenty lines where "
-         "none does, however long the log",
+        ("an error's block ends at the line that says where it was, and is twenty lines at most, "
+         "however long the log",
          lambda: blocks[0] == ["! dummy stop", mark, "", "l.12 dummy text"]
          and blocks[1] == ["! dummy stop"] + [mark] * 19
-         and len(blocks[2]) == 20 and blocks[2][-1] == "x"
+         and len(blocks[2]) == 20 and blocks[2][-2:] == ["x", "l.3 dummy"]
          and len(blocks[3]) == 20 and blocks[3][-1] == "l.3 dummy" and blocks[4] is None
          or fail(repr([len(b) if b else b for b in blocks]) + repr(blocks[0]))),
+        ("an error longer than that keeps the line that says where it was, last, and the run "
+         "says the line of the book's LaTeX",
+         lambda: placed[0] == "LaTeX stopped on its first run, at line 1 of the book's LaTeX:"
+         and len(placed) == 21 and placed[-1] == "  l.1 dummy line" or fail(repr(placed))),
+        ("the advice on a font that isn't installed finds a name fontspec breaks its line "
+         "after, in the log and in its lines as quoted",
+         lambda: all(len(advice) == 1 and "the font Dummy Serif Condensed Display. "
+                     in advice[0] for advice in advised) or fail(repr(advised))),
         ("the places that quote the last lines a program said give them through the helper: "
          "a deck's PDF's two, its PowerPoint file's, and its presentation's, a PDF target's "
          "that made no PDF, and a drawing's",

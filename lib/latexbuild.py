@@ -5258,7 +5258,8 @@ def failure_advice(log):
     # A face the PDF's metadata file names, an OpenStax book's among them
     # (cnx.project.DESIGNS), that isn't installed: Debian's and Ubuntu's
     # TeX Live leave Noto Sans to fonts-noto-core.
-    joined = re.sub(r"\n\(fontspec\)\s*", " ", log)
+    # Its lines are two spaces in where a run has quoted them already.
+    joined = re.sub(r"\n *\(fontspec\)\s*", " ", log)
     for name in dict.fromkeys(MISSING_FONT.findall(joined)):
         said.append(f"LaTeX can't find the font {name}. Install it, or name one that's "
                     "installed where it's chosen: for a PDF from the pages, the pdf.metadata "

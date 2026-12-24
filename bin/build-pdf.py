@@ -2400,14 +2400,18 @@ ERROR_LINES = 20
 def error_block(log):
     """LaTeX's first error in a log, as Pandoc gives one: from the first
     line that opens with ! to the line that says where it was (l.123), or
-    None. ERROR_LINES at most, where no such line comes sooner."""
+    None. ERROR_LINES at most: a longer one, as a package's message or a
+    raised \\errorcontextlines makes it, is its first lines and that one,
+    which is what tells where to look (error_place)."""
     lines = log.split("\n")
     start = next((i for i, line in enumerate(lines) if line.startswith("!")), None)
     if start is None:
         return None
-    most = min(len(lines), start + ERROR_LINES)
-    end = next((i for i in range(start, most) if lines[i].startswith("l.")), most - 1)
-    return lines[start:end + 1]
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith("l.")), None)
+    if end is None:
+        return lines[start:start + ERROR_LINES]
+    return lines[start:end + 1] if end < start + ERROR_LINES \
+        else lines[start:start + ERROR_LINES - 1] + [lines[end]]
 
 
 def error_place(block, source, tex_dir, pages):
