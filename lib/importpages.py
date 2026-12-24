@@ -405,14 +405,17 @@ def of_part(project, part):
     return dict(project, **own)
 
 
-def split_levels(top, part):
+def split_levels(top, part, must=False):
     """The levels the part's targets cut its pages at (pages.split_level,
-    0 where a target cuts none), or an empty set where the settings can't
-    be read."""
+    0 where a target cuts none). Where the settings can't be read: an
+    empty set, or with must oerconfig.ConfigError, for a caller that
+    can't go on without them."""
     try:
         return {int(resolved["pages.split_level"])
                 for _, resolved, own in inputs.targets(top) if own == part}
-    except (oerconfig.ConfigError, TypeError, ValueError):
+    except (oerconfig.ConfigError, TypeError, ValueError) as error:
+        if must:
+            raise oerconfig.ConfigError(str(error)) from None
         return set()
 
 
@@ -1463,7 +1466,14 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
     read = collections.defaultdict(list)
     for rel, doc in texts.items():
         read[names_for[rel]].append(doc)
-    ctx.cuts = Cuts(source.top, source_part, pages, read)
+    # With the other book's targets unread, its headings would be taken
+    # for no pieces, and a pattern for a piece under a NoDerivatives
+    # license for naming nothing (measured, 2026-12-24).
+    try:
+        ctx.cuts = Cuts(source.top, source_part, pages, read, must=True)
+    except oerconfig.ConfigError as error:
+        raise Stop(f"{source.label}'s targets can't be read, so what its pages are cut into "
+                   "isn't known: " + str(error)) from None
     piece_rights(out, theirs, dest_project, ctx)
     # The files the pages name, and the files those name, until none is new;
     # then what each can do besides be read, all of them checked at once,
@@ -1568,9 +1578,9 @@ class Cuts:
     heading's at whatever level, since what a run's filter does to a level
     isn't known here."""
 
-    def __init__(self, top, part, pages, docs):
+    def __init__(self, top, part, pages, docs, must=False):
         self.pages = pages
-        self.levels = split_levels(top, part)
+        self.levels = split_levels(top, part, must)
         self.renamed = collections.defaultdict(list)
         path = os.path.join(top, "sidecars", part, "page-names.csv")
         if _plain_file(path) and not sidecars.unreadable(path):
@@ -1579,8 +1589,17 @@ class Cuts:
             if "source" in lower and "name" in lower:
                 at, name = lower.index("source"), lower.index("name")
                 for row in body:
-                    if len(row) > max(at, name) and row[name].strip():
+                    # A run takes a name only where it's a usable one
+                    # (split-pages.py), and the heading's otherwise; and a
+                    # name goes into a proposed entry's pages, where a run
+                    # reads a pattern.
+                    if len(row) > max(at, name) \
+                            and bookcontents.SAFE_NAME.match(row[name].strip()):
                         self.renamed[row[at].strip()].append(row[name].strip())
+        self.given = {name for names in self.renamed.values() for name in names}
+        # No name of a page is longer, so no piece's page is looked for
+        # past it (owner).
+        self.longest = max(map(len, pages.pages), default=0)
         self.made = {stem: set().union(*(self._made(stem, doc) for doc in given))
                      if any(self.levels) else set() for stem, given in docs.items()}
 
@@ -1602,7 +1621,8 @@ class Cuts:
     def owner(self, name):
         """The page whose piece the name (or a pattern's start) says it is,
         chapter-7 for chapter-7--economies, or None."""
-        at = name.rfind(bookcontents.PIECE_SEPARATOR)
+        at = name.rfind(bookcontents.PIECE_SEPARATOR, 0,
+                        self.longest + len(bookcontents.PIECE_SEPARATOR))
         while at > 0:
             if name[:at] in self.pages.pages:
                 return name[:at]
@@ -1625,8 +1645,7 @@ class Cuts:
         """Whether the name is of no page of the part, nor of a piece of
         one, that can be told."""
         return not _wild(pattern) and pattern not in self.pages.pages \
-            and self.owner(pattern) is None \
-            and not any(pattern in given for given in self.renamed.values())
+            and self.owner(pattern) is None and pattern not in self.given
 
 
 def _headings(node):
@@ -1742,12 +1761,12 @@ def piece_rights(out, source, dest_project, ctx):
     page: the import takes the page whole, and the piece in it. An entry
     whose name can't be told for a page's or a piece's is said, since the
     pages imported may hold what it covers."""
-    unknown = []
+    unknown = collections.OrderedDict()
     for entry in source.project.get("licenses") or []:
         if not isinstance(entry, dict):
             continue
         patterns = _patterns(entry)
-        unknown += [p for p in patterns if ctx.cuts.unknown(p) and p not in unknown]
+        unknown.update((p, None) for p in patterns if ctx.cuts.unknown(p))
         if not lineage.no_derivatives(entry.get("license")):
             continue
         for stem in ctx.pages.pages:
@@ -1760,7 +1779,7 @@ def piece_rights(out, source, dest_project, ctx):
     parts = source.project.get("parts") if isinstance(source.project.get("parts"), dict) else {}
     if unknown and len(parts) < 2:
         out.notes.append("The other book's licenses: entries name "
-                         + licenses.names_joined(unknown)
+                         + licenses.names_joined(list(unknown))
                          + ", no page of the part and no piece of one that can be told, so "
                          "whether the pages imported hold it isn't known: look there before "
                          "you share them.")

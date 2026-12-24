@@ -1746,11 +1746,14 @@ def case_import_piece_licenses(work):
     """import-pages.py and the licenses: entries that name a page the
     other book cuts from an imported one (pages.split_level): proposed
     for the piece where this book cuts its pages alike, by its heading's
-    name, a pattern, or the name page-names.csv gives it, and the run of
+    name, a pattern, or the name page-names.csv gives it where a run
+    would take that name (a pattern there isn't one), and the run of
     the proposal giving it that license; for the whole page, said, where
     this book cuts them otherwise or has a page of that name; refused
-    under NoDerivatives, or the holder's own recorded; and a part's own
-    license and licenses read, and written, in place of the project's."""
+    under NoDerivatives, or the holder's own recorded; stopped where the
+    other book's targets can't be read, so its pieces aren't known; and a
+    part's own license and licenses read, and written, in place of the
+    project's."""
     entry = ("licenses:\n%s  - {pages: [%s], title: Photos, author: Dee Third, "
              "license: %s}\n")
 
@@ -1765,22 +1768,24 @@ def case_import_piece_licenses(work):
         for name, text in pages.items():
             write(os.path.join(folder, "src", "book", name + ".md"), text)
 
-    def other(name, more):
+    def other(name, more, names, theirs):
         folder = os.path.join(work, "from-" + name)
-        settings(folder, "Other", more, [("html", "html", 2)], {
+        settings(folder, "Other", more, theirs, {
             "ch3": "# Three\n\nOpening.\n\n## First\n\nx\n\n## Second\n\nx\n\n## Photos\n\nx\n",
             "ch4": "# Four\n\nOpening.\n\n## Notes\n\nx\n"})
         write(os.path.join(folder, "sidecars", "book", "page-names.csv"),
-              "source,parents,heading,position,name\nch3,,Second,,scarcity\n")
+              "source,parents,heading,position,name\n" + names)
         return folder
 
-    def taken(name, more, targets=(("html", "html", 2),), mine="", pages=()):
+    def taken(name, more, targets=(("html", "html", 2),), mine="", pages=(),
+              names="ch3,,Second,,scarcity\n", theirs=(("html", "html", 2),)):
         folder = os.path.join(work, "into-" + name)
         settings(folder, "Mine", mine + "  contents: [intro]\n", targets,
                  dict({"intro": "# Intro\n\nHi.\n"}, **{p: "# P\n\nx\n" for p in pages}))
         import sandbox
         unboxed = [] if sandbox.available()[0] else ["--no-sandbox"]
-        done = run("import-pages.py", other(name, more), "-d", folder, "--prefix", "ot",
+        done = run("import-pages.py", other(name, more, names, theirs), "-d", folder,
+                   "--prefix", "ot",
                    "--pages", "ch3", *unboxed)
         path = os.path.join(folder, "project-imported.yaml")
         proposed = yaml.safe_load(read(path))["project"] if os.path.isfile(path) else {}
@@ -1805,6 +1810,9 @@ def case_import_piece_licenses(work):
         ("ch3--first", "scarcity", "'*--photos'", "'ch3--*'"))]
     own = taken("own", one("ch3--first", "CC-BY-ND-4.0").replace("Dee Third", "\"Lee, Ann\""))
     unknown = taken("unknown", one("nowhere"))
+    star = taken("star", one("'[*]', ch3--second", "CC0-1.0"), names="ch3,,Second,,*\n")
+    unread = taken("unread", one("'*--photos'", "CC-BY-ND-4.0"),
+                   theirs=(("html", "html", 2), ("other", "html", "many")))
     part_license = taken("part-license", book_part("      license: CC-BY-ND-4.0\n"))
     part_list = taken("part-list", book_part(
         "      licenses:\n        - {pages: [ch3], title: Photos, author: Dee Third, "
@@ -1835,6 +1843,15 @@ def case_import_piece_licenses(work):
          == [[(["ot-ch3--first"], "CC-BY-SA-4.0")], [(["ot-ch3--*"], "CC-BY-SA-4.0")],
              [(["scarcity"], "CC-BY-SA-4.0")], [(["ot-*--photos"], "CC-BY-SA-4.0")]]
          or fail(repr([named(r) for r in (piece, pattern, renamed, ending)]))),
+        ("a name page-names.csv gives a piece that a run wouldn't take, a pattern for every "
+         "page, isn't proposed: the piece by its heading's name, under the prefix",
+         lambda: star[1].returncode == 0 and named(star) == [(["ot-ch3--second"], "CC0-1.0")]
+         or fail(repr(named(star)) + said(star))),
+        ("the other book's targets unreadable, so its pieces unknown: stopped, saying which "
+         "setting, nothing written",
+         lambda: kept_out(unread, "targets can't be read, so what its pages are cut into "
+                          "isn't known", "pages.split_level should be a number, not 'many'")
+         or fail(said(unread))),
         ("the proposal's run gives the piece that license, and the other pages the book's",
          lambda: built.returncode == 0 and deed("ot-ch3--first") == ["by-sa"]
          and deed("ot-ch3") == deed("ot-ch3--photos") == deed("scarcity") == ["by"]

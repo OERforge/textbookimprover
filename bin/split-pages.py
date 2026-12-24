@@ -86,7 +86,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
-from bookcontents import slugify, stem_title, PIECE_SEPARATOR  # noqa: E402
+from bookcontents import slugify, stem_title, PIECE_SEPARATOR, SAFE_NAME  # noqa: E402
 from bookassembly import formula_texts  # noqa: E402
 import projectpaths  # noqa: E402
 import sidecars  # noqa: E402
@@ -97,7 +97,6 @@ REPORT_COLUMNS = ["source", "parents", "heading", "name", "position",
                   "part", "parts"]
 PARENT_JOIN = " > "
 ANCHOR_CLASS = "page-title-anchor"
-SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 # --------------------------------------------------------------------------

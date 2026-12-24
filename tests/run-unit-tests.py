@@ -8072,6 +8072,66 @@ def check_raw_figures():
          or fail(repr(outside))),
     ]
 
+def check_import_cuts():
+    """lib/importpages.py's Cuts, what another book cuts its pages into: a
+    name its page-names.csv gives a piece is kept only where a run would
+    take it (bookcontents.SAFE_NAME, the one split-pages.py reads), since
+    the name goes into a proposed licenses entry, where a run reads a
+    pattern; a name's page is looked for no further in than a page's name
+    is long; and a part whose targets can't be read is said, where asked."""
+    import types
+    import bookcontents
+    import importpages as ip
+    import oerconfig
+    top = scratch("import-cuts-")
+    names = ["scarcity", "ok.name_1-2", "*", "i*", "[ab]", "a?", "a/b", "-x", ".x", "a b", ""]
+    os.makedirs(os.path.join(top, "sidecars", "book"))
+    with open(os.path.join(top, "sidecars", "book", "page-names.csv"), "w",
+              encoding="utf-8") as fh:
+        fh.write("source,parents,heading,position,name\n"
+                 + "".join(f"ch3,,H{n},,{name}\n" for n, name in enumerate(names)))
+    with open(os.path.join(top, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html: {format: html, pages: {split_level: 2}}\n")
+    pages = types.SimpleNamespace(pages={"ch3": None, "ch3--x": None})
+    cuts = ip.Cuts(top, "book", pages, {})
+    with open(os.path.join(ROOT, "bin", "split-pages.py"), encoding="utf-8") as fh:
+        split = fh.read()
+    long_name = "a" + "-" * 200000 + "b"
+    with open(os.path.join(top, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html: {format: html, pages: {split_level: many}}\n")
+
+    def unread(must):
+        try:
+            return ip.Cuts(top, "book", pages, {}, must=must).levels
+        except oerconfig.ConfigError as error:
+            return str(error)
+    return [
+        ("a name page-names.csv gives a piece kept where a run would take it, and no other: "
+         "no pattern, no folder, no leading hyphen or dot",
+         lambda: dict(cuts.renamed) == {"ch3": ["scarcity", "ok.name_1-2"]}
+         and cuts.given == {"scarcity", "ok.name_1-2"} or fail(repr(dict(cuts.renamed)))),
+        ("the names a run takes are the ones split-pages.py reads, one pattern for both",
+         lambda: re.search(r"^from bookcontents import .*\bSAFE_NAME\b", split, re.M)
+         and "SAFE_NAME = " not in split and split.count("SAFE_NAME.match(") == 1
+         and [n for n in names if bookcontents.SAFE_NAME.match(n)] == ["scarcity", "ok.name_1-2"]
+         or fail("split-pages.py reads a pattern of its own")),
+        ("a piece's page found by its name, the longest page's first, and none for a name "
+         "of no page",
+         lambda: [cuts.owner(n) for n in ("ch3--first", "ch3--x--y", "ch3---first", "ch4--a",
+                                          "ch3", "--a")]
+         == ["ch3", "ch3--x", "ch3", None, None, None]
+         or fail(repr([cuts.owner(n) for n in ("ch3--first", "ch3--x--y", "ch3---first")]))),
+        ("a name of two hundred thousand hyphens asked its page, and whether it's unknown, "
+         "in time",
+         lambda: timed(lambda: (cuts.owner(long_name), cuts.unknown(long_name),
+                                cuts.unknown("scarcity"), cuts.unknown("ch3--a")), 2)
+         == (None, True, False, False)),
+        ("targets that can't be read: no levels, or with must the settings' own words",
+         lambda: unread(False) == set() and "split_level" in str(unread(True))
+         and isinstance(unread(True), str) or fail(repr((unread(False), unread(True))))),
+    ]
+
+
 def check_import_pages():
     """lib/importpages.py, chosen pages of another book taken into a
     part: the prefix, the pages names choose, a page's references
@@ -34599,6 +34659,7 @@ GROUPS = [
     ("lib/renaming.py, pages given new names and the files written for them",
      check_renaming),
     ("lib/importpages.py, the files copied with a page checked apart", check_import_files_apart),
+    ("lib/importpages.py, what another book cuts its pages into", check_import_cuts),
     ("lib/importpages.py, chosen pages of another book taken into a part",
      check_import_pages),
     ("lib/importpages.py, an imported page's formulas held to math", check_import_formulas),

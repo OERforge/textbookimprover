@@ -60,6 +60,11 @@ BACK_MATTER_ORDER = [
 
 
 
+# A name page-names.csv may give a page cut from another: what a run
+# takes (split-pages.py), and so what an import takes for one.
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
 def slugify(text):
     """Filename form of an outline title.
 
