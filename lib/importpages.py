@@ -40,7 +40,11 @@ the project's own Table 2.1), each appended where the project's sidecar
 has no row of its key, and one that has reported. Settings are never
 changed: project-imported.yaml beside project.yaml proposes the book in
 based_on, the pages as a group at the end of contents where contents is
-declared, and their license where it isn't the project's. The plan is
+declared, and their license where it isn't the project's, a part's own
+license and licenses read, and written, in place of the project's. An
+entry of the other book's that names a page cut from an imported one
+(pages.split_level) comes with it, for the piece where this book cuts its
+pages the same way and for the whole page otherwise. The plan is
 made whole before anything is written, and nothing is written where any
 of it is refused.
 
@@ -79,8 +83,10 @@ import zipfile
 import activecontent
 import archives
 import bags
+import bookcontents
 import compareprojects
 import htmlparse
+import inputs
 import licenses
 import lineage
 import oerconfig
@@ -385,6 +391,29 @@ def _settings(top, label):
         return projectarchive.settings(top)
     except oerconfig.ConfigError as error:
         raise Stop(f"{label}'s settings can't be read: " + str(error))
+
+
+def of_part(project, part):
+    """The settings with the part's own license and licenses in place of
+    the project's, where it gives them, as a run of the part has them
+    (oerconfig.resolve)."""
+    parts = project.get("parts") if isinstance(project.get("parts"), dict) else {}
+    block = parts.get(part) if isinstance(parts.get(part), dict) else {}
+    own = {key: block[key] for key in ("license", "licenses") if block.get(key) is not None}
+    if "licenses" in own:
+        own["licenses"] = licenses.check_entries(own["licenses"], "licenses")[0]
+    return dict(project, **own)
+
+
+def split_levels(top, part):
+    """The levels the part's targets cut its pages at (pages.split_level,
+    0 where a target cuts none), or an empty set where the settings can't
+    be read."""
+    try:
+        return {int(resolved["pages.split_level"])
+                for _, resolved, own in inputs.targets(top) if own == part}
+    except (oerconfig.ConfigError, TypeError, ValueError):
+        return set()
 
 
 def part_kind(project, part):
@@ -1221,6 +1250,9 @@ class _Context:
         # Each file a page or another file names: its path from the part's
         # folder, with the page or file that first named it.
         self.files = collections.OrderedDict()
+        # The names of the pages the other book cuts from its own (Cuts),
+        # once the chosen pages are read.
+        self.cuts = None
 
     def page_dest(self, rel):
         folder, name = posixpath.split(rel)
@@ -1304,11 +1336,13 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
     out = Plan()
     src_folder = os.path.join(source.top, "src", source_part)
     pages = Pages(src_folder, passthrough(source.project))
-    dest_project = _settings(dest_top, projectpaths.shown(dest_top))
+    dest_project = of_part(_settings(dest_top, projectpaths.shown(dest_top)), dest_part)
+    # The other book as its part's pages are licensed.
+    theirs = Source(source.top, source.kept, of_part(source.project, source_part), source.label)
     dest_pt = passthrough(dest_project) or "_pt"
     ctx = _Context(source_part, dest_part, pages, chosen, prefix, pages.pt, dest_pt)
     out.pages = list(chosen)
-    rights(out, source, dest_project, chosen, pages, relicense, permission)
+    rights(out, theirs, dest_project, chosen, pages, relicense, permission)
     if out.refused:
         return out
     dest_sources = f"src/{dest_part}"
@@ -1426,6 +1460,11 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
                                  "read a file, whatever is refused" if trust == "yes" else
                                  f"taken at --trust-latex {trust}: on the layout list or a "
                                  "formula's environment"))
+    read = collections.defaultdict(list)
+    for rel, doc in texts.items():
+        read[names_for[rel]].append(doc)
+    ctx.cuts = Cuts(source.top, source_part, pages, read)
+    piece_rights(out, theirs, dest_project, ctx)
     # The files the pages name, and the files those name, until none is new;
     # then what each can do besides be read, all of them checked at once,
     # apart from this program (files_findings).
@@ -1492,7 +1531,7 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
     if out.refused:
         return out
     _plan_sidecars(out, source, dest_top, ctx, texts, names_for)
-    _plan_proposal(out, source, dest_top, dest_project, ctx)
+    _plan_proposal(out, source, theirs, dest_top, dest_project, ctx)
     return out
 
 
@@ -1505,6 +1544,121 @@ def _hold(out, data):
                    "import takes at once; choose fewer pages")
 
 
+def _listed(value):
+    """A setting's list as written, a lone item a list of it."""
+    return list(value) if isinstance(value, list) else [] if value in (None, "") else [value]
+
+
+def _patterns(entry):
+    """The names and patterns an entry of licenses: gives its pages."""
+    return [str(p) for p in _listed(entry.get("pages"))]
+
+
+def _wild(pattern):
+    return any(c in pattern for c in "*?[")
+
+
+class Cuts:
+    """What the pages of the other book's part are cut into, by name
+    (pages.split_level; split-pages.py), as far as its settings, its
+    page-names.csv, and its headings say: levels, its targets' (0 where
+    one cuts none); renamed, {page: the names page-names.csv gives its
+    pieces}; and made, {page: the names its headings could give}, for the
+    pages read (docs, {page: its document and its variants'}), every
+    heading's at whatever level, since what a run's filter does to a level
+    isn't known here."""
+
+    def __init__(self, top, part, pages, docs):
+        self.pages = pages
+        self.levels = split_levels(top, part)
+        self.renamed = collections.defaultdict(list)
+        path = os.path.join(top, "sidecars", part, "page-names.csv")
+        if _plain_file(path) and not sidecars.unreadable(path):
+            header, body = _read_csv(path)
+            lower = [h.strip().lower() for h in header]
+            if "source" in lower and "name" in lower:
+                at, name = lower.index("source"), lower.index("name")
+                for row in body:
+                    if len(row) > max(at, name) and row[name].strip():
+                        self.renamed[row[at].strip()].append(row[name].strip())
+        self.made = {stem: set().union(*(self._made(stem, doc) for doc in given))
+                     if any(self.levels) else set() for stem, given in docs.items()}
+
+    @staticmethod
+    def _made(stem, doc):
+        apart, seen, out, stack = bookcontents.PIECE_SEPARATOR, collections.Counter(), set(), []
+        for level, text in _headings(doc.get("blocks")):
+            slug = bookcontents.slugify(text) or "part"
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            for name in [stem + apart + slug] + [stem + apart + above + apart + slug
+                                                 for _, above in stack[-1:]]:
+                seen[name] += 1
+                # One name again is numbered from 2.
+                out.add(name if seen[name] == 1 else f"{name}-{seen[name]}")
+            stack.append((level, slug))
+        return out
+
+    def owner(self, name):
+        """The page whose piece the name (or a pattern's start) says it is,
+        chapter-7 for chapter-7--economies, or None."""
+        at = name.rfind(bookcontents.PIECE_SEPARATOR)
+        while at > 0:
+            if name[:at] in self.pages.pages:
+                return name[:at]
+            # Three hyphens in a row hold the mark twice.
+            at = name.rfind(bookcontents.PIECE_SEPARATOR, 0, at + 1)
+        return None
+
+    def named(self, pattern, stem):
+        """Whether the name or the pattern names a page cut from stem, and
+        not stem itself."""
+        if pattern in self.pages.pages or fnmatch.fnmatchcase(stem, pattern):
+            return False
+        if not _wild(pattern):
+            return pattern in self.renamed.get(stem, ()) or self.owner(pattern) == stem
+        return self.owner(re.split(r"[*?\[]", pattern)[0]) == stem or any(
+            fnmatch.fnmatchcase(name, pattern)
+            for name in [*self.renamed.get(stem, ()), *self.made.get(stem, ())])
+
+    def unknown(self, pattern):
+        """Whether the name is of no page of the part, nor of a piece of
+        one, that can be told."""
+        return not _wild(pattern) and pattern not in self.pages.pages \
+            and self.owner(pattern) is None \
+            and not any(pattern in given for given in self.renamed.values())
+
+
+def _headings(node):
+    """(level, text) of each heading of a document's, in order, in a
+    division or not."""
+    if isinstance(node, dict):
+        if node.get("t") == "Header":
+            yield node["c"][0], "".join(_heading_words(node["c"][2]))
+        else:
+            for value in node.values():
+                yield from _headings(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _headings(value)
+
+
+def _heading_words(node):
+    if isinstance(node, dict):
+        kind = node.get("t")
+        if kind == "Str":
+            yield node.get("c", "")
+        elif kind in ("Space", "SoftBreak", "LineBreak"):
+            yield " "
+        elif kind in ("Code", "Math"):
+            yield node["c"][1]
+        elif kind not in ("Note", "RawInline"):
+            yield from _heading_words(node.get("c"))
+    elif isinstance(node, list):
+        for value in node:
+            yield from _heading_words(value)
+
+
 def nd_pages(project, chosen):
     """[(stem, license, entry)] for each chosen page a licenses: entry puts
     under a NoDerivatives license."""
@@ -1512,10 +1666,8 @@ def nd_pages(project, chosen):
     for own in project.get("licenses") or []:
         if not isinstance(own, dict) or not lineage.no_derivatives(own.get("license")):
             continue
-        patterns = own.get("pages") or []
-        patterns = [patterns] if isinstance(patterns, str) else patterns
         for stem in chosen:
-            if any(fnmatch.fnmatchcase(stem, str(p)) for p in patterns) \
+            if any(fnmatch.fnmatchcase(stem, p) for p in _patterns(own)) \
                     and stem not in (f[0] for f in found):
                 found.append((stem, licenses.one_line(own.get("license")), own))
     return found
@@ -1562,20 +1714,56 @@ def rights(out, source, dest_project, chosen, pages, relicense="", permission=""
         out.rows.append(("", "rights matched", out.permission, theirs,
                          "the other book's holders are this book's"))
     for stem, license_id, entry in nd_pages(source.project, chosen):
-        if out.permission:
+        _entry_rights(out, entry, license_id, dest_project, pages.pages[stem], "it")
+
+
+def _entry_rights(out, entry, license_id, dest_project, page, what):
+    """A page an entry of the other book's puts under a NoDerivatives
+    license, or a piece of one (what), on out: the holder's to adapt
+    where its holders are this book's or a permission is stated, and
+    otherwise refused."""
+    if out.permission:
+        return
+    pairs = lineage.rights_match(entry, dest_project)
+    if pairs:
+        out.page_permissions[id(entry)] = lineage.holder_statement([mine for _, mine in pairs])
+        return
+    out.refused.append((page, (
+        f"the other book's licenses: entry puts {what} under {license_id}, a NoDerivatives "
+        "license, which doesn't allow sharing an adaptation of it, and its holders "
+        "aren't this book's ("
+        + lineage.rights_summary("the entry", entry).split(": ", 1)[1] + "; "
+        + lineage.rights_summary("this book", dest_project) + "). " + SAY_HOW
+        + " " + NOT_ADVICE).rstrip(".")))
+
+
+def piece_rights(out, source, dest_project, ctx):
+    """rights, for a page an entry names a piece of (Cuts) and not the
+    page: the import takes the page whole, and the piece in it. An entry
+    whose name can't be told for a page's or a piece's is said, since the
+    pages imported may hold what it covers."""
+    unknown = []
+    for entry in source.project.get("licenses") or []:
+        if not isinstance(entry, dict):
             continue
-        pairs = lineage.rights_match(entry, dest_project)
-        if pairs:
-            out.page_permissions[id(entry)] = lineage.holder_statement(
-                [mine for _, mine in pairs])
+        patterns = _patterns(entry)
+        unknown += [p for p in patterns if ctx.cuts.unknown(p) and p not in unknown]
+        if not lineage.no_derivatives(entry.get("license")):
             continue
-        out.refused.append((pages.pages[stem], (
-            f"the other book's licenses: entry puts it under {license_id}, a NoDerivatives "
-            "license, which doesn't allow sharing an adaptation of it, and its holders "
-            "aren't this book's ("
-            + lineage.rights_summary("the entry", entry).split(": ", 1)[1] + "; "
-            + lineage.rights_summary("this book", dest_project) + "). " + SAY_HOW
-            + " " + NOT_ADVICE).rstrip(".")))
+        for stem in ctx.pages.pages:
+            if stem not in ctx.chosen or any(fnmatch.fnmatchcase(stem, p) for p in patterns):
+                continue
+            named = [p for p in patterns if ctx.cuts.named(p, stem)]
+            if named:
+                _entry_rights(out, entry, licenses.one_line(entry.get("license")), dest_project,
+                              ctx.pages.pages[stem], f"what's cut from it ({', '.join(named)})")
+    parts = source.project.get("parts") if isinstance(source.project.get("parts"), dict) else {}
+    if unknown and len(parts) < 2:
+        out.notes.append("The other book's licenses: entries name "
+                         + licenses.names_joined(unknown)
+                         + ", no page of the part and no piece of one that can be told, so "
+                         "whether the pages imported hold it isn't known: look there before "
+                         "you share them.")
 
 
 # How long the check of the copied files may take, in seconds.
@@ -2098,7 +2286,7 @@ def _plan_append(out, dest_top, dest_dir, name, header, rows):
 # The proposal
 # ---------------------------------------------------------------------------
 
-def _plan_proposal(out, source, dest_top, dest_project, ctx):
+def _plan_proposal(out, source, theirs, dest_top, dest_project, ctx):
     try:
         text = renaming.read_below(dest_top, projectpaths.PROJECT_NAME, 1 << 20).decode(
             "utf-8")
@@ -2146,10 +2334,14 @@ def _plan_proposal(out, source, dest_top, dest_project, ctx):
         else:
             out.notes.append("The project's contents aren't declared, so the run guesses the "
                              "order, the imported pages among the rest.")
-    licenses_ = list(project.get("licenses") or [])
-    added = _license_entries(source, ctx, dest_project, out)
+    added = _license_entries(theirs, ctx, dest_project, out, dest_top)
     if added:
-        changes.append((("project", "licenses"), licenses_ + added))
+        # A part's own list is read in place of the project's.
+        if block.get("licenses") is not None:
+            changes.append((("project", "parts", ctx.dest_part, "licenses"),
+                            _listed(block["licenses"]) + added))
+        else:
+            changes.append((("project", "licenses"), _listed(project.get("licenses")) + added))
     if not changes:
         return
     try:
@@ -2189,13 +2381,24 @@ def _contents_order(project, ctx):
     return order + [s for s in ctx.pages.pages if s in ctx.chosen and s not in order]
 
 
-def _license_entries(source, ctx, dest_project, out):
+def _license_entries(source, ctx, dest_project, out, dest_top):
     """The licenses: entries for the imported pages: one for the other
     book where the pages' license isn't this book's or a permission is
     stated, with it; and the other book's own entries for them, renamed,
     each with --relicense and the permission where one was stated, or
-    the holder's own where its holders are this book's."""
+    the holder's own where its holders are this book's. An entry that
+    names a piece of a page (Cuts) names it here where this book's
+    targets all cut the part at the one level the other book's do, and
+    the whole page otherwise, which a run could find no piece of."""
     entries = []
+    levels = split_levels(dest_top, ctx.dest_part)
+    alike = len(levels) == 1 and any(levels) and levels == ctx.cuts.levels - {0}
+    # The names this book has given its own pages, which a renamed piece
+    # that comes in can't have.
+    taken = set(Pages(os.path.join(dest_top, "src", ctx.dest_part), ctx.dest_pt).pages)
+    taken |= {n for given in Cuts(dest_top, ctx.dest_part, ctx.pages, {}).renamed.values()
+              for n in given}
+    whole = collections.OrderedDict()
     names = [f"{ctx.prefix}-{stem}" for stem in ctx.pages.pages if stem in ctx.chosen]
     theirs = out.relicense or str(source.project.get("license") or "")
     if theirs and (theirs != str(dest_project.get("license") or "") or out.permission):
@@ -2218,11 +2421,27 @@ def _license_entries(source, ctx, dest_project, out):
     for own in source.project.get("licenses") or []:
         if not isinstance(own, dict):
             continue
-        patterns = own.get("pages") or []
-        if isinstance(patterns, str):
-            patterns = [patterns]
-        matched = [f"{ctx.prefix}-{stem}" for stem in ctx.pages.pages if stem in ctx.chosen
-                   and any(fnmatch.fnmatchcase(stem, str(p)) for p in patterns)]
+        patterns = _patterns(own)
+        matched = []
+        for stem in ctx.pages.pages:
+            if stem not in ctx.chosen:
+                continue
+            page = f"{ctx.prefix}-{stem}"
+            if any(fnmatch.fnmatchcase(stem, p) for p in patterns):
+                matched.append(page)
+            for pattern in patterns:
+                if not ctx.cuts.named(pattern, stem):
+                    continue
+                renamed = [n for n in ctx.cuts.renamed.get(stem, ())
+                           if fnmatch.fnmatchcase(n, pattern)]
+                if alike and not taken & set(renamed):
+                    matched += renamed
+                    if _wild(pattern) or not renamed:
+                        matched.append(f"{ctx.prefix}-{pattern}")
+                elif page not in matched:
+                    matched.append(page)
+                    whole.setdefault(page, []).append(pattern)
+        matched = list(collections.OrderedDict.fromkeys(matched))
         if matched:
             copied = dict(own)
             copied["pages"] = matched
@@ -2233,6 +2452,13 @@ def _license_entries(source, ctx, dest_project, out):
             elif id(own) in out.page_permissions:
                 copied["permission"] = out.page_permissions[id(own)]
             entries.append(copied)
+    for page, named in whole.items():
+        why = "this book has a page of that name" if alike else \
+            "this book's targets don't all cut their pages as the other book's do " \
+            "(pages.split_level)"
+        out.notes.append(f"The other book's licenses: entry for {licenses.names_joined(named)}, "
+                         f"cut from what is {page} here, is proposed for the whole page, since "
+                         f"{why}. A page two entries name has both their licenses.")
     return entries
 
 
