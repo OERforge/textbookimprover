@@ -53,6 +53,7 @@ except ImportError:
     pikepdf = None
 
 import pdfparagraphs
+import pdfsave
 
 HEADING = re.compile(r"/H[1-9][0-9]*|/H")
 
@@ -116,5 +117,5 @@ def plain_from(path):
     with pikepdf.open(path, allow_overwriting_input=True) as pdf:
         count = plain_headings(pdf)
         if count:
-            pdf.save(path, deterministic_id=True)
+            pdfsave.save(pdf, path)
     return count

@@ -27,6 +27,7 @@ import subprocess
 import sys
 
 import pandocrun
+import pdfsave
 import projectpaths
 import tiversion
 
@@ -4951,9 +4952,9 @@ def steady_id(path, env=None):
     folder it runs in, and pdfTeX from the time and the output's folder; a
     deck's LuaLaTeX, a LaTeX book's copy, and its drawings' LaTeX each run
     in a temporary folder whose name is random, so their IDs differ from
-    build to build, and pikepdf's deterministic_id keeps the first half of
-    an ID it finds. Without the old ID, it makes both halves from the
-    content. False where it left the file alone (no SOURCE_DATE_EPOCH, no
+    build to build, and the first half of an ID a PDF has is kept when
+    it's saved (pdfsave). Without the old ID, both halves are made from
+    the content. False where it left the file alone (no SOURCE_DATE_EPOCH, no
     pikepdf, or no file)."""
     if tiversion.epoch(env) is None or not os.path.isfile(path):
         return False
@@ -4964,7 +4965,7 @@ def steady_id(path, env=None):
     with pikepdf.open(path, allow_overwriting_input=True) as pdf:
         if "/ID" in pdf.trailer:
             del pdf.trailer["/ID"]
-        pdf.save(path, deterministic_id=True)
+        pdfsave.save(pdf, path)
     return True
 
 

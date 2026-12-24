@@ -63,6 +63,7 @@ import zipfile
 from html.parser import HTMLParser
 
 import bags
+import pdfsave
 
 READ_LIMIT = 32 * 1024 * 1024
 MEMBERS_LIMIT = 20000
@@ -2152,7 +2153,7 @@ def strip_pdf_bytes(data):
             # Nothing taken out, so nothing written again.
             return data, rows, None
         out = io.BytesIO()
-        doc.save(out, deterministic_id=True)
+        pdfsave.save(doc, out)
     return out.getvalue(), rows, None
 
 

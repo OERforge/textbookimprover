@@ -34,6 +34,8 @@ import re
 import struct
 import zlib
 
+import pdfsave
+
 LEVELS = ("report", "private", "bare")
 CATEGORIES = ("gps", "software", "timestamps", "device")
 
@@ -1298,7 +1300,7 @@ def strip_pdf_bytes(data, level, keep, own=False):
         if level == "report" or not (changed or earlier != 0):
             return data, rows
         out = io.BytesIO()
-        pdf.save(out, deterministic_id=True)
+        pdfsave.save(pdf, out)
     return out.getvalue(), rows
 
 

@@ -59,6 +59,8 @@ try:
 except ImportError:
     pikepdf = None
 
+import pdfsave
+
 # Operators that put something on the page. Anything else (graphics state,
 # text positioning, color) is invisible on its own.
 RENDERING_OPS = {
@@ -443,5 +445,5 @@ def remove_from(path):
     with pikepdf.open(path, allow_overwriting_input=True) as pdf:
         count = remove(pdf)
         if count:
-            pdf.save(path, deterministic_id=True)
+            pdfsave.save(pdf, path)
     return count

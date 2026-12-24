@@ -604,6 +604,8 @@ What the programs that read, check, or rewrite a PDF do. pypdf's and pikepdf's v
 
 ### pikepdf
 
+**pikepdf 5.0.1, Ubuntu 22.04's, has no `deterministic_id`.** `Pdf.save` refuses it with a TypeError there and in 5.6.1, and takes it in 6.2.9 (each wheel's own `save` asked, 2026-12-23), so every repair of a tagged PDF failed on 22.04. Those versions have `static_id`, which gives every file one fixed ID; `lib/pdfsave.py` saves with it and writes a digest of the file's bytes over it, of the same length, so that nothing in the file moves.
+
 **pikepdf 10 warns, on saving, of a form field's annotation that no form reaches.** The decks suite's fixture for the PDF tidy had one, and pikepdf's warning (`_count_orphaned_widgets`) showed among the suite's lines; the field is in `/AcroForm` now, as hyperref puts one, and the check records warnings and wants none (2026-10-14).
 
 **pikepdf 8.7.1 has no `values()` on a dictionary.** With Ubuntu 24.04's pikepdf 8.7.1, `pdfglyphs.fonts` took the AttributeError for resources pikepdf can't follow and returned nothing to mend, so the unit suite's checks found no font mended, Python 3.12's suites alone failing. It reads a dictionary's `items()`, which 8.7.1 and 10.13 both have, and the checks pass with either (2026-10-30).

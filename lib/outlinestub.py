@@ -46,6 +46,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 import bags
+import pdfsave
 
 OPF = "http://www.idpf.org/2007/opf"
 CONTAINER = "urn:oasis:names:tc:opendocument:xmlns:container"
@@ -164,7 +165,7 @@ def _pdf_stub(data):
             (parents[-1].children if parents else kept.root).append(item)
             parents.append(item)
     out = io.BytesIO()
-    made.save(out, deterministic_id=True, compress_streams=True)
+    pdfsave.save(made, out, compress_streams=True)
     return out.getvalue()
 
 

@@ -51,6 +51,8 @@ try:
 except ImportError:  # pragma: no cover -- the caller says what's missing
     pikepdf = None
 
+import pdfsave
+
 GLYPH_LIST = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                           "vendor", "agl", "glyphlist.txt")
 _LIST = None
@@ -237,7 +239,7 @@ def map_glyph_names(path):
             except Exception:  # noqa: BLE001 -- a font pikepdf can't read as one
                 continue
         if added:
-            pdf.save(path, deterministic_id=True)
+            pdfsave.save(pdf, path)
     return added
 
 

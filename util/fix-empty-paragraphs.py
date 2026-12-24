@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import limits  # noqa: E402
 import projectpaths  # noqa: E402
 import pdfparagraphs  # noqa: E402
+import pdfsave  # noqa: E402
 
 
 def main():
@@ -70,7 +71,7 @@ def main():
     if count is None:
         sys.exit("its parent tree is a number tree with kids, which this "
                  "doesn't rewrite; nothing written.")
-    pdf.save(args.output)
+    pdfsave.save(pdf, args.output)
     print(f"content-free paragraph elements removed: {count}")
     print(f"wrote {args.output}")
     return 0

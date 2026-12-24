@@ -57,6 +57,7 @@ import downsample
 import highlighting
 import latexbuild
 import pandocrun
+import pdfsave
 import projectpaths
 import texreads
 
@@ -1259,7 +1260,7 @@ def tidy(path):
                                     for n in notes):
                 counts["untied_marks"] += 1
         if bins or counts["ghost_refs"]:
-            pdf.save(path, deterministic_id=True)
+            pdfsave.save(pdf, path)
     return counts
 
 

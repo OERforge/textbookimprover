@@ -19229,6 +19229,69 @@ def check_executable_bits():
              lambda: not wrong or fail(", ".join(wrong)))]
 
 
+def check_pdf_saved_steady():
+    """A PDF saved with an ID made from what it holds (lib/pdfsave.py),
+    with pikepdf's own deterministic_id and, where a pikepdf has none
+    (Ubuntu 22.04's 5.0.1), without it: the same document the same bytes,
+    another document another ID, an ID it has kept as its first half, and
+    qpdf's fixed one in none. Every program that writes a PDF saves it so."""
+    try:
+        import pikepdf
+    except ImportError:
+        return [("a PDF saved with an ID from its content",
+                 lambda: print("  skip  no pikepdf to write a PDF") or True)]
+    import pdfsave
+    work = scratch()
+
+    def saved(title, ident=None, to_path=False):
+        pdf = pikepdf.new()
+        pdf.add_blank_page()
+        pdf.docinfo["/Title"] = title
+        if ident:
+            pdf.trailer.ID = pikepdf.Array([pikepdf.String(ident)] * 2)
+        if to_path:
+            path = os.path.join(work, "saved.pdf")
+            pdfsave.save(pdf, path)
+            with open(path, "rb") as fh:
+                return fh.read()
+        out = io.BytesIO()
+        pdfsave.save(pdf, out)
+        return out.getvalue()
+
+    def ids(data):
+        with pikepdf.open(io.BytesIO(data)) as pdf:
+            return [bytes(half) for half in pdf.trailer.ID]
+    takes, found = pdfsave._takes_deterministic, {}
+    try:
+        for way in ("pikepdf's", "without"):
+            if way == "without":
+                pdfsave._takes_deterministic = lambda pdf: False
+            found[way] = (saved("Dummy"), saved("Dummy"), saved("Another"),
+                          saved("Dummy", b"\x01" * 16), saved("Dummy", to_path=True))
+    finally:
+        pdfsave._takes_deterministic = takes
+    direct = []
+    for folder in ("bin", "lib", "util"):
+        for here, _, files in os.walk(os.path.join(ROOT, folder)):
+            for name in files:
+                if name.endswith(".py") and name != "pdfsave.py":
+                    with open(os.path.join(here, name), encoding="utf-8") as fh:
+                        if re.search(r"deterministic_id=|static_id=", fh.read()):
+                            direct.append(name)
+    return [
+        ("one document saved twice is the same bytes, to a file too, and another has another "
+         "ID, with pikepdf's option and without it",
+         lambda: all(one == two == filed and ids(one) != ids(other)
+                     and ids(one)[0] == ids(one)[1] and pdfsave.FIXED not in one
+                     for one, two, other, _, filed in found.values())
+         or fail(repr({k: [ids(d) for d in v] for k, v in found.items()}))),
+        ("the ID a document has is its first half still",
+         lambda: all(ids(had)[0] == b"\x01" * 16 and ids(had)[1] != b"\x01" * 16
+                     and pdfsave.FIXED not in had for _, _, _, had, _ in found.values())),
+        ("no program asks pikepdf for the option itself", lambda: not direct or fail(direct)),
+    ]
+
+
 def check_settings_nesting_bounded():
     """A settings file nested past oerconfig.MAX_NESTING refused as YAML
     that can't be read, in time, and one at it read: PyYAML composes each
@@ -24323,6 +24386,7 @@ def check_steady_id():
     without it: the check sets the variable itself, so it holds wherever
     the suite runs."""
     import latexbuild
+    import pdfsave
     try:
         import pikepdf
     except ImportError:
@@ -24337,7 +24401,7 @@ def check_steady_id():
             pdf.add_blank_page()
             pdf.trailer.ID = pikepdf.Array([pikepdf.String(first), pikepdf.String(first)])
             path = os.path.join(folder, f"{name}{n}.pdf")
-            pdf.save(path, static_id=False, deterministic_id=True)
+            pdfsave.save(pdf, path)
             paths.append(path)
         return paths
 
@@ -33779,6 +33843,8 @@ GROUPS = [
     ("what util/move-to-src.py reads in a page, LaTeX, and AsciiDoc read in time",
      check_move_names_in_time),
     ("each script executable and nothing else", check_executable_bits),
+    ("a PDF saved with an ID from its content, with an older pikepdf too",
+     check_pdf_saved_steady),
     ("a settings file nested past what the settings need refused in time",
      check_settings_nesting_bounded),
     ("a stranger's page read only as deep as both parsers and the walks can",

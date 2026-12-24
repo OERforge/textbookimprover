@@ -52,6 +52,8 @@ try:
 except ImportError:
     pikepdf = None
 
+import pdfsave
+
 
 def _kids(element):
     k = element.get("/K")
@@ -138,5 +140,5 @@ def retag(path, captioned):
                         continue
                 kept.append(kid)
             table.K = pikepdf.Array(kept)
-        pdf.save(path, deterministic_id=True)
+        pdfsave.save(pdf, path)
     return counts
