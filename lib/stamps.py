@@ -183,10 +183,26 @@ def file_digest(path):
     return digest.hexdigest()
 
 
+def _with_text_keys(value):
+    if isinstance(value, dict):
+        return {str(key): _with_text_keys(each) for key, each in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_with_text_keys(each) for each in value]
+    return value
+
+
 def text_digest(value):
     """The SHA-256 of a value written as JSON with its keys sorted, so a
-    mapping's order changes nothing."""
-    text = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    mapping's order changes nothing; what YAML reads and JSON has no form
+    for (a day in contents, a number for a name beside a word) as its
+    text."""
+    def written(value):
+        return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+                          default=str)
+    try:
+        text = written(value)
+    except TypeError:       # names of more than one kind, which don't sort
+        text = written(_with_text_keys(value))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 

@@ -65,6 +65,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import collections
 import os
 
+import yaml
+
 import oerconfig
 import pagefooter
 import projectpaths
@@ -131,6 +133,19 @@ def _documents(root, schema, project_schema):
     return documents
 
 
+def _project_block(path):
+    """project.yaml's project: block, or None where it has none that's a
+    block. Raises oerconfig.ConfigError where the file can't be read, as
+    the reading of its settings does."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = oerconfig.safe_load(fh) or {}
+    except yaml.YAMLError as exc:
+        raise oerconfig.ConfigError(projectpaths.lines(
+            f"{path} is not valid YAML:", projectpaths.passed_on(f"  {exc}"))) from None
+    return data.get("project") if isinstance(data, dict) else None
+
+
 def parts(root):
     """The project's parts and each one's kind (book, slides, files, or
     None where nothing says), as project.yaml names them, or the folders
@@ -139,9 +154,7 @@ def parts(root):
     path = project.project_file()
     block = None
     if os.path.isfile(path):
-        with open(path, encoding="utf-8") as fh:
-            data = oerconfig.safe_load(fh) or {}
-        block = data.get("project") if isinstance(data, dict) else None
+        block = _project_block(path)
     declared = block.get("parts") if isinstance(block, dict) else None
     if isinstance(declared, dict) and declared:
         return {str(name): (str(value.get("kind") or "book") if isinstance(value, dict)
@@ -178,9 +191,7 @@ def include_list(root):
     path = projectpaths.of(root).project_file()
     if not os.path.isfile(path):
         return []
-    with open(path, encoding="utf-8") as fh:
-        data = oerconfig.safe_load(fh) or {}
-    block = data.get("project") if isinstance(data, dict) else None
+    block = _project_block(path)
     found = block.get("include") if isinstance(block, dict) else None
     if found in (None, ""):
         return []

@@ -207,32 +207,78 @@ class TooDeep(yaml.composer.ComposerError):
     it says any other."""
 
 
+class NotUTF8(yaml.YAMLError):
+    """A file that isn't UTF-8, which every settings file is: YAML that
+    can't be read, as TooDeep is. Python's own error for it, raised as the
+    file is read, no reader caught, and a program ended in a traceback at
+    a project.yaml saved in another encoding (measured, 2026-12-23)."""
+
+
+def _text(loader, node):
+    """A YAML text, each surrogate pair its \\u escapes write as two
+    halves made the character it is, as JSON has it. A half alone is
+    refused: it's no character, so no name of a file, and no file written
+    in UTF-8 can hold it. So is a NUL (\\0), which no program can be given
+    in a word, a title for Pandoc among them."""
+    text = loader.construct_scalar(node)
+    if "\0" in text:
+        raise yaml.constructor.ConstructorError(
+            None, None, "a NUL (\\0), which no text of a book's can hold", node.start_mark)
+    if not re.search("[\ud800-\udfff]", text):
+        return text
+    try:
+        return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le")
+    except UnicodeDecodeError:
+        raise yaml.constructor.ConstructorError(
+            None, None, "half of a surrogate pair, which is no character",
+            node.start_mark) from None
+
+
 class SafeLoader(yaml.SafeLoader):
     """PyYAML's safe loader, a timestamp that isn't a real moment read as
-    its text (_timestamp), and a file nested deeper than MAX_NESTING
-    refused as YAML that can't be read."""
+    its text (_timestamp), and a file nested deeper than MAX_NESTING, or
+    one holding half a character (_text) or a block inside itself, refused
+    as YAML that can't be read."""
 
     _nesting = 0
 
+    def __init__(self, stream):
+        super().__init__(stream)
+        self._within = []       # the anchors of the blocks being read
+
     def compose_node(self, parent, index):
+        # An alias to a block it's in (&a [*a]) makes a list that holds
+        # itself, which PyYAML builds and nothing that reads it to its end
+        # comes back from.
+        if self.check_event(yaml.AliasEvent) and self.peek_event().anchor in self._within:
+            raise yaml.composer.ComposerError(
+                None, None, "a block that holds itself (*%s)" % self.peek_event().anchor,
+                self.peek_event().start_mark)
         if self._nesting >= MAX_NESTING:
             raise TooDeep(
                 None, None, "its mappings and lists nest more than %d deep" % MAX_NESTING,
                 self.peek_event().start_mark)
         self._nesting += 1
+        self._within.append(getattr(self.peek_event(), "anchor", None))
         try:
             return super().compose_node(parent, index)
         finally:
             self._nesting -= 1
+            self._within.pop()
 
 
 SafeLoader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp)
+SafeLoader.add_constructor("tag:yaml.org,2002:str", _text)
 
 
 def safe_load(stream):
     """yaml.safe_load, with SafeLoader: what every reader of a project's
-    files uses."""
-    return yaml.load(stream, Loader=SafeLoader)
+    files uses. A stream that isn't UTF-8 raises NotUTF8, a YAMLError as
+    whatever else is wrong with a file is."""
+    try:
+        return yaml.load(stream, Loader=SafeLoader)
+    except UnicodeDecodeError as exc:
+        raise NotUTF8(f"it isn't UTF-8 ({exc})") from None
 
 
 class StrictLoader(SafeLoader):
@@ -413,6 +459,9 @@ def load_document(path, schema=None):
         except yaml.YAMLError as exc:
             raise ConfigError(projectpaths.lines(f"{path} is not valid YAML:",
                                                  projectpaths.passed_on(f"  {exc}")))
+        except UnicodeDecodeError as exc:
+            raise ConfigError(f"{path} isn't UTF-8, as a settings file is ({exc}). Save it as "
+                              "UTF-8.") from None
     if data is None:
         data = {}
     if not isinstance(data, dict):
@@ -450,7 +499,53 @@ def load_document(path, schema=None):
     for name, block in (data.get("targets") or {}).items():
         if block and not isinstance(block, dict):
             raise ConfigError(_not_a_block(path, f"targets.{name}", block))
+    settle_contents(data, path)
     return Document(data, path)
+
+
+def settle_contents(data, path):
+    """The contents a settings file gives the book, and each part, made
+    what their readers walk: a list of entries, a group's items one too,
+    and every title text. A title YAML reads as a number or a day (a
+    chapter titled 1984) is its text again, and a group with nothing
+    under items has none. Raises ConfigError for contents or items that
+    are no list, and for a title YAML reads as true or false, a list, or a
+    mapping, each of which stopped a run in a traceback once something
+    walked it (measured, 2026-12-23)."""
+    def settle(nodes, where):
+        within = where if where.startswith("a group's") else f"a group's items in {where}"
+        if not isinstance(nodes, list):
+            shown = projectpaths.shown(repr(nodes))
+            raise ConfigError(f"{path}: {where} is {shown[:80]}. It should be a list of pages "
+                              "and groups, each on a line of its own after a dash.")
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            title = node.get("title")
+            if isinstance(title, (bool, list, dict, bytes)):
+                said = str(title).lower() if isinstance(title, bool) else repr(title)[:80]
+                raise ConfigError(
+                    f"{path}: {where} has the title {projectpaths.shown(said)}, which isn't "
+                    "text" + (": YAML reads yes, no, on, and off so" if isinstance(title, bool)
+                              else "") + ". Put it in quotes.")
+            if title is not None:
+                node["title"] = str(title)
+            elif "title" in node:
+                del node["title"]
+            if "items" in node:
+                if node["items"] is None:
+                    node["items"] = []
+                settle(node["items"], within)
+    project = data.get("project") if isinstance(data, dict) else None
+    if not isinstance(project, dict):
+        return
+    if project.get("contents"):
+        settle(project["contents"], "project.contents")
+    parts = project.get("parts")
+    for name, block in (parts.items() if isinstance(parts, dict) else ()):
+        # Contents of a part that are no list, the settings' check names.
+        if isinstance(block, dict) and isinstance(block.get("contents"), list):
+            settle(block["contents"], f"project.parts.{name}.contents")
 
 
 def _not_a_block(path, key, value):

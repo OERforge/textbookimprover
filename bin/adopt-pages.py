@@ -216,9 +216,16 @@ def main():
     project_path = P(book).project_file()
     document = {}
     if os.path.isfile(project_path):
-        with open(project_path, encoding="utf-8") as fh:
-            document = oerconfig.safe_load(fh) or {}
-    project = document.get("project") or {}
+        try:
+            with open(project_path, encoding="utf-8") as fh:
+                document = oerconfig.safe_load(fh) or {}
+            oerconfig.settle_contents(document, project_path)
+        except (OSError, yaml.YAMLError, oerconfig.ConfigError) as exc:
+            sys.exit(projectpaths.lines(f"{project_path} can't be read:",
+                                        projectpaths.passed_on(f"  {exc}"),
+                                        "Nothing was written."))
+    project = document.get("project") if isinstance(document, dict) else None
+    project = project if isinstance(project, dict) else {}
     # A part's own identifier, title, contents, and numbering are the
     # new book's; the parts themselves were the old project's.
     parts_block = project.pop("parts", None)

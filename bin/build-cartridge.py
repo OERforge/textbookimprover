@@ -696,13 +696,23 @@ def sample_commands(base, pages_dir):
     ]
 
 
+def reads_back(text):
+    """Whether YAML reads text, written bare, as that text: a chapter
+    titled 1984, or Yes, it doesn't."""
+    try:
+        return yaml.safe_load(text) == text
+    except (yaml.YAMLError, ValueError):
+        return False
+
+
 def yaml_scalar(value):
     if isinstance(value, bool):
         return "true" if value else "false"
     text = str(value)
     if text == "":
         return '""'
-    if re.search(r'[:#\n"\'{}\[\]&*!|>%@`]', text) or text != text.strip():
+    if re.search(r'[:#\n"\'{}\[\]&*!|>%@`]', text) or text != text.strip() \
+            or not reads_back(text):
         return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
     return text
 

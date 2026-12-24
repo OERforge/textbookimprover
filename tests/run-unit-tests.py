@@ -19292,6 +19292,118 @@ def check_pdf_saved_steady():
     ]
 
 
+def check_unread_settings():
+    """A settings file that isn't UTF-8, or whose text holds half of a
+    surrogate pair, refused as YAML that can't be read, which every reader
+    says or passes over, where Python's own error ended each program in a
+    traceback; a whole pair, as JSON writes a character past U+FFFF, read
+    as that character. And compare-projects.py on two such projects."""
+    import oerconfig
+    import yaml
+    work = scratch()
+
+    def read(data):
+        path = os.path.join(work, "read.yaml")
+        with open(path, "wb") as fh:
+            fh.write(data)
+        out = []
+        for how in (lambda: oerconfig.safe_load(open(path, encoding="utf-8")),
+                    lambda: oerconfig.load_document(path).data):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", ResourceWarning)
+                try:
+                    out.append(how())
+                except (yaml.YAMLError, oerconfig.ConfigError) as why:
+                    out.append(f"{type(why).__name__}: {why}")
+        return out
+    latin = read(b"project:\n  title: Caf\xe9\n")
+    half = read(b'project:\n  title: "\\ud800"\n')
+    pair = read(b'project:\n  title: "\\ud83d\\ude00"\n')
+    for name, text in (("one", b"project:\n  title: Dummy\n"),
+                       ("latin", b"project:\n  title: Caf\xe9\n"),
+                       ("broken", b"project: 5\n  title: Dummy\n")):
+        os.makedirs(os.path.join(work, name, "src", "book"))
+        with open(os.path.join(work, name, "project.yaml"), "wb") as fh:
+            fh.write(text)
+        with open(os.path.join(work, name, "src", "book", "a.md"), "w") as fh:
+            fh.write("# Dummy\n")
+    compared = {name: subprocess.run(
+        [sys.executable, os.path.join(ROOT, "bin", "compare-projects.py"),
+         os.path.join(work, "one"), os.path.join(work, name)], capture_output=True, text=True,
+        stdin=subprocess.DEVNULL) for name in ("latin", "broken")}
+    return [
+        ("a file that isn't UTF-8 is YAML that can't be read, and says so",
+         lambda: latin[0].startswith("NotUTF8: it isn't UTF-8 ('utf-8' codec")
+         and latin[1].startswith("ConfigError: ") and "read.yaml isn't UTF-8" in latin[1]
+         or fail(repr(latin))),
+        ("half of a surrogate pair is refused, and a whole one is its character",
+         lambda: all("half of a surrogate pair" in said for said in half)
+         and pair == [{"project": {"title": "\U0001f600"}}] * 2 or fail(ascii((half, pair)))),
+        ("compare-projects.py says which project's settings can't be read",
+         lambda: all("Traceback" not in done.stderr and "project.yaml" in done.stdout + done.stderr
+                     for done in compared.values())
+         or fail(repr({k: (v.stdout, v.stderr[-600:]) for k, v in compared.items()}))),
+    ]
+
+
+def check_contents_settled():
+    """The contents a settings file gives, made what their readers walk
+    (oerconfig.settle_contents): a number or a day for a title its text,
+    and a group with nothing under items one with none; and refused where
+    contents or items are no list, a title is what YAML reads yes for, or
+    a list holds itself, saying where. Each had ended a run in a
+    traceback (measured, 2026-12-23). And a sample's title that YAML would
+    read as something else, written in quotes."""
+    import oerconfig
+    build_cartridge = load(os.path.join(ROOT, "bin", "build-cartridge.py"), "cartridge_scalars")
+    work = scratch()
+
+    def read(contents, part=False):
+        path = os.path.join(work, "project.yaml")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("project:\n" + ("  parts:\n    book:\n      kind: book\n      " if part
+                                     else "  ") + f"contents: {contents}\n")
+        try:
+            project = oerconfig.load_document(path).project
+            return (project["parts"]["book"] if part else project)["contents"]
+        except oerconfig.ConfigError as why:
+            return str(why).split("project.yaml", 1)[1]
+    settled = {text: (read(text), read(text, part=True)) for text in (
+        "[{title: 1984, items: [a]}]", "[{page: a, title: 2026-02-03}]", "[{title: G, items: }]",
+        "[{title: , items: [a]}]", "[a, {page: b, title: B}]")}
+    refused = {text: read(text) for text in (
+        "5", "{page: a}", "[{title: G, items: {page: a}}]", "[{page: a, title: yes}]",
+        "[{title: G, items: [{title: [x], items: [a]}]}]", "&a [{title: G, items: *a}]")}
+    titles = ("1984", "Yes", "2026-02-03", "~", "1.10", "=", "null", "A title", "01-intro", "a: b")
+    return [
+        ("a title that's a number or a day is its text, and a group with nothing under items "
+         "has none, in a part's contents too",
+         lambda: [one for one, _ in settled.values()] == [
+             [{"title": "1984", "items": ["a"]}], [{"page": "a", "title": "2026-02-03"}],
+             [{"title": "G", "items": []}], [{"items": ["a"]}], ["a", {"page": "b", "title": "B"}]]
+         and all(one == of_part for one, of_part in settled.values()) or fail(repr(settled))),
+        ("contents or items that aren't a list, a title that's true, or a list, and a list that "
+         "holds itself are refused, each saying what's wrong",
+         lambda: refused["5"].startswith(": project.contents is 5. It should be a list of pages")
+         and ": project.contents is {'page': 'a'}. It should be" in refused["{page: a}"]
+         and ": a group's items in project.contents is {'page': 'a'}. It" in " ".join(
+             refused.values())
+         and "has the title true, which isn't text: YAML reads yes, no, on, and off so. Put it "
+         "in quotes." in refused["[{page: a, title: yes}]"]
+         and "a group's items in project.contents has the title ['x'], which isn't text. Put"
+         in " ".join(refused.values())
+         and "a block that holds itself (*a)" in refused["&a [{title: G, items: *a}]"]
+         or fail(repr(refused))),
+        ("a sample writes a title in quotes where YAML would read it as something else, and "
+         "bare where it wouldn't",
+         lambda: not yaml or all(yaml.safe_load(build_cartridge.yaml_scalar(title)) == title
+                                 for title in titles)
+         and build_cartridge.yaml_scalar("01-intro") == "01-intro"
+         and build_cartridge.yaml_scalar("A title") == "A title"
+         or fail(repr([build_cartridge.yaml_scalar(title) for title in titles]))),
+    ]
+
+
 def check_settings_nesting_bounded():
     """A settings file nested past oerconfig.MAX_NESTING refused as YAML
     that can't be read, in time, and one at it read: PyYAML composes each
@@ -33845,6 +33957,8 @@ GROUPS = [
     ("each script executable and nothing else", check_executable_bits),
     ("a PDF saved with an ID from its content, with an older pikepdf too",
      check_pdf_saved_steady),
+    ("a settings file that isn't UTF-8, or holds half a character", check_unread_settings),
+    ("contents of a shape nothing can walk, and titles that are numbers", check_contents_settled),
     ("a settings file nested past what the settings need refused in time",
      check_settings_nesting_bounded),
     ("a stranger's page read only as deep as both parsers and the walks can",

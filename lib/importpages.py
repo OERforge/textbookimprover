@@ -2182,8 +2182,7 @@ def _contents_order(project, ctx):
             for n in node:
                 walk(n)
         elif isinstance(node, dict):
-            if node.get("page") in ctx.chosen and node["page"] not in order:
-                order.append(node["page"])
+            walk(node.get("page") if isinstance(node.get("page"), str) else None)
             walk(node.get("items"))
     parts = project.get("parts") if isinstance(project.get("parts"), dict) else {}
     block = parts.get(ctx.source_part) if isinstance(parts.get(ctx.source_part), dict) else {}
