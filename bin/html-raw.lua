@@ -226,5 +226,22 @@ end
 
 function Pandoc(doc)
   report_dropped()
-  return nil
+  -- The record of where a page was cut from is the run's to write
+  -- (split-pages.py), and a page that gives it itself was read as a piece
+  -- of the page it names (figures-and-tables.lua, which does this for a
+  -- page that's converted; this is the one filter of a page copied as it
+  -- is).
+  local own = {}
+  for _, name in ipairs({ 'source-page', 'source-title', 'page-part', 'page-parent',
+                          'page-parents', 'page-position' }) do
+    if doc.meta[name] ~= nil then
+      own[#own + 1] = name
+      doc.meta[name] = nil
+    end
+  end
+  if #own == 0 then return nil end
+  local input = PANDOC_STATE.input_files[1] or '-'
+  say(("[html-raw] %s: %s in the page's own metadata, which only a run's cut of a page "
+    .. "sets, isn't read"):format(input:match('[^/\\]+$') or input, table.concat(own, ', ')))
+  return doc
 end

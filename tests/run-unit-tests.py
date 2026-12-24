@@ -3771,6 +3771,51 @@ def check_page_licenses():
     ]
 
 
+def check_page_record():
+    """The record of a cut in a page's head (bookcontents.page_provenance):
+    its page, its part's number, and the headings above it; a part number
+    Python reads as no number (more than 4,300 digits) left unread, there
+    and where a run reads it from a page's metadata; and the record of a
+    page's own metadata dropped by both filters every source goes through."""
+    import bookcontents
+    work = scratch("page-record-")
+
+    def page(name, part):
+        path = os.path.join(work, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('<!DOCTYPE html>\n<html lang="en"><head><title>T</title>\n'
+                     '<meta name="source-page" content="ch7" />\n'
+                     f'<meta name="page-part" content="{part}" />\n'
+                     '<meta name="page-parent" content="Scale" />\n</head>'
+                     "<body><p>x</p></body></html>\n")
+        return bookcontents.page_provenance(path)
+
+    def source(*names):
+        with open(os.path.join(ROOT, *names), encoding="utf-8") as fh:
+            return fh.read()
+    record = ("'source-page', 'source-title', 'page-part', 'page-parent',", "'page-parents', "
+              "'page-position'")
+    return [
+        ("a piece's page, its number, and the heading above it read from its head",
+         lambda: page("piece.html", "3/12")[:3] == ("ch7", 3, ["Scale"])
+         or fail(repr(page("piece.html", "3/12")))),
+        ("a part number of nine digits read, and one of ten or of five thousand left unread",
+         lambda: [page("long.html", part)[1] for part in ("123456789/3", "1234567890/3",
+                                                          "9" * 5000 + "/3", "x/3", "")]
+         == [123456789, None, None, None, None]),
+        ("a run reads the number the same way from a page's metadata, in both places",
+         lambda: all(text.count("re.match(PART_NUMBER, meta_text(") == 1
+                     and not re.search(r'\(\\d\+\)/"', text)
+                     for text in (source("bin", "convert.py"), source("lib", "bookassembly.py")))
+         or fail("convert.py or bookassembly.py reads page-part its own way")),
+        ("both filters drop the record from a page's own metadata, the same names",
+         lambda: all(all(part in text for part in record) and "doc.meta[name] = nil" in text
+                     for text in (source("bin", "figures-and-tables.lua"),
+                                  source("bin", "html-raw.lua")))
+         or fail("a filter doesn't drop the record")),
+    ]
+
+
 def check_book_identifiers():
     """lib/identifiers.py: a DOI bare from its forms, an ISBN-13 and an
     ISBN-10 as 13 digits, each check digit checked, an ISBN shown with
@@ -34616,6 +34661,8 @@ GROUPS = [
     ("lib/education.py, a book's subjects, readers' ages, and time", check_education),
     ("a book's release: its date, copyright, type of work, and period", check_release),
     ("lib/licenses.py, a license page by page", check_page_licenses),
+    ("the record of a cut in a page's head, read and not taken from a source",
+     check_page_record),
     ("lib/metastrip.py, a picture's metadata taken out", check_metastrip),
     ("lib/metastrip.py, a PDF's earlier revisions", check_pdf_revisions),
     ("util/strip-metadata.py, files stripped outside a project", check_strip_utility),

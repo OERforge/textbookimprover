@@ -1338,6 +1338,12 @@ def contents_from_tree(tree):
 # What a page's head says about it, for tools that read only HTML.
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 # What a page split by split-pages.py says about where it came from.
+# A piece's number among its page's, as page-part opens ("3/12"): nine
+# digits at most, since Python reads no number of more than 4,300 and a
+# page that gave itself a longer one ended a run in a traceback
+# (measured, 2026-12-24).
+PART_NUMBER = r"(\d{1,9})/"
+
 META_RE = re.compile(r'<meta\s+name="(source-page|source-title|page-part|'
                      r'page-parent|page-position|page-role)"\s+content="([^"]*)"',
                      re.I)
@@ -1376,7 +1382,7 @@ def page_provenance(path):
             found[name] = value
     if not found.get("source-page"):
         return None
-    m = re.match(r"(\d+)/", found.get("page-part", ""))
+    m = re.match(PART_NUMBER, found.get("page-part", ""))
     return (found["source-page"], int(m.group(1)) if m else None, parents,
             found.get("page-position", ""), found.get("source-title", ""),
             found.get("page-role", ""))

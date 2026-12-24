@@ -1652,6 +1652,7 @@ PAGE_LICENSES_PROJECT = PROJECT.replace(
     - page: 03-trade
     - page: 04-tariffs
     - page: 05-cut
+    - page: 06-done
     - generate: colophon
       name: about
 """
@@ -1661,7 +1662,9 @@ def case_page_licenses(work):
     """An archive with outputs: each page an html target wrote carries its
     page's licenses in the crate, those its head links, a page cut from
     another that one's, a page with two entries both, a page no entry names its part's, a page under the
-    project's license alone none of its own; a page the run generates, an
+    project's license alone none of its own; a page copied as someone
+    finished it its part's all the same, whatever its head says it was
+    cut from; a page the run generates, an
     EPUB, and a source carry none of a page's; an archive with no outputs
     gives a source its part's alone."""
     os.makedirs(work)
@@ -1670,6 +1673,10 @@ def case_page_licenses(work):
     write(os.path.join(folder, "src", "book", "04-tariffs.md"), "# Tariffs\n\nDuties.\n")
     write(os.path.join(folder, "src", "book", "05-cut.md"),
           "# Cut\n\nOpening.\n\n## Quotas\n\nLimits.\n")
+    write(os.path.join(folder, "src", "book", "_pt", "06-done.html"),
+          '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">\n<title>Done</title>\n'
+          '<meta name="source-page" content="05-cut">\n<meta name="page-part" content="2/2">\n'
+          "</head><body><h1>Done</h1><p>Finished by hand.</p></body></html>\n")
     write(os.path.join(folder, "conversion.yaml"),
           "defaults:\n  pages: {split_level: 2}\n"
           "targets:\n  html: {format: html, output_dir: web}\n  epub: {format: epub3}\n")
@@ -1713,6 +1720,10 @@ def case_page_licenses(work):
          lambda: ids("output/web/05-cut--quotas.html") == [zero]
          == links("05-cut--quotas.html") and ids("output/web/05-cut.html") == [zero]
          or fail(repr(graph.get("output/web/05-cut--quotas.html")))),
+        ("a page copied as someone finished it, its head saying it was cut from a page an "
+         "entry names, carries its part's license all the same, as its head links it",
+         lambda: ids("output/web/06-done.html") == [by_sa] == links("06-done.html")
+         or fail(repr((graph.get("output/web/06-done.html"), links("06-done.html"))))),
         ("a page no entry names carries its part's license, which isn't the project's",
          lambda: ids("output/web/03-trade.html") == [by_sa] == links("03-trade.html")
          or fail(repr(graph.get("output/web/03-trade.html")))),

@@ -3072,6 +3072,28 @@ local function should_promote_h1(doc, index)
 end
 
 function Pandoc(doc)
+  -- The record of where a page was cut from is the run's to write, after
+  -- this filter (split-pages.py). A source that gives it itself, in its
+  -- front matter or its head, is no piece of the page it names, and was
+  -- read as one: it had that page's license and took its credit
+  -- (measured, 2026-12-24). So what a source says of it isn't kept.
+  -- html-raw.lua does the same where an HTML page is read, a page copied
+  -- as it is among them.
+  do
+    local own = {}
+    for _, name in ipairs({ 'source-page', 'source-title', 'page-part', 'page-parent',
+                            'page-parents', 'page-position' }) do
+      if doc.meta[name] ~= nil then
+        own[#own + 1] = name
+        doc.meta[name] = nil
+      end
+    end
+    if #own > 0 then
+      warn(("%s: %s in the page's own metadata, which only a run's cut of a page sets, "
+        .. "isn't read")
+        :format(source_stem(), table.concat(own, ', ')))
+    end
+  end
   doc = doc:walk({ Inlines = bare_links })
   if SPACER_LIMIT == 0 and spacers_seen > 0 then
     warn(('%d image(s) narrower than %gin look like spacers; set '

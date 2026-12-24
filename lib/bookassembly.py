@@ -44,7 +44,7 @@ from bookcontents import (
     guess_contents, walk_contents, flatten_pages, natural_key, stem_title,
     expand_split_sources, is_generated, numbered_title, toc_blocks, opener_types,
     entry_language, edition_of, edition_notes, edition_link_note, links_to,
-    page_audiences, generated_kinds, titled_pages, review_asked,
+    page_audiences, generated_kinds, titled_pages, review_asked, PART_NUMBER,
 )
 import editions
 
@@ -698,7 +698,7 @@ def plan_book(pages_dir, resolved, output):
             # pieces carry it; the group over them is called that.
             if source not in titles and meta_text(doc["meta"], "source-title"):
                 titles[source] = meta_text(doc["meta"], "source-title")
-            m = re.match(r"(\d+)/", meta_text(doc["meta"], "page-part"))
+            m = re.match(PART_NUMBER, meta_text(doc["meta"], "page-part"))
             parents = [p.get("c", "") for p in
                        doc["meta"].get("page-parents", {}).get("c", [])]
             parts[stem] = (source, int(m.group(1)) if m else None, parents,

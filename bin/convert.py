@@ -137,7 +137,8 @@ try:
                               expand_split_sources, contents_from_tree, opener_types,
                               flatten_pages, leave_out, passage_problems, edition_of,
                               edition_notes, edition_link_note, links_to, passage_wants,
-                              page_audiences, generated_kinds, titled_pages)
+                              page_audiences, generated_kinds, titled_pages,
+                              PART_NUMBER)
     import editions
     from names import safe_path, safe_stem, is_safe, output_path, by_url
     import sidecars
@@ -10310,7 +10311,7 @@ def unsaid_tree(project, pages):
             roles[stem] = meta_text(meta, "page-role")
         source = meta_text(meta, "source-page")
         if source:
-            m = re.match(r"(\d+)/", meta_text(meta, "page-part"))
+            m = re.match(PART_NUMBER, meta_text(meta, "page-part"))
             parents = [p.get("c", "") for p in
                        meta.get("page-parents", {}).get("c", [])]
             parts[stem] = (source, int(m.group(1)) if m else None, parents,

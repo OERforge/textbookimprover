@@ -3710,6 +3710,92 @@ def case_cut_page_licenses(work):
     ]
 
 
+def case_page_own_record(work):
+    """A page that says itself it was cut from another, which only a run's
+    cut of a page sets (split-pages.py): a Markdown page in its front
+    matter, an HTML page and a page finished by hand in their heads. None
+    is read as a piece of the page it names: each has the book's license
+    in its head and in the EPUB, the page named keeps its credit and its
+    own piece, and the run says what it didn't read; and a part number
+    longer than Python reads as a number ends no run."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def deeds(text):
+        return [address.split("/licenses/")[-1].split("/")[0] for address in re.findall(
+            r'<link rel="license" href="([^"]+)"', text.split("</head>")[0])]
+
+    def credits(text):
+        return [" ".join(re.sub(r"<[^>]+>", "", found).split()) for found in re.findall(
+            r'<div class="oer-license"[^>]*>\s*<p>(.*?)</p>', text, re.S)]
+
+    def html_page(title, part):
+        return ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">\n'
+                f"<title>{title}</title>\n"
+                '<meta name="source-page" content="ch1">\n'
+                f'<meta name="page-part" content="{part}">\n</head>'
+                f"<body><h1>{title}</h1><p>Its own words.</p></body></html>\n")
+    write("project.yaml", "project:\n  identifier: org.example.record\n  title: Record\n"
+          "  language: en\n  license: CC-BY-4.0\n  licenses:\n"
+          "    - {pages: [ch1], title: Borrowed, license: CC-BY-NC-4.0}\n"
+          "  contents: [ch1, front, head, done]\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n    pages: {split_level: 2}\n"
+          "  epub:\n    format: epub3\n    pages: {split_level: 2}\n")
+    write("src/book/ch1.md", "# Chapter\n\nOpening.\n\n## First\n\nWords of the piece.\n")
+    write("src/book/front.md", "---\nsource-page: ch1\nsource-title: Chapter\npage-part: 2/2\n"
+          "page-position: '1'\npage-parents: [Chapter]\n---\n\n# Front\n\nIts own words.\n")
+    write("src/book/head.html", html_page("Head", "2/2"))
+    write("src/book/_pt/done.html", html_page("Done", "9" * 5000 + "/3"))
+    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
+                          cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    said = done.stdout + done.stderr
+    where = os.path.join(work, "output", "html")
+    pages = {}
+    for name in sorted(os.listdir(where)) if os.path.isdir(where) else []:
+        if name.endswith(".html"):
+            with open(os.path.join(where, name), encoding="utf-8") as fh:
+                pages[name[:-len(".html")]] = fh.read()
+    epub = os.path.join(work, "output", "epub", "org.example.record.epub")
+    chapters, piece_kept = {}, False
+    if os.path.isfile(epub):
+        with zipfile.ZipFile(epub) as archive:
+            for name in archive.namelist():
+                if "/text/" in name and name.endswith(".xhtml"):
+                    text = archive.read(name).decode("utf-8")
+                    piece_kept = piece_kept or "Words of the piece." in text
+                    for ident in re.findall(r'<section id="page-([^"]+)"', text)[:1]:
+                        chapters[ident] = deeds(text)
+    wanted = {"ch1": ["by-nc"], "ch1--first": ["by-nc"], "front": ["by"], "head": ["by"],
+              "done": ["by"]}
+    unread = "in the page's own metadata, which only a run's cut of a page sets, isn't read"
+    return [
+        ("the run succeeds, a part number of five thousand digits in a finished page and all",
+         lambda: done.returncode == 0 and "Traceback" not in said or fail(said[-1500:])),
+        ("each page that says it was cut from another has the book's license in its head, "
+         "and the page it names and that page's piece theirs",
+         lambda: {name: deeds(text) for name, text in pages.items()} == wanted
+         or fail(repr({name: deeds(text) for name, text in pages.items()}))),
+        ("the credit stays at the end of the page's own last piece",
+         lambda: {name: [c.split(",")[0] for c in credits(text)] for name, text
+                  in pages.items() if credits(text)} == {"ch1--first": ["Adapted from Borrowed"]}
+         or fail(repr({name: credits(text) for name, text in pages.items()}))),
+        ("the EPUB's content documents link the same, and it holds the page's own piece",
+         lambda: chapters == wanted and piece_kept or fail(repr((chapters, piece_kept)))),
+        ("the run says, for each of the three, which names it didn't read",
+         lambda: f"[figures-and-tables] front: source-page, source-title, page-part, "
+                 f"page-parents, page-position {unread}" in said
+         and f"[html-raw] head.html: source-page, page-part {unread}" in said
+         and f"[html-raw] done.html: source-page, page-part {unread}" in said
+         or fail(said[-2500:])),
+    ]
+
+
 def case_hand_written_license(work):
     """A hand-written page's copy links its licenses' deeds in its head
     as a converted page's does, and nothing else of it changes; one that
@@ -20529,6 +20615,7 @@ CASES = [
     ("a PDF/A-4f note a part's PDF holds, kept or replaced", case_pdfa4f_notes),
     ("a license page by page", case_page_licenses),
     ("a page's license on what's cut from it", case_cut_page_licenses),
+    ("a page's own word that it was cut from another", case_page_own_record),
     ("a colophon, the book's credits and how a copy was made", case_colophon),
     ("a title page and a verso", case_title_page_and_verso),
     ("an organization's own address, linked from its name and escaped", case_organization_url),

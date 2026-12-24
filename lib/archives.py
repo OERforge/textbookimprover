@@ -967,6 +967,17 @@ def _generated_names(contents, depth=0):
     return out
 
 
+def _finished(paths, project, part, file_name):
+    """Whether a page of this file's name is one copied as someone
+    finished it: a file in the part's pass-through folder
+    (project.passthrough, where convert.py's hand_pages finds it)."""
+    aside = str(project.get("passthrough", "_pt") or "").strip("/")
+    try:
+        return bool(aside) and os.path.isfile(paths.source(aside, file_name, part=part))
+    except projectpaths.Refused:
+        return False
+
+
 def page_licenses(paths, project, outputs):
     """{path: [licenses]} for an archive with outputs' crate (crate.build's
     pages): each page an html target wrote, output/<its folder>/<page>.html,
@@ -976,9 +987,10 @@ def page_licenses(paths, project, outputs):
     A page the run generates (a title page, the verso, the colophon, the
     contents) isn't one, and a file in a folder under the target's isn't.
     A page's licenses are the settings' word, and a page cut from another
-    names that one in its head (bookcontents.page_provenance); a source split into
-    pages is under its part's license alone, since which pages it holds
-    is known only once it's converted."""
+    names that one in its head (bookcontents.page_provenance), which is
+    the run's word but in a page copied as someone finished it (_finished);
+    a source split into pages is under its part's license alone, since
+    which pages it holds is known only once it's converted."""
     declared = oerconfig.declared_targets(paths.config_file()) or {"html": {"format": "html"}}
     parts = project.get("parts") if isinstance(project.get("parts"), dict) else {}
     folders = {}
@@ -1007,7 +1019,10 @@ def page_licenses(paths, project, outputs):
         entries = licenses.check_entries(entries, "licenses")[0] if entries else []
         default = own.get("license") or project.get("license")
         # A regular file, its hash the build record's (_outputs_to_pack).
-        cut = bookcontents.page_provenance(paths.top(*path.split("/")))
+        # A page copied as someone finished it has the head they gave it,
+        # so what that says it was cut from isn't the run's word.
+        cut = None if _finished(paths, project, part, file_name) \
+            else bookcontents.page_provenance(paths.top(*path.split("/")))
         found = licenses.page_licenses(entries, [stem], default,
                                        {stem: cut[0]} if cut else None).get(stem)
         if found:
