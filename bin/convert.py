@@ -2591,29 +2591,13 @@ def held_reference(target, setting, path, name, after=""):
         die(f"{setting} is {name} for target {target.name}, whose parts {large}" + after)
 
 
-def refuse_large_documents(base):
-    """Stop the run where a Word file at the top of the part's sources, a
-    page's or a variant's, says its members unpack to more than a run
-    reads (too_large), before anything opens one: every part of it is
-    read whole for the copy Pandoc reads (docxrepair.repaired_copy), and
-    the reports on the sources' metadata and active content read it
-    before that. A file that isn't a zip Python can read is left for its
-    reader to say so, and Word's lock file with it.
-
-    And where a deck there says so and is packed tighter than two to one
-    (limits.deck_too_large). A deck the run can't read is named by its
-    checks and the others go on (deckrun.run), but this one stops the
-    run, since that's the one place before every reader: a first run's
-    look at the sources' metadata read a deck's pictures whole before
-    its checks came to it (measured, 2026-12-22: a deck of 3.1 MB holding
-    512 MB under a picture's name, packed 171 times, 1.1 GB of memory in
-    that look alone).
-
-    Every such file is found before the run stops, and where there's more
-    than one, each is named in a line and the run says one value of the
-    option that reads them all: named one a run, each with the value for
-    itself alone, two decks past the size stopped two runs (measured,
-    2026-12-23)."""
+def large_documents(base):
+    """The Word files and decks at the top of the part's sources that
+    refuse_large_documents stops the run for: for each, its name, why in
+    words (too_large, limits.deck_too_large), and what was found of it
+    (bytes in all, the largest member's name, its bytes, and a deck's own
+    size on disk, None for a Word file). The zips' directories alone are
+    read."""
     most = LIMITS.document_size
     large = []      # the file's name, why in words, and what was found of it
     for path in sorted(glob.glob(P(base).source("*.docx"))):
@@ -2635,16 +2619,54 @@ def refuse_large_documents(base):
             continue
         if found:
             large.append((name, why, found))
+    return large
+
+
+def large_document_lines(large):
+    """A line for each file large_documents found, LARGE_ZIPS_NAMED of
+    them at most and the rest counted."""
+    said = [f"ERROR: {name}'s parts unpack to {bags.human_size(total)} ({member} alone to "
+            f"{bags.human_size(largest)})"
+            + ("" if packed is None else f" from a file of {bags.human_size(packed)}") + "."
+            for name, _why, (total, member, largest, packed) in large[:LARGE_ZIPS_NAMED]]
+    if len(large) > LARGE_ZIPS_NAMED:
+        said.append(f"ERROR: and {len(large) - LARGE_ZIPS_NAMED} more such file(s).")
+    return said
+
+
+def refuse_large_documents(base, large=None):
+    """Stop the run where a Word file at the top of the part's sources, a
+    page's or a variant's, says its members unpack to more than a run
+    reads (too_large), before anything opens one: every part of it is
+    read whole for the copy Pandoc reads (docxrepair.repaired_copy), and
+    the reports on the sources' metadata and active content read it
+    before that. A file that isn't a zip Python can read is left for its
+    reader to say so, and Word's lock file with it.
+
+    And where a deck there says so and is packed tighter than two to one
+    (limits.deck_too_large). A deck the run can't read is named by its
+    checks and the others go on (deckrun.run), but this one stops the
+    run, since that's the one place before every reader: a first run's
+    look at the sources' metadata read a deck's pictures whole before
+    its checks came to it (measured, 2026-12-22: a deck of 3.1 MB holding
+    512 MB under a picture's name, packed 171 times, 1.1 GB of memory in
+    that look alone).
+
+    Every such file is found before the run stops, and where there's more
+    than one, each is named in a line and the run says one value of the
+    option that reads them all: named one a run, each with the value for
+    itself alone, two decks past the size stopped two runs (measured,
+    2026-12-23). large: what large_documents found, where the caller
+    has asked already (refuse_large_sources)."""
+    most = LIMITS.document_size
+    if large is None:
+        large = large_documents(base)
     if len(large) == 1:
         die(f"{large[0][0]}'s parts {large[0][1]} Nothing was converted.")
     if not large:
         return
-    for name, _why, (total, member, largest, packed) in large[:LARGE_ZIPS_NAMED]:
-        say(f"ERROR: {name}'s parts unpack to {bags.human_size(total)} ({member} alone to "
-            f"{bags.human_size(largest)})"
-            + ("" if packed is None else f" from a file of {bags.human_size(packed)}") + ".")
-    if len(large) > LARGE_ZIPS_NAMED:
-        say(f"ERROR: and {len(large) - LARGE_ZIPS_NAMED} more such file(s).")
+    for line in large_document_lines(large):
+        say(line)
     value = limits.enough(max(found[0] for _name, _why, found in large))
     die(f"Stopping: {len(large)} files at the top of the part's sources unpack to more than "
         f"the {bags.human_size(most)} a run reads of a Word or PowerPoint file, each deck "
@@ -2653,28 +2675,17 @@ def refuse_large_documents(base):
         "no limit.")
 
 
-# How many of the files refuse_large_zips finds it names, and
-# refuse_large_documents where it finds more than one.
+# How many of the files a rule names where a run stops for more than one
+# (large_zip_lines, large_document_lines).
 LARGE_ZIPS_NAMED = 20
 
 
-def refuse_large_zips(base, part):
-    """Stop the run where a zip anywhere among the part's sources, an
-    Office file, an EPUB, or a .zip, holds pictures, PDFs, and properties
-    that unpack to more than --max-document-size and to more than twice
-    the file's own size (limits.read_too_large), by what its directory
-    says, before anything opens one: the strip of metadata reads each of
-    those whole (metastrip.strip_zip), on a project's first run and with
-    --strip-sources from the sources, and on every run from a target's
-    copy of a file a page links to. Measured, 2026-12-22: a data.zip of
-    3.1 MB holding 512 MB under a picture's name cost a run 1.1 GB of
-    memory. What else a zip holds isn't read, so it isn't counted, and a
-    data set that packs well stops nothing.
-
-    Every run asks, not a first one alone: a run that stops leaves a
-    build record, after which the next isn't a first run, and would go on.
-    Each file is named, and then what to do about them; a file that isn't
-    a zip Python can read is left for its reader to say so."""
+def large_zips(base, part):
+    """The zips among the part's sources that refuse_large_zips stops the
+    run for: for each, its path from the project's top and what was found
+    of it (limits.read_too_large: the bytes a run would read whole, the
+    largest such member's name, its bytes, and the file's size on disk).
+    The zips' directories alone are read."""
     import metastrip
     import sourcestrip
     top, sources = P(base).top(), P(base).sources(part)
@@ -2691,14 +2702,47 @@ def refuse_large_zips(base, part):
             continue
         if found:
             large.append((os.path.relpath(path, top), found))
+    return large
+
+
+def large_zip_lines(large):
+    """A line for each file large_zips found, LARGE_ZIPS_NAMED of them at
+    most and the rest counted."""
+    said = [f"ERROR: {name}: the pictures, PDFs, and properties in it unpack to "
+            f"{bags.human_size(total)} ({member} alone to {bags.human_size(largest)}) from a "
+            f"file of {bags.human_size(packed)}."
+            for name, (total, member, largest, packed) in large[:LARGE_ZIPS_NAMED]]
+    if len(large) > LARGE_ZIPS_NAMED:
+        said.append(f"ERROR: and {len(large) - LARGE_ZIPS_NAMED} more such file(s).")
+    return said
+
+
+def refuse_large_zips(base, part, large=None):
+    """Stop the run where a zip anywhere among the part's sources, an
+    Office file, an EPUB, or a .zip, holds pictures, PDFs, and properties
+    that unpack to more than --max-document-size and to more than twice
+    the file's own size (limits.read_too_large), by what its directory
+    says, before anything opens one: the strip of metadata reads each of
+    those whole (metastrip.strip_zip), on a project's first run and with
+    --strip-sources from the sources, and on every run from a target's
+    copy of a file a page links to. Measured, 2026-12-22: a data.zip of
+    3.1 MB holding 512 MB under a picture's name cost a run 1.1 GB of
+    memory. What else a zip holds isn't read, so it isn't counted, and a
+    data set that packs well stops nothing.
+
+    Every run asks, not a first one alone: a run that stops leaves a
+    build record, after which the next isn't a first run, and would go on.
+    Each file is named, and then what to do about them; a file that isn't
+    a zip Python can read is left for its reader to say so. large: what
+    large_zips found, where the caller has asked already
+    (refuse_large_sources)."""
+    top, sources = P(base).top(), P(base).sources(part)
+    if large is None:
+        large = large_zips(base, part)
     if not large:
         return
-    for name, (total, member, largest, packed) in large[:LARGE_ZIPS_NAMED]:
-        say(f"ERROR: {name}: the pictures, PDFs, and properties in it unpack to "
-            f"{bags.human_size(total)} ({member} alone to {bags.human_size(largest)}) from a "
-            f"file of {bags.human_size(packed)}.")
-    if len(large) > LARGE_ZIPS_NAMED:
-        say(f"ERROR: and {len(large) - LARGE_ZIPS_NAMED} more such file(s).")
+    for line in large_zip_lines(large):
+        say(line)
     folder = os.path.relpath(sources, top)
     where = "the book's folder" if folder == os.curdir else f"{folder}/"
     value = limits.enough(max(found[0] for _name, found in large))
@@ -2712,6 +2756,46 @@ def refuse_large_zips(base, part):
         "  - If the pictures in it are TIFF, put PNG or JPEG ones in their place, which a zip "
         "hardly packs.",
         "  - If you trust it as it is, run again with "
+        f"--max-document-size {value}, which reads each file found, or with 0, which "
+        "reads any."))
+
+
+def refuse_large_sources(base, part):
+    """Stop the run for every file among the part's sources that's past
+    --max-document-size by either rule, at once: the Word files and decks
+    at the top (refuse_large_documents) and every other zip the strip of
+    metadata reads (refuse_large_zips). Asked one after the other, each
+    stopping the run for its own, a part with a deck and a data.zip past
+    the size stopped two runs, the first naming a value the second file
+    was past (measured, 2026-12-24: 413K, then 500K). Where one rule
+    alone finds anything, the run stops with that rule's words, as
+    before. Where both do, each file is named in a line of its rule's,
+    and the run says one value of the option that reads them all. A Word
+    file or a deck at the top that both rules find is the first rule's."""
+    documents = large_documents(base)
+    top = P(base).top()
+    held = {os.path.abspath(P(base).source(name)) for name, _why, _found in documents}
+    zips = [(name, found) for name, found in large_zips(base, part)
+            if os.path.abspath(os.path.join(top, name)) not in held]
+    if not (documents and zips):
+        refuse_large_documents(base, documents)
+        refuse_large_zips(base, part, zips)
+        return
+    for line in large_document_lines(documents) + large_zip_lines(zips):
+        say(line)
+    folder = os.path.relpath(P(base).sources(part), top)
+    where = "the book's folder" if folder == os.curdir else f"{folder}/"
+    value = limits.enough(max([found[0] for _name, _why, found in documents]
+                              + [found[0] for _name, found in zips]))
+    die(projectpaths.lines(
+        f"Stopping: {len(documents) + len(zips)} files among the part's sources are past the "
+        f"{bags.human_size(LIMITS.document_size)} a run reads of one (--max-document-size): a "
+        "Word or PowerPoint file at the top whose parts unpack to more than that, a deck to "
+        "more than twice its own size too, and any other zip whose pictures, PDFs, and "
+        "properties unpack to more than that and to more than twice the file's size. Nothing "
+        "was converted. To go on, do one of these:",
+        f"  - If you don't know a file, or the book doesn't need it, take it out of {where}.",
+        "  - If you trust them as they are, run again with "
         f"--max-document-size {value}, which reads each file found, or with 0, which "
         "reads any."))
 
@@ -11473,8 +11557,7 @@ def main():
             f"them, and a part reads only its own folders (src/{PART}/, sidecars/{PART}/). "
             "Put a copy of each file in the link's place. Nothing was converted.")
     check_kinds(base)
-    refuse_large_documents(base)
-    refuse_large_zips(base, PART)
+    refuse_large_sources(base, PART)
 
     def before(run):
         # Outside the sandbox, where the sources can be written, once the

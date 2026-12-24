@@ -5621,8 +5621,9 @@ def case_pptx_settings(work):
          "the part is read, naming the part and the option",
          lambda: "slides.reference_doc is large.pptx for target slides, whose parts unpack to "
          "300." in unread["large"][0].stderr and "(ppt/presentation.xml alone to 300.0 MB), "
-         "more than the 256.0 MB a run reads of a Word or PowerPoint file. --max-document-size "
-         "SIZE raises that, for a file you trust." in unread["large"][0].stderr
+         "more than the 256.0 MB a run reads of a Word or PowerPoint file. If you trust the "
+         "file, run again with --max-document-size 301M, or 0 for no limit."
+         in unread["large"][0].stderr
          or fail(unread["large"][0].stderr[-800:])),
         ("a reference document that isn't there stops the run, saying it's named from the "
          "project's top",

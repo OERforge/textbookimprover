@@ -13077,7 +13077,8 @@ def case_document_size(work):
             and "Nothing was converted." in said and not built \
             or fail(said[-800:] + repr(built))
     rest = " alone to 300.0 MB), more than the 256.0 MB a run reads of a Word or PowerPoint " \
-        "file. --max-document-size SIZE raises that, for a file you trust."
+        "file. If you trust the file, run again with --max-document-size 301M, or 0 for no " \
+        "limit."
     return [
         ("a Word reference document whose zip says its parts unpack to 300 MB stops the run "
          "before anything is converted, naming the setting, the file, its largest part, and "
@@ -13110,7 +13111,10 @@ def case_zip_size(work):
     which isn't a first one, with the file named and what to do; so does
     --strip-sources, the sources as they were. With the value the run
     names it's built, the zip beside its page, and one whose bulk is a
-    table is built at the lower limit. The padding is 400 KB of zeros."""
+    table is built at the lower limit. With a Word file past the size
+    at the sources' top too, the run stops once for both, and builds
+    with the one value it names. The padding is 400 KB of zeros; the
+    Word file is the suite's own, which unpacks to more than that."""
     def folder_of(name, member):
         folder = os.path.join(work, name)
         os.makedirs(os.path.join(folder, "src", "book", "data"))
@@ -13147,6 +13151,15 @@ def case_zip_size(work):
     raised_built = built(padded)
     table, _path = folder_of("table", "table.csv")
     passed = run(table, *small)
+    both, _path = folder_of("both", "map.png")
+    shutil.copy(os.path.join(FIXTURES, "metadata.docx"),
+                os.path.join(both, "src", "book", "big.docx"))
+    once = run(both, *small)
+    once_said, once_built = once.stdout + once.stderr, built(both)
+    for_both = re.search(r"--max-document-size (\d+[KM]), which reads each file found",
+                         once_said)
+    both_raised = run(both, "--max-document-size", for_both.group(1) if for_both else "1K")
+    both_built = built(both)
     return [
         ("a zip among the sources whose picture unpacks past --max-document-size and twice the "
          "file's size stops the run, the next one, and --strip-sources, each naming it and "
@@ -13164,6 +13177,18 @@ def case_zip_size(work):
         ("a zip whose bulk is a table, which no run reads, is built at the lower limit",
          lambda: passed.returncode == 0 and built(table) == ["data.zip", "one.html"]
          or fail(passed.stderr[-900:])),
+        ("a Word file past the size at the sources' top and a zip past it in a folder stop "
+         "one run, each named in a line and one value given, and the run with that value "
+         "builds",
+         lambda: once.returncode != 0 and "Traceback" not in once_said
+         and "ERROR: big.docx's parts unpack to " in once_said
+         and "ERROR: src/book/data/data.zip: the pictures, PDFs, and properties in it unpack "
+         "to 400.0 KB" in once_said
+         and "Stopping: 2 files among the part's sources are past the 300.0 KB a run reads of "
+         "one (--max-document-size)" in once_said and "Nothing was converted." in once_said
+         and bool(for_both) and once_built == [] and both_raised.returncode == 0
+         and both_built == ["data.zip", "one.html"]
+         or fail(once_said[-900:] + repr(both_built) + both_raised.stderr[-600:])),
     ]
 
 
@@ -16537,7 +16562,8 @@ def case_remediate_docx(work):
          lambda: large.returncode == 1 and "Traceback" not in large.stderr
          and re.search(r"remediate: ch1\.docx's parts unpack to \d+\.\d KB \(word/\S+ alone to "
                        r"\d+\.\d KB\), more than the 2\.0 KB a run reads of a Word or PowerPoint "
-                       r"file\. --max-document-size SIZE raises that, for a file you trust\. "
+                       r"file\. If you trust the file, run again with --max-document-size "
+                       r"\d+K, or 0 for no limit\. "
                        r"Not copied\.", large.stderr)
          and not exists(work, "large", "ch1.docx") and no_size.returncode != 0
          and "remediate: big isn't a size (6G, 6000M)" in no_size.stderr

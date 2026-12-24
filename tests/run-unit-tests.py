@@ -33478,9 +33478,10 @@ def check_document_size():
         ("a reference document said to unpack to more is refused by its size, its largest "
          "part named, before a part is read, a deck's too",
          lambda: all("whose parts unpack to 300.0 MB (word/media/dummy.png alone to 300.0 MB), "
-                     "more than the 256.0 MB a run reads of a Word or PowerPoint file. "
-                     "--max-document-size SIZE raises that, for a file you trust. Nothing was "
-                     "converted." in told and told.startswith(setting + " is templates/")
+                     "more than the 256.0 MB a run reads of a Word or PowerPoint file. If "
+                     "you trust the file, run again with --max-document-size 301M, or 0 for no "
+                     "limit. Nothing was converted." in told
+                     and told.startswith(setting + " is templates/")
                      and not opened for setting, (told, opened) in (
                          ("docx.reference_doc", over), ("slides.reference_doc", deck)))
          or fail(repr((over, deck)))),
@@ -33614,6 +33615,28 @@ def check_zip_size():
     for number in range(convert.LARGE_ZIPS_NAMED):
         shutil.copy(padded, os.path.join(book, "data", f"more-{number:02}.zip"))
     crowd = sources(50000).splitlines()
+    # Both rules' files in one part: a Word file past the size, one that
+    # both rules find, and a zip of data, the largest of the three; then
+    # each rule's files alone.
+    both, alone = os.path.join(work, "both"), os.path.join(work, "alone")
+    written("both/big.docx", [("word/document.xml", bytes(70000))])
+    written("both/padded.docx", [("word/media/pad.png", zeros)])
+    written("both/data/one.zip", [("pad.png", bytes(80000))])
+    written("alone/big.docx", [("word/document.xml", bytes(70000))])
+
+    def together(folder, limit):
+        said = []
+        convert.say, convert.LIMITS = said.append, limits.Limits(document_size=limit)
+        try:
+            convert.refuse_large_sources(folder, "book")
+        except SystemExit as stop:
+            said.append(f"STOPPED {stop.code}")
+        finally:
+            convert.say, convert.LIMITS = saved_say, saved_limits
+        return "\n".join(str(line) for line in said)
+    joined, joined_by_value = together(both, 50000), together(both, limits.parse_size("79K"))
+    joined_by_less = together(both, limits.parse_size("69K"))
+    zips_alone, word_alone = together(book, 50000).splitlines(), together(alone, 50000)
     return [
         ("a zip whose pictures and PDFs unpack to more than the limit and more than twice the "
          "file's size is found, with what they come to, the largest, and the file's size, a "
@@ -33656,6 +33679,28 @@ def check_zip_size():
          and "ERROR: and 3 more such file(s)." in crowd
          and any(line.startswith("Stopping: 23 file(s) ") for line in crowd)
          or fail(larger[-300:] + "|" + by_smaller[:200] + "|" + repr(crowd[-3:])[:400])),
+        ("a part with a Word file past the size, a second that both rules find, and another "
+         "zip past it stops once: each file named in one line, of the rule that found it "
+         "first, and one value given that reads them all, which does",
+         lambda: [line.split(" unpack to ")[0] for line in joined.splitlines()
+                  if line.startswith("ERROR: ")] == [
+                      "ERROR: big.docx's parts", "ERROR: padded.docx's parts",
+                      "ERROR: data/one.zip: the pictures, PDFs, and properties in it"]
+         and "Stopping: 3 files among the part's sources are past the 48.8 KB a run reads of "
+         "one (--max-document-size)" in joined and "Nothing was converted." in joined
+         and "take it out of the book's folder." in joined
+         and "--max-document-size 79K, which reads each file found, or with 0" in joined
+         and "STOPPED" in joined and joined_by_value == ""
+         and "data/one.zip" in joined_by_less and "big.docx" not in joined_by_less
+         or fail(joined + "|" + joined_by_value + "|" + joined_by_less)),
+        ("where one rule alone finds a file the run stops with that rule's words: the zips' "
+         "as that rule gives them, and a Word file's, which name the value that reads it",
+         lambda: zips_alone == crowd and "ERROR" not in word_alone
+         and "big.docx's parts unpack to 68.4 KB (word/document.xml alone to 68.4 KB), more "
+         "than the 48.8 KB a run reads of a Word or PowerPoint file. If you trust the file, "
+         "run again with --max-document-size 69K, or 0 for no limit. Nothing was converted."
+         in word_alone and "STOPPED" in word_alone
+         or fail(repr(zips_alone[-2:])[:300] + "|" + word_alone)),
     ]
 
 

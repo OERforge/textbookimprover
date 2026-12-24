@@ -181,8 +181,8 @@ def document_too_large(archive, most):
     total, name, largest = found
     return (f"unpack to {bags.human_size(total)} ({name} alone to "
             f"{bags.human_size(largest)}), more than the {bags.human_size(most)} a run reads of "
-            "a Word or PowerPoint file. --max-document-size SIZE raises that, for a file you "
-            "trust.")
+            "a Word or PowerPoint file. If you trust the file, run again with "
+            f"--max-document-size {enough(total)}, or 0 for no limit.")
 
 
 def read_too_large(archive, most, wanted):
