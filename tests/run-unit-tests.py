@@ -3621,6 +3621,13 @@ def check_page_licenses():
     refused = [resolved("  licenses:\n    - {pages: ch1, title: T}\n"),
                resolved("  parts:\n    book:\n      kind: book\n      licenses:\n"
                         "        - {pages: s1, statement: S, changes: C}\n")]
+    # Two hundred entries over a page cut into as many pieces: each names
+    # the page, and then each but the first names what's after its mark.
+    crowd = [{"pages": ["p"], "title": f"T{n}", "license": "CC-BY-4.0"} for n in range(200)]
+    marks = crowd[:1] + [dict(entry, pages=["p--"], license="CC-BY-SA-4.0")
+                         for entry in crowd[1:]]
+    cut_small = ["p"] + [f"p--s{n}" for n in range(200)]
+    of_p = dict.fromkeys(cut_small, "p")
     return [
         ("a license's short name as Creative Commons writes it, a space after CC, and "
          "another as given",
@@ -3720,6 +3727,13 @@ def check_page_licenses():
                       partly(["ch03--a*"]), partly(["*--a"]), partly(["ch03-*"], "cc-by-4.0"),
                       partly(["ch03-*"], ""), partly(["ch02-*"])))
          or fail(repr(partly(["ch03-*"])))),
+        ("both settled once for each piece: two hundred entries over a page cut into as "
+         "many, read in time",
+         lambda: timed(lambda: (licenses.set_aside(crowd, cut_small, of_p),
+                                licenses.partly_named(marks, cut_small, "CC-BY-NC-4.0", of_p),
+                                licenses.set_aside(crowd[:2] + [dict(crowd[2], pages=["p--s7"])],
+                                                   cut_small, of_p)), 4)
+         == ([], [], [(1, ["p--s7"]), (2, ["p--s7"])])),
         ("an entry naming no page found by its place, and the rights except where otherwise "
          "noted only where a license differs from the part's",
          lambda: licenses.unmatched(entries + [{"pages": ["nothing*"]}], order) == [4]

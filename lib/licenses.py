@@ -455,10 +455,16 @@ def set_aside(entries, ordered, sources):
     """[(the entry's place, pieces)]: for each entry with a license, the
     pieces of a page it names that it isn't applied to, since another
     entry gives each a license of its own (applied)."""
+    entries = list(entries or [])
+    # What holds for each piece is settled once: asked again for each
+    # entry, it cost the square of the entries (measured, 2026-12-24).
+    cut = [stem for stem in ordered if sources.get(stem)]
+    held = {stem: {id(entry) for entry in applied(entries, stem, sources[stem])}
+            for stem in cut}
     out = []
-    for index, entry in enumerate(entries or [], 1):
-        pieces = [stem for stem in ordered if sources.get(stem) and names(entry, sources[stem])
-                  and not any(held is entry for held in applied(entries, stem, sources[stem]))]
+    for index, entry in enumerate(entries, 1):
+        named = {page: names(entry, page) for page in {sources[stem] for stem in cut}}
+        pieces = [stem for stem in cut if named[sources[stem]] and id(entry) not in held[stem]]
         if pieces:
             out.append((index, pieces))
     return out
@@ -476,6 +482,9 @@ def partly_named(entries, ordered, default, sources):
     for stem in ordered:
         if sources.get(stem):
             groups.setdefault(sources[stem], []).append(stem)
+    # The pieces any entry gives a license, settled once (set_aside).
+    licensed = page_licenses(entries, [stem for stem in ordered if sources.get(stem)], "",
+                             sources)
     out = []
     for index, entry in enumerate(entries or [], 1):
         if not entry.get("license") \
@@ -484,8 +493,7 @@ def partly_named(entries, ordered, default, sources):
         for page, pieces in groups.items():
             if names(entry, page) or not names(entry, page + "--"):
                 continue
-            left = [stem for stem in pieces if not names(entry, stem)
-                    and stem not in page_licenses(entries, [stem], "", sources)]
+            left = [stem for stem in pieces if not names(entry, stem) and stem not in licensed]
             if left and len(left) < len(pieces):
                 out.append((index, page, left))
     return out
