@@ -47,6 +47,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1519,6 +1520,133 @@ url="#ost/api/ex/test-f2"/></para></problem></exercise></section>""")
          lambda: nosuch.returncode != 0
          and "No repository named has a book called no-such-book" in nosuch.stderr),
     ]
+
+def case_run_not_cached(work):
+    """A run that unpacks a book whose exercises aren't in the cache, which
+    it never asks the bank for: it says how many it left out, and the
+    commands that put them in, which do; nothing once they're there; and
+    nothing where the part is only unpacked again beside the project, to
+    record what its upstream held, since what it says to empty then holds
+    the person's pages."""
+    version = pandoc_version()
+    if version is None or version < (3, 9):
+        print("  skip  a run needs Pandoc 3.9 or later")
+        return []
+    project = os.path.join(work, "project")
+    repo = os.path.join(project, "upstream", "osbooks two")
+    books = ""
+    for slug, uuid in (("tiny-asked", "3"), ("tiny-other", "4")):
+        books += (f'<book slug="{slug}" style="marketing" '
+                  f'href="../collections/{slug}.collection.xml"/>')
+        write(os.path.join(repo, "collections", slug + ".collection.xml"),
+              COLLECTION.format(title=slug, slug=slug,
+                                uuid=uuid * 8 + "-2222-4333-8444-777777777777", content="""
+<col:subcollection><md:title>Selling Basics</md:title><col:content>
+<col:module document="m33001"/><col:module document="m33002"/>
+</col:content></col:subcollection>"""))
+    write(os.path.join(repo, "META-INF", "books.xml"),
+          '<container xmlns="https://openstax.org/namespaces/book-container" version="1">'
+          + books + "</container>")
+    module(repo, "m33001", "In Focus", """
+<para id="p1">A shop opens.</para>""", cls="introduction")
+    module(repo, "m33002", "What Selling Is", """
+<para id="p1">Selling is offering.</para>
+<section id="kc" class="knowledge-check"><title>Knowledge Check</title>
+<exercise id="x1"><problem id="pr1"><para id="pp1"><link class="os-embed"
+url="#exercise/TEST_R1"/></para></problem></exercise>
+<exercise id="x2"><problem id="pr2"><para id="pp2"><link class="os-embed"
+url="#exercise/TEST_R2"/></para></problem></exercise></section>""")
+    write(os.path.join(project, "project.yaml"), """project:
+  title: Tiny
+  parts:
+    book:
+      kind: book
+      from:
+        file: upstream/osbooks two
+        unpacker: cnx
+        options: [--book=tiny-asked]
+""")
+    picture = "https://example.org/asked-picture"
+    answers = {
+        "nickname:TEST_R1": bank_item("TEST_R1", f'Which shop? <img src="{picture}" alt="A shop">',
+                                      ["This", "That"], 0, "This."),
+        "nickname:TEST_R2": bank_item("TEST_R2", "Which day?", ["Today", "Never"], 0, "Today.")}
+    api = "https://exercises.openstax.org/api/exercises?q="
+    with open(os.path.join(work, "bank.json"), "w", encoding="utf-8") as fh:
+        json.dump(dict({api + k: v for k, v in answers.items()},
+                       **{picture: ONE_PIXEL.decode("latin-1")}), fh)
+    write(os.path.join(work, "runner.py"), BANK_RUNNER)
+    env = dict(os.environ, XDG_CACHE_HOME=os.path.join(work, "xdg"))
+    env.pop("OPENSTAX_EXERCISES_TOKEN", None)
+    sources = os.path.join(project, "src", "book")
+
+    def run():
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=project, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL, env=env)
+
+    def said(done):
+        return [line for line in (done.stdout + done.stderr).splitlines()
+                if "exercise bank" in line]
+
+    def page():
+        path = os.path.join(sources, "1-1-what-selling-is.html")
+        return read(path) if os.path.exists(path) else ""
+
+    def empty():
+        shutil.rmtree(sources)
+        os.makedirs(sources)
+
+    first = run()
+    without = page()
+    # The record gone, a run unpacks the book again beside the project.
+    os.remove(os.path.join(project, "output", "work", "unpacked", "book.txt"))
+    recorded = run()
+    # The command as the run gave it, the bank's stand-in in its place.
+    line = (said(first) or [""])[0]
+    given = re.search(r"from the project's folder: (.*?); then empty src/book/", line)
+    command = shlex.split(given.group(1)) if given else []
+    asked = os.path.join(work, "asked.txt")
+    open(asked, "w").close()
+    fetched = subprocess.run(
+        ["python3", os.path.join(work, "runner.py"), os.path.join(ROOT, "lib"),
+         *command[1:2], os.path.join(work, "bank.json"), asked, *command[2:]],
+        cwd=project, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env) \
+        if command else None
+    empty()
+    after = run()
+    put_in = page()
+    shutil.rmtree(os.path.join(work, "xdg", "textbookimprover", "cnx-exercises", "images"),
+                  ignore_errors=True)
+    empty()
+    pictureless = run()
+    return [
+        ("a run that unpacks a book says how many of its exercises aren't in the cache, a "
+         "sentence standing in each one's place",
+         lambda: first.returncode == 0 and len(said(first)) == 1
+         and line.startswith("WARNING: ") and "2 of the book's exercises" in line
+         and without.count("couldn't be put in here") == 2),
+        ("and the command it gives, for the one book of the repository's two, fetches them "
+         "and their picture into the cache the run reads",
+         lambda: fetched is not None and fetched.returncode == 0
+         and command[1].endswith(os.path.join("util", "fetch-exercises.py"))
+         and command[2:] == ["--book=tiny-asked", os.path.join("upstream", "osbooks two")]
+         and "2 exercise(s) of 1 book(s)" in fetched.stdout
+         and "1 of 1 picture(s) in the cache" in fetched.stdout),
+        ("after which the part, emptied and unpacked again, has them, and nothing is said",
+         lambda: after.returncode == 0 and not said(after)
+         and "Which shop?" in put_in and "Which day?" in put_in
+         and "couldn't be put in here" not in put_in),
+        ("a picture alone missing from the cache is said too",
+         lambda: len(said(pictureless)) == 1
+         and "1 of the pictures its exercises show" in said(pictureless)[0]
+         and "of the book's exercises" not in said(pictureless)[0]),
+        ("and where the part is unpacked again only to record what its upstream held, a run "
+         "says nothing of emptying it",
+         lambda: recorded.returncode == 0 and not said(recorded)
+         and os.path.exists(os.path.join(project, "output", "work", "unpacked", "book.txt"))),
+    ]
+
 
 # The bank's TeX, in LaTeX's forms ----------------------------------------
 
@@ -4236,6 +4364,7 @@ CASES = [
     ("the bank's fetches, checked", case_guarded_fetch),
     ("the reports, written through no link", case_report_links),
     ("util/fetch-exercises.py, for books and for a list", case_fetch_exercises),
+    ("a run that unpacks a book whose exercises aren't in the cache", case_run_not_cached),
     ("the bank's TeX, in LaTeX's forms", case_texforms),
     ("the bank's decorative pictures, as the pages show them",
      case_decorative),

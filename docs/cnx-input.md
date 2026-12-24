@@ -163,12 +163,34 @@ Many of OpenStax's newer books keep exercises outside the repository, in OpenSta
 
 The first unpacking of such a book fetches every exercise, several at a time, and keeps each in a cache, `~/.cache/textbookimprover/cnx-exercises` by default (`--exercises-cache` names another), so later runs need no network and the cache can be copied to a machine that has none. `--offline` uses the cache alone. An exercise that can't be had is a sentence saying so where it would stand, and a row in the report.
 
-So fetching is part of unpacking, not a step of its own. A book's exercises are fetched as `unpack-cnx.py` puts the book together, and the pages it writes hold them, so `convert.py`, which reads those pages, never asks the bank for anything, and converting the book again, or to other formats, fetches nothing. An exercise already in the cache isn't fetched again, which also means the cache isn't brought up to date on its own: an exercise OpenStax changes in the bank later is unpacked as it was cached until the bank is asked again (below) or its file in the cache is deleted. Without the network, an exercise the cache doesn't have is the sentence saying so, and the report's `exercise-missing`; unpacking the book again with the network, into a new folder as always, puts it in. To unpack on a machine that can't reach the bank, unpack the book once on one that can, copy the cache's folder across, and unpack with `--offline`, naming the copy with `--exercises-cache` if it isn't in the default place:
+Run by hand, `unpack-cnx.py` fetches as it unpacks, with no step of its own; a run that unpacks the book for a project never fetches, so there it's a step ([below](#a-book-a-run-unpacks)). By hand, a book's exercises are fetched as `unpack-cnx.py` puts the book together, and the pages it writes hold them, so `convert.py`, which reads those pages, never asks the bank for anything, and converting the book again, or to other formats, fetches nothing. An exercise already in the cache isn't fetched again, which also means the cache isn't brought up to date on its own: an exercise OpenStax changes in the bank later is unpacked as it was cached until the bank is asked again (below) or its file in the cache is deleted. Without the network, an exercise the cache doesn't have is the sentence saying so, and the report's `exercise-missing`; unpacking the book again with the network, into a new folder as always, puts it in. To unpack on a machine that can't reach the bank, unpack the book once on one that can, copy the cache's folder across, and unpack with `--offline`, naming the copy with `--exercises-cache` if it isn't in the default place:
 
 ```bash
 python3 $T/bin/unpack-cnx.py osbooks-principles-marketing --book principles-marketing \
     -o ~/books/marketing --exercises-cache ~/cnx-exercises --offline
 ```
+
+### A book a run unpacks
+
+Where a project names the repository as a part's `from`, `convert.py` unpacks the book, and a run asks nothing of the network: it reads the exercises from the cache and leaves out those the cache doesn't have. `fetch-project.py` fetches the repository, not the exercises. So fetch them between the two, from the project's folder:
+
+```bash
+python3 $T/bin/fetch-project.py
+python3 $T/util/fetch-exercises.py output/work/fetched/book
+python3 $T/bin/convert.py
+```
+
+`output/work/fetched/book` is the folder the repository was fetched into, for a part named `book`; for a repository kept in `upstream/`, name that folder instead. Where the repository holds several books, `--book` names the one the part's `options` do.
+
+A run that unpacks a book without its exercises warns of it, with the command that fetches them:
+
+```
+WARNING: not in the cache of OpenStax's exercise bank (/home/you/.cache/textbookimprover/cnx-exercises), and so left out of the pages: 136 of the book's exercises, each a sentence saying so on its page. A run asks nothing of the network. To put them in, from the project's folder: python3 /home/you/src/textbookimprover/util/fetch-exercises.py output/work/fetched/book; then empty src/book/, keeping the folder itself, and run again. A change made to a page there goes with it.
+```
+
+A run unpacks a part only into an empty folder, so a book unpacked without its exercises stays so, however full the cache is later, until `src/book/` is emptied. Do that before correcting any page there. The later runs, and a project archive that holds the part's sources, need neither the cache nor the network, the exercises being in the pages.
+
+### What a fetch checks, and bringing exercises up to date
 
 What's fetched is checked as it's fetched. The bank's answers are asked for over `https:` alone, and a token in `OPENSTAX_EXERCISES_TOKEN` goes to the bank's own host and to no other a redirect leads to. A picture an answer names is fetched over `http:` or `https:` without the token. Either is refused where its host is on this machine or its network rather than the public internet (checked before connecting, and again on the address reached where there's no proxy between), after five redirects, or past 32 MB, and a refused one is reported as one that couldn't be had.
 

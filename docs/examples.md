@@ -733,7 +733,7 @@ The part book's repository, at 1fb76e647756: 742 file(s) in output/work/fetched/
 Fetched and checked: 0 file(s) laid out, 1 part's repository.
 ```
 
-The NOTE is Ubuntu 22.04's Git, which is older than 2.37 ([Requirements](installation.md#requirements)); with a newer Git it isn't printed. The repository's files are in `output/work/fetched/book/`, which a run unpacks and never changes; the six left out are the repository's own files for the tools its authors use and a `.DS_Store`, none of them the book's. A fetch that fails is often the network rather than the repository: a plain `git fetch` of the same commit, in an empty folder, says which. A run itself never touches the network.
+The NOTE is Ubuntu 22.04's Git, which is older than 2.37 ([Requirements](installation.md#requirements)); with a newer Git it isn't printed. The repository's files are in `output/work/fetched/book/`, which a run unpacks and never changes; the six left out are the repository's own files for the tools its authors use and a `.DS_Store`, none of them the book's. A fetch that fails is often the network rather than the repository: a plain `git fetch` of the same commit, in an empty folder, says which. A run itself never touches the network. This book keeps no exercises in OpenStax's exercise bank; one that does needs them fetched too, before the first run ([A book a run unpacks](cnx-input.md#a-book-a-run-unpacks)).
 
 ### 3. A first run
 

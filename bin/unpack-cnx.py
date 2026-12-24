@@ -72,6 +72,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import argparse
 import os
+import shlex
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -92,6 +93,42 @@ try:
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
              "beside bin/.")
+
+
+def not_cached(args, repo, book, bank, result):
+    """What to say of the exercises and pictures --offline left out because
+    the cache hasn't them, and what puts them in; or None. A run always
+    gives --offline, and prints only an unpacker's NOTE and WARNING lines,
+    so this is one line, and where a run learns it at all."""
+    exercises = len(bank.failures)
+    pictures = sum(check == "exercise-image-missing" for _, check, _ in result.notes)
+    if not bank.offline or not (exercises or pictures):
+        return None
+    top, repository = os.path.realpath(args.output or book.slug), os.path.realpath(args.repository)
+    inside = os.path.commonpath([top, repository]) == top
+    if args.from_run and not inside:
+        # Unpacked again beside the project, to record what its upstream
+        # held: the part's own pages aren't these, and aren't to be emptied.
+        return None
+    left = []
+    if exercises:
+        left.append(f"{exercises} of the book's exercises, each a sentence saying so on its page")
+    if pictures:
+        left.append(f"{pictures} of the pictures its exercises show")
+    fetch = ["python3", os.path.join(os.path.dirname(HERE), "util", "fetch-exercises.py")]
+    if len(repo.books) > 1:
+        fetch.append(f"--book={book.slug}")
+    if args.exercises_cache:
+        fetch.append(f"--exercises-cache={args.exercises_cache}")
+    fetch.append(os.path.relpath(repository, top) if args.from_run else args.repository)
+    return (f"WARNING: not in the cache of OpenStax's exercise bank ({bank.cache}), and so left "
+            "out of the pages: " + ", and ".join(left) + ". "
+            + ("A run asks nothing of the network. To put them in, from the project's folder: "
+               f"{shlex.join(fetch)}; then empty src/{args.part}/, keeping the folder itself, "
+               "and run again. A change made to a page there goes with it."
+               if args.from_run else
+               "To put them in, unpack the book into a new folder without --offline, or after: "
+               + shlex.join(fetch)))
 
 
 def main():
@@ -176,6 +213,9 @@ def main():
               + (f"; {result.exercises_missing} couldn't be had"
                  if result.exercises_missing else "")
               + f" (cache: {bank.cache}).")
+    warning = not_cached(args, repo, book, bank, result)
+    if warning:
+        print(warning, file=sys.stderr)
     if bank.update:
         cached = len(bank.updated) + len(bank.unchanged) + len(bank.not_updated)
         missing = len(bank.asked & set(bank.failures))
