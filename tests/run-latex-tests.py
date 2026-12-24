@@ -76,6 +76,7 @@ BIN = os.path.join(ROOT, "bin")
 sys.path.insert(0, HERE)
 import laidout  # noqa: E402
 import parallel  # noqa: E402
+import pdftext  # noqa: E402
 
 # What every run of the suite's says, since each is given --no-sandbox:
 # a check that a run warns of nothing leaves it out.
@@ -856,6 +857,13 @@ def skip(reason):
         SKIPPED.append(reason)
         print(f"        {reason}")
     return True
+
+
+def no_reader():
+    """Why a PDF's structure can't be read with its languages: pikepdf or
+    poppler's pdfinfo missing."""
+    return (pdftext.no_pikepdf("the PDF's structure") if pdftext.pikepdf is None
+            else "no pdfinfo to read the PDF's structure")
 
 
 def case_book(work):
@@ -3495,7 +3503,7 @@ def case_page_languages(work):
             return skip(why)
         found = tags(name, pdf)
         if found is None:
-            return skip("no pikepdf to read the PDF's structure")
+            return skip(pdftext.no_pikepdf("the PDF's structure"))
         return (built[name][0] if status is None else status) == 0 and found == expected
 
     def text_of(name, pdf):
@@ -3545,7 +3553,7 @@ def case_page_languages(work):
                               timeout=300, stdin=subprocess.DEVNULL)
         found = tags(None, None, place(notes, "later.pdf"))
         if found is None:
-            return skip("no pikepdf to read the PDF's structure")
+            return skip(pdftext.no_pikepdf("the PDF's structure"))
         return done.returncode == 0 and [lang for _, lang in found] == ["es", "es"]
 
     notes_said = built.get("notes", (1, ""))[1]
@@ -4008,7 +4016,7 @@ def case_babel_languages(work):
             return german
         structure = pdf_structure(pdf)
         if structure is None:
-            return "no pikepdf or pdfinfo to read the PDF's structure"
+            return no_reader()
         return structure
 
     def spans():
@@ -4092,7 +4100,7 @@ def case_babel_languages(work):
             one, other = words(built["with"][0]), words(built["bare"][0])
             with_block = structure_tree(built["with"][0])
             if with_block is None:
-                return skip("no pikepdf to read the PDF's structure")
+                return skip(pdftext.no_pikepdf("the PDF's structure"))
             if not (len(one) == len(other) > 20
                     and [w[4] for w in one] == [w[4] for w in other]
                     and max(abs(float(a) - float(b)) for p, q in zip(one, other)
@@ -4112,7 +4120,7 @@ def case_babel_languages(work):
             return skip(reason or why)
         structure = pdf_structure(path)
         if structure is None:
-            return skip("no pikepdf or pdfinfo to read the PDF's structure")
+            return skip(no_reader())
         found = [(role, lang) for role, _, lang, _, _ in structure
                  if role in ("H1", "H2", "P")]
         first = next((i for i, (role, _) in enumerate(found) if role != "P"), len(found))
@@ -4149,7 +4157,7 @@ def case_babel_languages(work):
             return skip(german)
         structure = pdf_structure(place(inline, "pdf", "org.example.babel.pdf"))
         if structure is None:
-            return skip("no pikepdf or pdfinfo to read the PDF's structure")
+            return skip(no_reader())
         return inline_status == 0 and [
             lang for role, _, lang, _, _ in structure if role == "LBody"] == ["en"]
 
@@ -4389,7 +4397,7 @@ def case_babel_hooks(work):
             return skip(reason)
         structure = pdf_structure(pdf)
         if structure is None:
-            return skip("no pikepdf or pdfinfo to read the PDF's structure")
+            return skip(no_reader())
         return bool(pdf) and ("P", "fr") in [(role, lang) for role, _, lang, text, _
                                              in structure if text.startswith("Un paragraphe")] \
             and ("fr", "mot") in [(lang, text) for role, own, lang, text, around in structure
@@ -4404,7 +4412,7 @@ def case_babel_hooks(work):
             return skip(reason)
         titles = structure_titles(pdf)
         if titles is None:
-            return skip("no pikepdf to read the PDF's structure")
+            return skip(pdftext.no_pikepdf("the PDF's structure"))
         named = [title for _, title in titles if "titre" in title]
         return bool(pdf) and named.count("Le titre") >= 2 and named.count("Un autre titre") >= 2 \
             and set(named) == {"Le titre", "Un autre titre"}
@@ -4696,6 +4704,8 @@ def case_steady_drawings(work):
         why = ("no " + ", ".join(missing) if missing else "TeX lacks tikz or preview") \
             + ": a drawing's PDF isn't made twice"
         return [(label, lambda: skip(why))]
+    if pdftext.pikepdf is None:
+        return [(label, lambda: skip(pdftext.no_pikepdf("a drawing's PDF made twice")))]
     drawing = "\\begin{tikzpicture}\\draw (0,0) -- (1,1);\\end{tikzpicture}"
     made = []
     saved = os.environ.get("SOURCE_DATE_EPOCH")
@@ -4916,10 +4926,10 @@ def case_kept_images(work):
         ("a PDF image whose Type 3 font names its glyph minus.case, mapped to nothing, is "
          "kept with the glyph given its text, U+2212, and counted",
          lambda: (glyphs.get("graphics_glyphs") == 1 and first_mapped == [{0: "2212"}])
-         if first_mapped is not None else skip("no pikepdf to read the PDF")),
+         if first_mapped is not None else skip(pdftext.no_pikepdf("the PDF"))),
         ("and read again, its PDF kept before glyphs were given their text, is given them now",
          lambda: (glyphs_again == {"graphics_glyphs": 1} and mapped(minus) == [{0: "2212"}])
-         if first_mapped is not None else skip("no pikepdf to read the PDF")),
+         if first_mapped is not None else skip(pdftext.no_pikepdf("the PDF"))),
         ("without pdfseparate, a drawing whose SVG is current isn't made again, a PDF image's "
          "PDF under its name is taken away all the same, and the run says the drawings are "
          "SVGs alone",
@@ -4932,7 +4942,7 @@ def case_kept_images(work):
          and not os.path.exists(place(work, "rendered", "figures", "square.pdf"))),
         ("a drawing that includes it has the image's glyph given its text in the page LaTeX "
          "made of it",
-         lambda: skip("no pikepdf to read the PDF") if first_mapped is None
+         lambda: skip(pdftext.no_pikepdf("the PDF")) if first_mapped is None
          else skip("no LaTeX to make drawings") if not drawn
          else drew.get("graphics_glyphs") == 1 and {0: "2212"} in mapped(
              place(work, "rendered", "figures", "holding.pdf"))),
@@ -5124,7 +5134,7 @@ def case_source(work):
         try:
             import pikepdf
         except ImportError:
-            return skip("no pikepdf to read the tagged PDF's structure")
+            return skip(pdftext.no_pikepdf("the tagged PDF's structure"))
         path = os.path.join(beside(work, "build-tagged-lualatex"), "notes.pdf")
         if not os.path.exists(path):
             return False
@@ -5153,7 +5163,7 @@ def case_source(work):
         try:
             import pikepdf
         except ImportError:
-            return skip("no pikepdf to read the tagged PDF's structure")
+            return skip(pdftext.no_pikepdf("the tagged PDF's structure"))
         path = os.path.join(beside(work, "build-tagged-lualatex"), "notes.pdf")
         if not os.path.exists(path):
             return False
@@ -5183,7 +5193,7 @@ def case_source(work):
         try:
             import pikepdf
         except ImportError:
-            return skip("no pikepdf to read the tagged PDF's structure")
+            return skip(pdftext.no_pikepdf("the tagged PDF's structure"))
         path = os.path.join(beside(work, "build-tagged-lualatex"), "notes.pdf")
         if not os.path.exists(path):
             return False
@@ -5486,8 +5496,7 @@ def case_static_face(work):
         try:
             import pikepdf  # noqa: F401
         except ImportError:
-            return skip("no pikepdf to read the PDF's fonts")
-        import pdftext
+            return skip(pdftext.no_pikepdf("the PDF's fonts"))
         tree = beside(work, "build")
         os.makedirs(tree)
         shutil.copy(copy, place(tree, "notes.tex"))
@@ -5659,7 +5668,8 @@ def case_book_pdf_seeded(work):
         return "its own code kept" in subprocess.run(
             ["pdftotext", place(book, "pdf", "book.pdf"), "-"],
             capture_output=True, text=True).stdout
-    return [(label, lambda: built[0][0] == built[1][0] == 0 and built[0][1]
+    return [(label, lambda: skip(pdftext.no_pikepdf("a book's PDF built twice"))
+             if pdftext.pikepdf is None else built[0][0] == built[1][0] == 0 and built[0][1]
              and built[0][1] == built[1][1]),
             ("and the code its own .latexmkrc puts before the book is kept, with its "
              "own LuaLaTeX command", own_code)]
@@ -5805,7 +5815,7 @@ def case_book_pdf(work):
         try:
             import pikepdf  # noqa: F401
         except ImportError:
-            return skip("no pikepdf to read the PDF's structure")
+            return skip(pdftext.no_pikepdf("the PDF's structure"))
         alts, mathml, containers, heads = structure()
         return alts[:1] == ["A gray square"] and mathml >= 3 and containers == 0 and heads >= 2
 
@@ -5965,8 +5975,7 @@ def case_book_pdf(work):
         try:
             import pikepdf  # noqa: F401
         except ImportError:
-            return skip("no pikepdf to read the PDF")
-        import pdftext
+            return skip(pdftext.no_pikepdf("the PDF"))
         for name in ("book", "pages"):
             path = place(books[name][0], "pdf", "book.pdf")
             if not os.path.exists(path):
@@ -6064,7 +6073,7 @@ def case_struck_out(work):
         try:
             import pikepdf  # noqa: F401
         except ImportError:
-            return "no pikepdf to read the PDF"
+            return pdftext.no_pikepdf("the PDF")
         return None
 
     def copy_of_copy():
@@ -6074,7 +6083,6 @@ def case_struck_out(work):
         missing = tools()
         if missing:
             return skip(missing)
-        import pdftext
         if not os.path.exists(copy):
             return False
         texts = {"notes.tex": read(work, "tagged", "notes.tex")}
@@ -6090,7 +6098,6 @@ def case_struck_out(work):
         missing = tools()
         if missing:
             return skip(missing)
-        import pdftext
         status, pdf, _ = build("own", (
             "\\documentclass{article}\n\\usepackage{cancel}\n\\usepackage{pict2e}\n"
             + latexbuild.PICTURE_PATHS + "\\begin{document}\n$\\cancel{3}$\n"
@@ -6108,7 +6115,6 @@ def case_struck_out(work):
         missing = tools()
         if missing:
             return skip(missing)
-        import pdftext
         status, pdf, found = build("own-names", (
             "\\documentclass{article}\n\\newcommand{\\buttcap}{BUTT}\n"
             "\\newcommand{\\maxovalrad}{5pt}\n" + latexbuild.PICTURE_PATHS
@@ -6132,7 +6138,6 @@ def case_struck_out(work):
         missing = tools()
         if missing:
             return skip(missing)
-        import pdftext
         status, pdf, found = build("paths" if paths else "fonts", (
             "\\documentclass{article}\n" + ("" if paths else latexbuild.PICTURE_FONTS)
             + latexbuild.PICTURE_PATHS + picture))
@@ -6147,7 +6152,6 @@ def case_struck_out(work):
         missing = tools()
         if missing:
             return skip(missing)
-        import pdftext
         status, pdf, found = build("fonts-cancel", (
             "\\documentclass{article}\n\\usepackage{cancel}\n" + latexbuild.PICTURE_FONTS
             + latexbuild.PICTURE_PATHS + picture.replace(
@@ -6239,8 +6243,7 @@ def case_code_label(work):
         try:
             import pikepdf  # noqa: F401
         except ImportError:
-            return skip("no pikepdf to read the PDF")
-        import pdftext
+            return skip(pdftext.no_pikepdf("the PDF"))
         path = place(work, "pdf", "book.pdf")
         if not os.path.exists(path):
             return False
@@ -6338,7 +6341,7 @@ def case_code_lines(work):
         try:
             import pikepdf  # noqa: F401
         except ImportError:
-            return skip("no pikepdf to read the PDF")
+            return skip(pdftext.no_pikepdf("the PDF"))
         return code_roles(place(work, "pdf", "book.pdf")) == ("/P", "/Sub")
 
     def tagged(body):
@@ -6525,7 +6528,7 @@ def case_line_breaks(work):
         try:
             import pikepdf  # noqa: F401
         except ImportError:
-            return "no pikepdf to read the PDF"
+            return pdftext.no_pikepdf("the PDF")
         return None
 
     def pdf_said(*messages):
@@ -6552,7 +6555,6 @@ def case_line_breaks(work):
         why = why_not()
         if why:
             return skip(why)
-        import pdftext
         path = place(folder, "pdf", name) if os.path.isdir(place(folder, "pdf")) \
             else place(folder, name)
         return list(pdftext.marked_text(path).values()) if os.path.exists(path) else []
@@ -6573,7 +6575,6 @@ def case_line_breaks(work):
         why = why_not()
         if why:
             return skip(why)
-        import pdftext
         found = pdftext.element_texts(pdf_path, pdftext.TEXT) if os.path.exists(pdf_path) else []
         return ("Breakthird breakfourth, breakfifth breaksixth, wordfirst wordsecond, "
                 "self-contained, co\u2010operate, anti-inflammatory, and an empty line after it."
@@ -6595,7 +6596,6 @@ def case_line_breaks(work):
         if why:
             return skip(why)
         import pikepdf
-        import pdftext
         if not os.path.exists(pdf_path):
             return [], [], []
         marked = pdftext.marked_text(pdf_path)
@@ -6700,7 +6700,6 @@ def case_line_breaks(work):
         why = why_not()
         if why:
             return skip(why)
-        import pdftext
         if not os.path.exists(pdf_path):
             return False
         rows = {}
@@ -6827,7 +6826,7 @@ def case_line_breaks(work):
         # own, where 2026-06-01's "CHAPTER 1" was one sequence.
         structure = pdf_structure(place(folder, "ams.pdf"))
         if structure is None:
-            return skip("no pikepdf or pdfinfo to read the PDF's structure")
+            return skip(no_reader())
         return any(role == "H1" and text.startswith("CHAPTER 1 ")
                    for role, _, _, text, _ in structure) \
             and any("Amsone Amstwo." in t for t in found) \
@@ -7179,7 +7178,7 @@ def case_class_contents(work):
         try:
             import pikepdf
         except ImportError:
-            return skip("no pikepdf to read the PDF")
+            return skip(pdftext.no_pikepdf("the PDF"))
         path = place(folder, "pdf", "book.pdf")
         if not os.path.exists(path):
             return False
@@ -7558,7 +7557,7 @@ def case_pdf_copy(work):
         try:
             import pikepdf
         except ImportError:
-            return skip("no pikepdf to read the PDF")
+            return skip(pdftext.no_pikepdf("the PDF"))
         if not os.path.exists(pdf):
             return False
         alts = []
@@ -7658,7 +7657,7 @@ def case_other_masters(work):
         try:
             import pikepdf
         except ImportError:
-            return skip("no pikepdf to read the workbook's structure")
+            return skip(pdftext.no_pikepdf("the workbook's structure"))
         alts = []
 
         def walk(node):
@@ -7831,7 +7830,7 @@ def case_review_macros(work):
             if result is None:
                 return skip(why_no_tex("no lualatex to build the copy", "lualatex"))
             if result == "pikepdf":
-                return skip("no pikepdf to read the tagged PDF's structure")
+                return skip(pdftext.no_pikepdf("the tagged PDF's structure"))
             return check(*result)
         return run
     return [
@@ -8535,7 +8534,7 @@ def case_documents(work):
         try:
             import pikepdf
         except ImportError:
-            return skip("no pikepdf to read the PDFs")
+            return skip(pdftext.no_pikepdf("the PDFs"))
         titles = []
         for name in ("Topic-A-One.pdf", "Topic-B-Two.pdf"):
             path = place(work, "pdf", name)
@@ -11648,6 +11647,9 @@ def case_known_attachments(work):
     why = why_no_tex("no lualatex for the files LaTeX attaches", "lualatex")
     if why:
         return [("the files LaTeX attaches are in the list", lambda: skip(why))]
+    if pdftext.pikepdf is None:
+        return [("the files LaTeX attaches are in the list",
+                 lambda: skip(pdftext.no_pikepdf("the files LaTeX attaches")))]
     tool = os.path.join(ROOT, "util", "known-attachments.py")
     sys.path.insert(0, os.path.join(ROOT, "lib"))
     import knownattachments
@@ -11786,6 +11788,9 @@ def run_cases(cases, keep):
             try:
                 checks = case(directory)
             except Exception as exc:
+                if pdftext.lacks_pikepdf(exc):
+                    pdftext.skip_pikepdf(label)
+                    continue
                 print(f"  ERROR {label}: {exc}")
                 print("\n".join(["        the case's runs:"] + runs_said()))
                 failed += 1
@@ -11797,7 +11802,12 @@ def run_cases(cases, keep):
                     with contextlib.redirect_stdout(said):
                         passed = bool(predicate())
                 except Exception as exc:
-                    passed, name = False, f"{name}  ({exc})"
+                    passed = pdftext.lacks_pikepdf(exc)
+                    if passed:
+                        with contextlib.redirect_stdout(said):
+                            skip(pdftext.no_pikepdf("the PDF"))
+                    else:
+                        name = f"{name}  ({exc})"
                 print(("  FAIL  " if not passed else "  skip  " if SKIPS[0] > skips
                        else "  ok    ") + name)
                 sys.stdout.write(said.getvalue())
@@ -11856,6 +11866,8 @@ def main():
             print(f"  skip  the checks that build it: {languages}")
     if why_no_svg():
         print(f"  skip  {why_no_svg()}")
+    if pdftext.pikepdf is None:
+        pdftext.skip_pikepdf("what the checks read of a PDF with it")
     if arguments.jobs > 1 and len(cases) > 1:
         failed += parallel.run(os.path.abspath(__file__), CASES,
                                {label for label, _ in cases}, arguments.jobs,

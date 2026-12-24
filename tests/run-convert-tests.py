@@ -62,6 +62,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 import pandocversion  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import laidout  # noqa: E402
+import pdftext  # noqa: E402
 
 # A case writes its book into a folder file by file, and the folder is
 # laid out as a project when a tool is first run in it: started() is
@@ -1407,8 +1408,7 @@ def case_audience_editions(work):
         copied = open(os.path.join(out, "copy", "one.md"), encoding="utf-8").read()
     text = ""
     pdf = os.path.join(out, "printed", "org.example.ed.pdf")
-    if os.path.isfile(pdf):
-        import pdftext
+    if os.path.isfile(pdf) and pdftext.pikepdf is not None:
         text = " ".join(" ".join(pdftext.marked_text(pdf).values()).split())
     manifest = os.path.join(out, "packages", "cartridge", "imsmanifest.xml")
     ns = {"cp": "http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1"}
@@ -1480,8 +1480,10 @@ def case_audience_editions(work):
          and "9780306406157" in student_opf and "10.5555/ed" in student_opf
          or fail(teach_opf[:1500] + student_opf[:800])),
         ("a PDF keeps each page's number, LaTeX's counters set where its edition skips one",
-         lambda: not pdf_too or ("2.2 Three" in text and "4 Four" in text and "B Extra" in text
-                                 and "Answers" not in text and "3 Four" not in text)
+         lambda: not pdf_too
+         or pdftext.pikepdf is None and pdftext.skip_pikepdf("an edition's PDF's numbers")
+         or ("2.2 Three" in text and "4 Four" in text and "B Extra" in text
+             and "Answers" not in text and "3 Four" not in text)
          or fail(text[:1500])),
         ("a cartridge of the default edition's pages leaves the same out, each page's number "
          "kept, under the book's identifier",
@@ -4067,11 +4069,13 @@ def case_colophon(work):
     ]
     if not pdf_too:
         return checks
+    if pdftext.pikepdf is None:
+        pdftext.skip_pikepdf("the colophon in the PDF")
+        return checks
     pdf = os.path.join(work, "output", "pdf", "org.example.colophon.pdf")
     text, faces = "", set()
     if os.path.isfile(pdf):
         import pikepdf
-        import pdftext
         text = " ".join(" ".join(pdftext.marked_text(pdf).values()).split())
         with pikepdf.open(pdf) as document:
             for each in document.pages:
@@ -5326,7 +5330,7 @@ def case_xmp_pdf(work):
     try:
         import pikepdf
     except ImportError:
-        print("  skip  pikepdf not installed; a PDF's XMP isn't checked")
+        pdftext.skip_pikepdf("a PDF's XMP")
         return []
 
     def write(name, text):
@@ -5364,7 +5368,6 @@ def case_xmp_pdf(work):
         # PRISM 3.0's namespace by its address, which pikepdf knows no prefix
         # for.
         prism = "{http://prismstandard.org/namespaces/basic/3.0/}"
-        import pdftext
         texts = pdftext.marked_text(path)
         first_page = "".join(text for (page, _), text in texts.items() if page == 0)
         every_page = "".join(texts.values())
@@ -12248,14 +12251,17 @@ def case_active_content_pages_built(work):
          and '<iframe src="https://www.youtube.com/embed/def456"' in copy),
         ("under --active-content refuse a player from a Markdown page and from an HTML page stops "
          "nothing, in the part's report, the pages, or the EPUB, and the report lists it",
-         lambda: (refused.returncode == 0 or fail(refused.stderr[-600:]))
+         lambda: pdftext.pikepdf is None and pdftext.skip_pikepdf("a run at refuse of a book "
+                                                                  "holding a PDF")
+         or (refused.returncode == 0 or fail(refused.stderr[-600:]))
          and '<iframe src="https://www.youtube.com/embed/abc123"' in kept
          and '<iframe src="https://www.youtube.com/embed/def456"' in kept_two
          and exists(refused_work, "epub", "org.example.fixtures.epub")
          and "embedded players" in listed and "two.html" in listed),
         ("under --active-content refuse a Markdown page's picture of a PDF, an <embed> of the "
          "book's file in the page, stops nothing",
-         lambda: refused.returncode == 0 and '<embed src="chart.pdf"' in chart
+         lambda: pdftext.pikepdf is None and pdftext.skip_pikepdf("a picture of a PDF at refuse")
+         or refused.returncode == 0 and '<embed src="chart.pdf"' in chart
          or print(f"  {chart[-400:]}")),
     ]
 
@@ -20449,7 +20455,7 @@ def case_pdfa4f_notes(work):
     try:
         import pikepdf
     except ImportError:
-        print("  skip  no pikepdf; a PDF/A-4f note isn't checked")
+        pdftext.skip_pikepdf("a PDF/A-4f note")
         return []
     sys.path.insert(0, os.path.join(ROOT, "lib"))
     import activecontent
@@ -20793,6 +20799,9 @@ def run_cases(cases):
             try:
                 checks = case(directory)
             except Exception as exc:
+                if pdftext.lacks_pikepdf(exc):
+                    pdftext.skip_pikepdf(label)
+                    continue
                 print(f"  ERROR {label}: {exc}")
                 failed += 1
                 continue

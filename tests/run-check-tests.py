@@ -48,6 +48,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
+import pdftext  # noqa: E402
 import fakeverapdf  # noqa: E402
 import findings as findings_lib  # noqa: E402
 import outputcheck  # noqa: E402
@@ -821,7 +822,7 @@ def wcag_cases(work):
                                                                "verapdf-wcag:2.4.9-1"]
                       or fail("got: " + alone)))
     elif pikepdf is None:
-        print("  skip  no pikepdf to make a PDF the output check finds nothing in")
+        pdftext.skip_pikepdf("a PDF the output check finds nothing in")
     else:
         print("  skip  no pypdf for the output check to read a PDF it finds nothing in")
     real = outputcheck.find_validator("verapdf")

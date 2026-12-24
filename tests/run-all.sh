@@ -429,6 +429,11 @@ if [ -s "$skips" ]; then
                 END { print n }' "$skips")"
   echo "$count check(s) skipped, which passing doesn't cover:" >&2
   cat "$skips" >&2
+  # The one thing missing that isn't an option (tests/pdftext.py's words).
+  if grep -q "pikepdf, which TextbookImprover requires" "$skips"; then
+    echo "pikepdf is missing, and TextbookImprover requires it: install it, and run" \
+         "the suites again (docs/installation.md)." >&2
+  fi
 fi
 if [ "$failures" -gt 0 ]; then
   echo "$failures suite(s) failed:$failed" >&2

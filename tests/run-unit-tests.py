@@ -70,6 +70,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import bookcontents  # noqa: E402
+import pdftext  # noqa: E402  (beside this file)
+from pdftext import skip_pikepdf  # noqa: E402
 
 try:
     import yaml
@@ -2107,7 +2109,7 @@ def check_pdf_revisions():
     try:
         import pikepdf
     except ImportError:
-        return [("earlier revisions", lambda: print("  skip  no pikepdf") or True)]
+        return [("earlier revisions", lambda: skip_pikepdf("a PDF's earlier revisions"))]
 
     def saved(**options):
         pdf = pikepdf.new()
@@ -3534,7 +3536,7 @@ def check_metastrip():
          "taken out, its title, author, and PDF/UA claim kept; in a PDF the run made, an "
          "included figure's information, file name, and editor's data taken out, its own "
          "document information left",
-         lambda: pikepdf is None and print("  skip  no pikepdf; a PDF's metadata isn't checked")
+         lambda: pikepdf is None and skip_pikepdf("a PDF's metadata")
          or pdf_after.get("info") == {"/Title": "Figure 1", "/Author": "Ana Writer"}
          and b"BO-LAPTOP" not in pdf_after["xmp"] and b'pdfuaid:part="2"' in pdf_after["xmp"]
          and b"Figure 1</rdf:li>" in pdf_after["xmp"]
@@ -10410,7 +10412,8 @@ def check_outline_stub():
     except ImportError as error:
         missing = error.name
         return [("a stub of a PDF's or an EPUB's outline",
-                 lambda: print(f"  skip  no {missing} to write and read a PDF") or True)]
+                 lambda: skip_pikepdf("a stub of an outline") if missing == "pikepdf"
+                 else print(f"  skip  no {missing} to write and read a PDF") or True)]
     work = scratch("outline-stub-")
     pdf_path = os.path.join(work, "book.pdf")
     made = pikepdf.new()
@@ -19775,7 +19778,7 @@ def check_pdf_saved_steady():
         import pikepdf
     except ImportError:
         return [("a PDF saved with an ID from its content",
-                 lambda: print("  skip  no pikepdf to write a PDF") or True)]
+                 lambda: skip_pikepdf("a PDF's ID"))]
     import pdfsave
     work = scratch()
 
@@ -25228,7 +25231,7 @@ def check_glyph_names():
                lambda: all(pdfglyphs.to_unicode(n) == u for n, u in names.items()))]
     if pdfglyphs.pikepdf is None:
         return checks + [("a PDF's unmapped glyph names mapped",
-                          lambda: print("  skip  no pikepdf to write a PDF") or True)]
+                          lambda: skip_pikepdf("a PDF's glyph names"))]
     import pikepdf
     path = os.path.join(tempfile.mkdtemp(), "glyphs.pdf")
     pdf = pikepdf.new()
@@ -25396,7 +25399,7 @@ def check_steady_id():
         import pikepdf
     except ImportError:
         return [("two PDFs that differ only in their ID made the same file",
-                 lambda: print("  skip  no pikepdf to write a PDF") or True)]
+                 lambda: skip_pikepdf("PDFs that differ in their ID"))]
     folder = tempfile.mkdtemp()
 
     def pair(name):
@@ -25567,7 +25570,7 @@ def check_natural_sizes():
         try:
             import pikepdf  # noqa: F401
         except ImportError:
-            print("  skip  no pikepdf to read a crop box larger than its media box")
+            skip_pikepdf("a crop box larger than its media box")
             wide = (600, 500)
         return (got is not None and all(abs(a - b) < 0.001 for a, b in zip(got, (100, 200)))
                 and wide is not None and all(abs(a - b) < 0.001 for a, b in zip(wide, (600, 500))))
@@ -34440,7 +34443,9 @@ def check_pdf_streams_bounded():
             print("  not done in 300 s")
     long_row = [metastrip.XMP_LONG]
     counted = [("", "attached files", 1, "in the name tree")]
-    no_pdf = "  skip  no pikepdf; a PDF's streams aren't read"
+
+    def no_pdf():
+        return pikepdf is None and skip_pikepdf("a PDF's streams")
     return [
         ("an XMP packet of the longest length read keeps what's kept, and one a byte longer "
          "goes whole, unread",
@@ -34452,20 +34457,20 @@ def check_pdf_streams_bounded():
          lambda: taken is not None and len(taken[1]) >= 440000 or fail(repr(taken)[:200])),
         ("a stream with no filter, or /FlateDecode's alone, is read to the limit, all of it or "
          "its start, and said which",
-         lambda: pikepdf is None and print(no_pdf) or all(
+         lambda: no_pdf() or all(
              streams[name] == (True, whole) for name, whole in (
                  ("plain", True), ("plain past", False), ("flate", True), ("flate past", False),
                  ("one in a list", True), ("no predictor", True))) or fail(repr(streams))),
         ("a stream packed any other way, with a predictor, twice over, cut short, or not as "
          "zlib packs, is one that isn't read",
-         lambda: pikepdf is None and print(no_pdf) or all(
+         lambda: no_pdf() or all(
              streams[name] == "ValueError" for name in (
                  "a predictor", "twice", "LZW", "ASCII85", "cut short", "not zlib's"))
          or fail(repr(streams))),
         ("a PDF's XMP that unpacks to the longest length read is kept as a packet is, and one "
          "a byte longer, the document's, a page's, or with no filter, goes whole and is said; "
          "one packed another way goes as one that can't be read",
-         lambda: pikepdf is None and print(no_pdf) or (
+         lambda: no_pdf() or (
              stripped["at most"] == ([("document", ["XMP note"])], (True, False))
              and stripped["past"] == ([("document", long_row)], (False, False))
              and stripped["a page's"] == ([("page 1", long_row)], (False, False))
@@ -34476,14 +34481,14 @@ def check_pdf_streams_bounded():
         ("a formula's MathML and a PDF/A-4f note packed with /FlateDecode are read as each is, "
          "up to its limit, the note's claim in a packed XMP read too, and one a byte past its "
          "limit is an attached file like any other",
-         lambda: pikepdf is None and print(no_pdf) or (
+         lambda: no_pdf() or (
              files["formula"] == [] and files["formula past"] == counted
              and [row[1] for row in files["note"]] == [activecontent.PDFA4F_KEPT]
              and files["note past"] == counted) or fail(repr(files))),
         ("a PDF under a megabyte whose XMP unpacks to 400 MB, alone and in a zip, and one "
          "whose attached file does, are read by the strip of metadata and the check of active "
          "content in under 200 MB, the packet gone whole and the file counted",
-         lambda: pikepdf is None and print(no_pdf) or (
+         lambda: no_pdf() or (
              said_child[0] == repr([
                  [("document", long_row)], [("paper.pdf, document", long_row)],
                  [("", "attached files", 1, "in the name tree")],
@@ -34743,6 +34748,40 @@ def check_agents_file():
         ("the README names it, and gives its address for a chat",
          lambda: "](AGENTS.md)" in readme
          and "https://github.com/OERforge/textbookimprover/blob/main/AGENTS.md" in readme),
+    ]
+
+
+def check_pikepdf_missing():
+    """A suite's own import of pikepdf where it isn't installed is a skip
+    that says it's required (tests/pdftext.py); one that stops a program
+    of TextbookImprover's, or any other error, is a failure still."""
+    def raised(path, name):
+        code = compile(f"import {name}", path, "exec")
+        # None in sys.modules is a module that isn't there, installed or not.
+        before = {n: sys.modules[n] for n in (name,) if n in sys.modules}
+        sys.modules[name] = None
+        try:
+            exec(code, {})
+        except ImportError as exc:
+            return exc
+        finally:
+            del sys.modules[name]
+            sys.modules.update(before)
+    own, program = os.path.join(HERE, "run-some-tests.py"), os.path.join(ROOT, "lib", "some.py")
+    line = pdftext.no_pikepdf("a page")
+    with open(os.path.join(HERE, "run-all.sh"), encoding="utf-8") as fh:
+        looked_for = re.search(r'grep -q "(pikepdf[^"]*)"', fh.read())
+    return [
+        ("a suite's own import of it is a skip",
+         lambda: pdftext.lacks_pikepdf(raised(own, "pikepdf"))),
+        ("a library's import of it, another module's, and another error aren't",
+         lambda: not pdftext.lacks_pikepdf(raised(program, "pikepdf"))
+         and not pdftext.lacks_pikepdf(raised(own, "pypdf"))
+         and not pdftext.lacks_pikepdf(ValueError("pikepdf"))),
+        ("the skip says it's required and how to install it, in the words run-all.sh looks for",
+         lambda: "requires" in line and "sudo apt install python3-pikepdf" in line
+         and line.endswith("not checked: a page")
+         and looked_for is not None and looked_for.group(1) in line),
     ]
 
 
@@ -35221,6 +35260,7 @@ GROUPS = [
     ("an MHTML's headers read in time", check_site_mhtml_in_time),
     ("plain names for what an unpacker writes", check_unpacked_names_plain),
     ("names TextbookImprover makes, and names a file system folds", check_names_made_here),
+    ("a check that needs pikepdf, where it isn't installed", check_pikepdf_missing),
 ]
 
 
@@ -35236,6 +35276,9 @@ def main():
         try:
             checks = group()
         except Exception as exc:
+            if pdftext.lacks_pikepdf(exc):
+                skip_pikepdf(label)
+                continue
             print(f"  ERROR building the checks: {exc}")
             failed += 1
             continue
@@ -35243,7 +35286,8 @@ def main():
             try:
                 passed = predicate()
             except Exception as exc:
-                passed, name = False, f"{name}  ({exc})"
+                passed = pdftext.lacks_pikepdf(exc) and skip_pikepdf(name)
+                name = name if passed else f"{name}  ({exc})"
             print(("  ok    " if passed else "  FAIL  ") + name)
             failed += not passed
     sys.stdout, sys.stderr = streams

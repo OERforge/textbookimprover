@@ -9643,7 +9643,7 @@ def main():
         print("  skip  " + ("lualatex is not on the path"
                             if shutil.which("lualatex") is None
                             else "pypdf is not installed" if pypdf is None
-                            else "pikepdf is not installed, and the PDF's repairs need it")
+                            else pdftext.NO_PIKEPDF)
               + "; the pdf target is not checked")
         print("\nall PDF checks skipped")
         return 0

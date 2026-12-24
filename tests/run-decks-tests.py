@@ -1039,7 +1039,7 @@ def case_pieces(work):
                 "blocks": [header(1), para()]}
     extra = []
     if pikepdf is None:
-        print("  skip  pikepdf not found; what tidy does to a deck's PDF isn't checked")
+        pdftext.skip_pikepdf("what tidy does to a deck's PDF")
     else:
         bins, only = place(work, "bins.pdf"), place(work, "only-bins.pdf")
         os.makedirs(work, exist_ok=True)
@@ -2632,8 +2632,10 @@ def pdf_ready():
     if lacking:
         return ("TeX lacks " + ", ".join(lacking) + ", which the suite's decks load ("
                 + decks.latexbuild.tlmgr_command("install " + " ".join(lacking)) + ")")
-    if pikepdf is None or pypdf is None:
-        return "pikepdf and pypdf are needed to read the PDFs built"
+    if pikepdf is None:
+        return pdftext.NO_PIKEPDF
+    if pypdf is None:
+        return "pypdf is needed to read the PDFs built"
     return None
 
 

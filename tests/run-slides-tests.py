@@ -5082,8 +5082,7 @@ def case_converting_more(work):
             "slide, each section, and each slide shown", \
             "Wrote 1 PDF(s)" in out and "through ltx-talk: 13 page(s)" in out, out[-600:]
         if pdftext.pikepdf is None:
-            print("  skip  pikepdf not found (sudo apt install python3-pikepdf); the PDF's "
-                  "slides aren't read")
+            pdftext.skip_pikepdf("the PDF's slides")
         else:
             text = " ".join(pdftext.marked_text(pdf).values()) if os.path.isfile(pdf) else ""
             yield "its slides the deck's: its title slide, a slide for each section, and the " \

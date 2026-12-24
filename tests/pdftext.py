@@ -22,12 +22,46 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import os
 import re
 
 try:
     import pikepdf
 except ImportError:  # the suites' PDF cases need it, and skip without it
     pikepdf = None
+
+
+# What a suite's skip says where pikepdf isn't installed. pikepdf is no
+# option, as a validator is: a PDF target's repairs need it, so the line
+# says that it's required and how to install it, and run-all.sh, which
+# looks for these words, says so once more after its list of skips.
+NO_PIKEPDF = ("pikepdf, which TextbookImprover requires for PDFs, isn't installed "
+              "(sudo apt install python3-pikepdf, or pip install pikepdf)")
+
+
+def no_pikepdf(what):
+    """A skip's reason where pikepdf isn't installed, `what` going unchecked."""
+    return f"{NO_PIKEPDF}; not checked: {what}"
+
+
+def skip_pikepdf(what):
+    """A check that can't run without pikepdf: the skip's line, and passing."""
+    print("  skip  " + no_pikepdf(what))
+    return True
+
+
+def lacks_pikepdf(exc):
+    """Whether the exception is an import of pikepdf by a suite's own code
+    where it isn't installed, which is a skip. One in lib/ or bin/ isn't:
+    a program is to say that pikepdf is missing, not to stop on it."""
+    if not isinstance(exc, ModuleNotFoundError) or exc.name != "pikepdf":
+        return False
+    at = exc.__traceback__
+    while at is not None and at.tb_next is not None:
+        at = at.tb_next
+    return at is not None and os.path.dirname(os.path.abspath(
+        at.tb_frame.f_code.co_filename)) == os.path.dirname(os.path.abspath(__file__))
+
 
 # LaTeX's own names for its structure elements that LaTeX 2026-11-01
 # changed (latex-lab's tagpdf-ns-latex-lab.def): a paragraph's text, a P,
