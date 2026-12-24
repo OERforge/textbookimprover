@@ -8432,7 +8432,7 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
         log_path = os.path.join(folder, stem + ".log")
         log = latexsource.read_text(log_path) if os.path.exists(log_path) else ""
         pdf = os.path.join(folder, stem + ".pdf")
-        ok = result.returncode == 0 and os.path.exists(pdf)
+        ok = result.returncode == 0 and latexbuild.whole_pdf(pdf)
         if ok:
             runs, fls = texreads.Runs(), os.path.join(folder, stem + ".fls")
             if os.path.isfile(listed):
@@ -8462,7 +8462,8 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
         if not ok:
             # What latexmk itself said last, for a build that stopped with
             # no error in LaTeX's log (LuaLaTeX ended by the system, a file
-            # latexmk couldn't write): the log alone gave no reason then.
+            # latexmk couldn't write, a PDF cut short): the log alone gave
+            # no reason then.
             stopped[master] = (result.returncode, [
                 line for line in (result.stderr + "\n" + result.stdout).split("\n")
                 if line.strip()][:LATEXMK_SAID])
@@ -8486,7 +8487,9 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
         if not errors and master in stopped:
             status, last = stopped[master]
             say(projectpaths.lines(
-                f"LaTeX's log has no error for {master}; latexmk ended with status {status}"
+                f"LaTeX's log has no error for {master}; "
+                + (f"latexmk ended with status {status}" if status else
+                   "latexmk ended with no error, and LaTeX left its PDF cut short, or made none")
                 + (", saying:" if last else " and said nothing."),
                 *("  " + line for line in last)))
         for advice in latexbuild.failure_advice(log):

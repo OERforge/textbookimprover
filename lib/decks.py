@@ -1448,7 +1448,7 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
                 result["log"] = log
                 return result
             result["log"] = log or done.stdout
-            if done.returncode or not os.path.exists(os.path.join(work, "deck.pdf")):
+            if done.returncode or not latexbuild.whole_pdf(os.path.join(work, "deck.pdf")):
                 return result
             # LaTeX asks for no run where a label is defined twice, as
             # ltx-talk defines a frame's on each page of a frame it breaks,

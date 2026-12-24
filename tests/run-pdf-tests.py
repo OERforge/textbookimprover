@@ -8050,7 +8050,8 @@ def build_stopped(work):
     second as an error in its log, as Lua's does, with `refused-runs` and
     `lua-runs` how many each got. `own` stops LaTeX with an error message
     of the page's own making, whose second line is words a run might say
-    (dummy ones)."""
+    (dummy ones). `cut` ends LuaTeX itself, with no error and its PDF half
+    written, and is built by Pandoc's own route too (`cut-pandoc`)."""
     pages = {
         "package": "A sound page.\n",
         "command": "Before it. `\\oernosuchcommand`{=latex} After it.\n",
@@ -8061,6 +8062,7 @@ def build_stopped(work):
         "lua": "A sound page.\n",
         "own": "Before it.\n\n```{=latex}\n\\errmessage{dummy stop^^JERROR: DUMMY-OWN-LINE run "
                "nothing}\n```\n\nAfter it.\n",
+        "cut": "Before it.\n\n```{=latex}\n\\directlua{os.exit(0)}\n```\n\nAfter it.\n",
     }
     built = {}
 
@@ -8131,6 +8133,8 @@ def build_stopped(work):
             os.chmod(os.path.join(tools, "lualatex"), 0o755)
             environment["PATH"] = tools + os.pathsep + os.environ.get("PATH", "")
         built[name] = (book, convert(book, **environment))
+        if name == "cut":
+            built["cut-pandoc"] = (book, convert(book, OER_PDF_VIA="pandoc"))
         if name in ("killed", "refused", "lua"):
             key = "runs" if name == "killed" else name + "-runs"
             try:
@@ -8320,6 +8324,17 @@ def stopped_checks(built):
              and "\n  ! Undefined control sequence.\n" in said("command")
              and not any(line.startswith(("! ", "l.")) for line in said("command").splitlines()),
              why("own"))),
+        ("a page whose own Lua ends LaTeX with no error, the PDF half written, isn't built, "
+         "and the run says so in a line, by Pandoc's own route too",
+         lambda: explained(
+             "run and left its PDF cut short; the last of what it said:" in said("cut")
+             and "LaTeX ended with no error and left its PDF cut short, or made none.\n"
+             in said("cut-pandoc")
+             and all("failed building" in said(name) and "wasn't built" in said(name)
+                     and "Traceback" not in said(name)
+                     and not os.path.exists(place(built[name][0], "pdf", "org.example.cut.pdf"))
+                     for name in ("cut", "cut-pandoc")),
+             lambda: why("cut")() + why("cut-pandoc")())),
         ("built by Pandoc's own route, the same book is reported as Pandoc reports it, and "
          "no log is kept",
          lambda: explained(

@@ -3935,7 +3935,9 @@ def case_pdf_every_run(work):
     a file outside the project its raw LaTeX reads on the first run
     alone, its line carried on to the next run through the .aux, stops
     the deck's PDF, naming the file, where the last run's list alone
-    doesn't name it. The file is a line of words, never shown."""
+    doesn't name it. The file is a line of words, never shown. And a deck
+    whose own Lua ends LuaTeX with no error, its PDF half written, isn't
+    built."""
     problem = pdf_ready()
     if problem:
         print(f"  skip  {problem}; a deck's LaTeX's list of every run isn't checked")
@@ -3951,7 +3953,10 @@ def case_pdf_every_run(work):
             "\\read\\oerr to\\oerline\\closein\\oerr\n\\fi\n"
             "\\immediate\\write\\csname @auxout\\endcsname{\\gdef\\string\\oerline"
             "{\\oerline}}%\nCarried: \\oerline\n```\n")
-    work = folder(work, "targets:\n  pdf:\n    format: pdf\n", decks_given={"carry.md": deck})
+    cut = ("---\ntitle: Cut\n---\n\n# A Slide\n\nText.\n\n```{=latex}\n"
+           "\\directlua{os.exit(0)}\n```\n")
+    work = folder(work, "targets:\n  pdf:\n    format: pdf\n",
+                  decks_given={"carry.md": deck, "cut.md": cut})
     done = convert(work, "--quick")
     said = done.stdout + done.stderr
 
@@ -3964,6 +3969,10 @@ def case_pdf_every_run(work):
          and f"{os.path.join(head, tail)}, which leads out of the project" in said
          and not os.path.exists(place(work, "pdf", "carry.pdf"))
          or fail(said[-800:])),
+        ("a deck whose LaTeX ends with no error and its PDF cut short isn't built, and is "
+         "named",
+         lambda: "LaTeX stopped on cut's PDF:" in said and "Traceback" not in said
+         and not os.path.exists(place(work, "pdf", "cut.pdf")) or fail(said[-800:])),
     ]
 
 

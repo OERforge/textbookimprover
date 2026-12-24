@@ -4944,6 +4944,20 @@ def latexmk_runs_rc(path):
     return path
 
 
+def whole_pdf(path):
+    """Whether path is a PDF written to its end, by the mark every writer
+    of one leaves there (%%EOF). A book's own Lua can end LuaTeX with no
+    error and its PDF half written: the run took that for a PDF it had
+    made, and ended in a traceback where it read it (measured,
+    2026-12-24, --trust-latex yes)."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(max(0, os.path.getsize(path) - 1024))
+            return b"%%EOF" in fh.read()
+    except OSError:
+        return False
+
+
 def steady_id(path, env=None):
     """The PDF at path given an /ID made from its content, where
     SOURCE_DATE_EPOCH is set in env (os.environ where env is None; an

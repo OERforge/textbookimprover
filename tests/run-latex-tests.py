@@ -6455,6 +6455,15 @@ def case_line_breaks(work):
     halt = convert(halted, env=dict(os.environ, PATH=os.path.abspath(stand_in) + os.pathsep
                                     + os.environ["PATH"]))
     halt_said = halt.stdout + halt.stderr
+    # And with one that ends with no error and leaves a PDF cut short, as a
+    # book whose own Lua ends LuaTeX does.
+    with open(place(stand_in, "latexmk"), "w") as fh:
+        fh.write("#!/bin/sh\nfor master; do :; done\n"
+                 "printf '%%PDF-1.7\\ncut short' > \"$(basename \"$master\" .tex).pdf\"\n"
+                 "echo \"Latexmk: All targets are up-to-date\"\n")
+    cut = convert(halted, env=dict(os.environ, PATH=os.path.abspath(stand_in) + os.pathsep
+                                   + os.environ["PATH"]))
+    cut_said = cut.stdout + cut.stderr
     copy = place(work, "tagged", "notes.tex")
     pdf_path = place(work, "pdf", "book.pdf")
 
@@ -6902,6 +6911,11 @@ def case_line_breaks(work):
          or ("latexmk ended with status 12, saying:" in halt_said
              and "gave return code 137" in halt_said
              and "wasn't built" in halt_said
+             and not os.path.exists(place(halted, "pdf", "book.pdf")))),
+        ("and one that ends with no error and leaves the PDF cut short says that",
+         lambda: why_no_tex("no lualatex or latexmk for the PDF target", "lualatex", "latexmk")
+         or ("latexmk ended with no error, and LaTeX left its PDF cut short, or made none, "
+             "saying:" in cut_said and "wasn't built" in cut_said and "Traceback" not in cut_said
              and not os.path.exists(place(halted, "pdf", "book.pdf")))),
         ("its PDF, built from its own LaTeX, has a space between the lines of each \\\\, "
          "\\newline, and \\linebreak in its text, none inside a word a \\linebreak breaks, "

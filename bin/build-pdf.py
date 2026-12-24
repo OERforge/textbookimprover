@@ -2707,10 +2707,11 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
     stderr = wrote.stderr
     if code in KILLED:
         record_stop(base, code)
-    if code or not os.path.exists(made):
+    if code or not latexbuild.whole_pdf(made):
         lines = latex_stopped(code or 43, run, log, said, source, tex_dir, pages or {}) if code \
-            else [f"LaTeX finished its {ORDINALS[run - 1]} run and made no PDF; the last of "
-                  "what it said:"] + projectpaths.log_lines([
+            else [f"LaTeX finished its {ORDINALS[run - 1]} run and "
+                  + ("left its PDF cut short" if os.path.exists(made) else "made no PDF")
+                  + "; the last of what it said:"] + projectpaths.log_lines([
                       line for line in (log or said).split("\n") if line.strip()][-12:])
         if kept:
             os.makedirs(kept, exist_ok=True)
@@ -2998,7 +2999,13 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
                 cwd = work
             result = pandocrun.captured(command, cwd=cwd, env=environment)
             said, source = latex_said(log_path)
-            if result.returncode == 0 and os.path.isfile(out_path):
+            if result.returncode == 0 and not latexbuild.whole_pdf(out_path):
+                if os.path.exists(out_path):
+                    os.remove(out_path)
+                result = subprocess.CompletedProcess(
+                    command, 43, "LaTeX ended with no error and left its PDF cut short, or made "
+                    "none.", result.stderr)
+            if result.returncode == 0:
                 # Pandoc ran LaTeX in a folder of its own, which it took
                 # away, the recorder's list with it: what LaTeX's output
                 # names stands in for it.

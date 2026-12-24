@@ -17759,7 +17759,7 @@ def check_log_lines_quoted():
          lambda: sources["bin/convert.py"].count('result["log"].strip().split("\\n")[-5:]')
          == sources["bin/convert.py"].count(
              'projectpaths.log_lines(result["log"].strip().split("\\n")[-5:])') == 4
-         and '"what it said:"] + projectpaths.log_lines([' in sources["bin/build-pdf.py"]
+         and 'last of what it said:"] + projectpaths.log_lines([' in sources["bin/build-pdf.py"]
          and 'projectpaths.passed_on("\\n".join(projectpaths.log_lines(log)))'
          in sources["lib/latexsource.py"]
          and "projectpaths.passed_on(log)" not in sources["lib/latexsource.py"]
@@ -25126,6 +25126,27 @@ def check_glyph_names():
          "doesn't stop the run, and the fonts beside it are mended, and so does a font that "
          "raises as it's read",
          lambda: brokens == 2 and raised == 1),
+    ]
+
+
+def check_whole_pdf():
+    """A PDF a run takes for one LaTeX made is written to its end
+    (latexbuild.whole_pdf), by each route that takes one."""
+    import latexbuild
+    folder = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, folder, True)
+    whole = {}
+    for name, data in (("whole", b"%PDF-1.7\n" + b"x" * 5000 + b"\nstartxref\n9\n%%EOF"),
+                       ("ended", b"%PDF-1.7\nx\n%%EOF\r\n\n"), ("cut", b"%PDF-1.7\n" + b"x" * 5000),
+                       ("early", b"%PDF-1.7\n%%EOF\n" + b"x" * 5000), ("empty", b"")):
+        with open(os.path.join(folder, name), "wb") as fh:
+            fh.write(data)
+        whole[name] = latexbuild.whole_pdf(os.path.join(folder, name))
+    whole["none"] = latexbuild.whole_pdf(os.path.join(folder, "none"))
+    return [
+        ("a PDF written to its end is told from one cut short, an empty one, and none",
+         lambda: whole == {"whole": True, "ended": True, "cut": False, "early": False,
+                           "empty": False, "none": False} or fail(repr(whole))),
     ]
 
 
@@ -34836,6 +34857,7 @@ GROUPS = [
     ("raw code in Markdown, where Pandoc repeats, pairs, or escapes it",
      check_markdown_reader_contexts),
     ("a figure's glyph names given their text", check_glyph_names),
+    ("a PDF LaTeX left cut short", check_whole_pdf),
     ("a PDF's ID made from its content", check_steady_id),
     ("an image's natural size, for its scale", check_natural_sizes),
     ("the AAA page's measure of its lines", check_aaa_line_length),
