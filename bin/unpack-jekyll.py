@@ -90,7 +90,7 @@ RAW_PATH = re.compile(r"""(\b(?:src|href)\s*=\s*["'])(/[^/"'][^"']*|/)(["'])""",
 def pandoc(arguments, text):
     result = pandocrun.captured(pandocrun.PANDOC + arguments, text)
     if result.returncode != 0:
-        sys.exit("pandoc failed: " + projectpaths.pandoc_said(result.stderr.strip()))
+        sys.exit("pandoc failed: " + projectpaths.pandoc_said(result.stderr.strip(), result.args))
     return result.stdout
 
 

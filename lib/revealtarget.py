@@ -90,7 +90,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 
 import headercells
 import highlighting
@@ -494,15 +493,16 @@ def build(intermediate, base, out, *, filters, level, language, shape, notes="co
         for path in filters:
             command += ["--lua-filter", path]
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-        done = subprocess.run(command, cwd=projectpaths.of(base).run_dir(), capture_output=True, text=True,
-                              env=dict(env or os.environ, HEADER_INCLUDES_FILE=style,
-                                       INCLUDE_AFTER_FILE=script,
-                                       DECK_NOTES=str(notes), DECK_LEVELS_ONLY="1"))
+        done = pandocrun.captured(command, cwd=projectpaths.of(base).run_dir(),
+                                  env=dict(env or os.environ, HEADER_INCLUDES_FILE=style,
+                                           INCLUDE_AFTER_FILE=script,
+                                           DECK_NOTES=str(notes), DECK_LEVELS_ONLY="1"))
         if done.returncode:
-            result["log"] = done.stderr
+            result["log"] = projectpaths.pandoc_said(done.stderr, command)
             return result
         result["warnings"] = sorted({" ".join(line.split())[:160]
-                                     for line in done.stderr.splitlines() if line.strip()})
+                                     for line in projectpaths.pandoc_said(
+                                         done.stderr, command).split("\n") if line.strip()})
         with open(out, encoding="utf-8") as fh:
             html = with_head(with_footer(finish(fh.read()), footer), head)
         refused = start_problem(html)

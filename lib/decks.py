@@ -1410,10 +1410,10 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
             command += ["--lua-filter", path]
         if trace:
             trace(command)
-        done = subprocess.run(command, cwd=P(base).run_dir(), capture_output=True, text=True,
-                              env=dict(env or os.environ, DECK_SLIDE_LEVEL=str(level)))
+        done = pandocrun.captured(command, cwd=P(base).run_dir(),
+                                  env=dict(env or os.environ, DECK_SLIDE_LEVEL=str(level)))
         if done.returncode:
-            result["log"] = done.stderr
+            result["log"] = projectpaths.pandoc_said(done.stderr, command)
             return result
         with open(tex, encoding="utf-8") as fh:
             text, result["talkify"] = talkify(fh.read())

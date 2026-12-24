@@ -17505,8 +17505,31 @@ def check_messages_one_line():
     pandoc_said = projectpaths.pandoc_said(
         "[WARNING] a\n  DUMMY b\n[html-raw] c\nmarkdown-source: d\nmedia-extensions: e\n\n"
         "Error at \"f\nDUMMY LINE\ng\" (line 1, column 2):\n\nunexpected h\n[WARNING] i\n"
-        "markdown-source: j\n")
-    lines_kept, as_shown = projectpaths.lines("a", "b"), projectpaths.pandoc_lines()
+        "markdown-source: j\n", ())
+    lines_kept = projectpaths.lines("a", "b")
+    from latexbuild import first_errors
+
+    def as_it_runs(text, command=()):
+        """What a run shows of text as Pandoc says it, a line at a time."""
+        says = projectpaths.PandocSays(command)
+        return [says.heard(line) for line in text.splitlines(keepends=True)] + [says.rest()]
+
+    def of_pandoc(command, *pairs):
+        """Whether each text of pairs, Pandoc's, is shown as the one with
+        it, captured whole and a line at a time."""
+        for text, expected in pairs:
+            got = projectpaths.pandoc_said(text, command), "".join(as_it_runs(text, command))
+            if got != (expected, expected):
+                return fail(repr((text, got)))
+        return True
+    missing = ": withBinaryFile: does not exist (No such file or directory)\n"
+    seconds = time.process_time()
+    for text in ("[WARNING] Could not convert TeX math " + ", rendering as TeX:" * 50000 + "\n",
+                 "[WARNING] Could not convert TeX math " + ", rendering as TeX\n  " * 50000 + "a\n",
+                 "[WARNING] a" + "\n  b" * 100000, "a: withBinaryFile: \n" * 50000,
+                 "Error at \"" + "a\" (line 1, column 2" * 50000, "File '" + "a'\n" * 100000):
+        projectpaths.pandoc_said(text, ())
+    seconds = time.process_time() - seconds
 
     def is_said(how, *expected):
         want = "".join(line + "\n" for line in expected)
@@ -17573,17 +17596,94 @@ def check_messages_one_line():
          and said["named-warning"].count("\n") == said["warning"].count("\n")
          or fail(repr((said["named-usage"], said["named-error"], said["named-warning"],
                        said["help"])))),
-        ("of what Pandoc says, each line after the first of the words it stops with is two "
-         "spaces in, a name's among them, and a warning's lines and a filter's are as they "
-         "came",
+        ("of what Pandoc says, a warning of a name that holds a line break is one line, and so "
+         "is a filter's, and each line after the first of the words it stops with is two "
+         "spaces in, the name in them on one",
          lambda: pandoc_said == (
-             "[WARNING] a\n  DUMMY b\n[html-raw] c\nmarkdown-source: d\nmedia-extensions: e\n"
-             "\nError at \"f\n  DUMMY LINE\n  g\" (line 1, column 2):\n\n  unexpected h\n"
+             "[WARNING] a\\x0aDUMMY b\n[html-raw] c\nmarkdown-source: d\nmedia-extensions: e\n"
+             "\nError at \"f\\x0aDUMMY LINE\\x0ag\" (line 1, column 2):\n\n  unexpected h\n"
              "  [WARNING] i\n  markdown-source: j\n")
          and type(pandoc_said) is type(lines_kept)
-         and [as_shown(line) for line in ("pandoc: k\n", "DUMMY l\n", "\n", "  m\n")]
-         == ["pandoc: k\n", "  DUMMY l\n", "\n", "    m\n"]
          or fail(repr(pandoc_said))),
+        ("each message is said once the next begins, and the words Pandoc stops with whole, "
+         "but all at its end where its command names a file with a line break",
+         lambda: as_it_runs("[WARNING] a\n  DUMMY b\n[WARNING] c\npandoc: d\nDUMMY e\n[f\n")
+         == ["", "", "[WARNING] a\\x0aDUMMY b\n", "[WARNING] c\n", "", "",
+             "pandoc: d\n  DUMMY e\n  [f\n"]
+         and as_it_runs("[WARNING] a\n[g\nDUMMY h" + missing, ["pandoc", "[g\nDUMMY h"])
+         == ["", "", "", "[WARNING] a\n[g\\x0aDUMMY h" + missing]),
+        ("a warning keeps the lines that are Pandoc's own, a formula's reason and a word on a "
+         "picture, a language's code, or a format, and no other: a line break of a formula's, a "
+         "failed fetch's, or a name's is shown, one after words like Pandoc's among them",
+         lambda: of_pandoc(
+             (),
+             ("[WARNING] Could not convert TeX math \\foo\n  DUMMY, rendering as TeX:\n"
+              "  \\foo\n      ^\n  unexpected control sequence \\foo\n",
+              "[WARNING] Could not convert TeX math \\foo\\x0aDUMMY, rendering as TeX:\n"
+              "  \\foo\n      ^\n  unexpected control sequence \\foo\n"),
+             ("[WARNING] Could not convert TeX math a, rendering as TeX:\n  DUMMY, rendering "
+              "as TeX:\n  b\n", "[WARNING] Could not convert TeX math a, rendering as TeX:"
+              "\\x0aDUMMY, rendering as TeX:\n  b\n"),
+             ("[WARNING] Could not fetch resource http://a: HttpExceptionRequest Request {\n"
+              "    host = \"a\"\n  }\n  Replacing image with description.\n",
+              "[WARNING] Could not fetch resource http://a: HttpExceptionRequest Request {\\x0a"
+              "  host = \"a\"\\x0a}\n  Replacing image with description.\n"),
+             ("[WARNING] Could not convert TeX math a, rendering as TeX:\n  DUMMY, rendering "
+              "as TeX\n", "[WARNING] Could not convert TeX math a, rendering as TeX:\\x0aDUMMY, "
+              "rendering as TeX\n"),
+             ("[WARNING] Could not fetch resource a\n  Replacing image with description.\n  "
+              "Defaulting to b: c\n", "[WARNING] Could not fetch resource a\\x0aReplacing "
+              "image with description.\\x0aDefaulting to b: c\n"),
+             ("[WARNING] Could not deduce format from file extension .a\n  DUMMY\n  Defaulting "
+              "to markdown\n", "[WARNING] Could not deduce format from file extension .a\\x0a"
+              "DUMMY\n  Defaulting to markdown\n"),
+             ("[WARNING] Could not highlight code block:\n  b\n",) * 2,
+             ("[WARNING] Could not fetch resource a\n  DUMMY.png: b\n  Replacing image with "
+              "description.\n", "[WARNING] Could not fetch resource a\\x0aDUMMY.png: b\n"
+              "  Replacing image with description.\n"),
+             ("[WARNING] Invalid 'lang' value 'a\n  DUMMY'.\n  Use an IETF language tag like "
+              "'en-US'.\n", "[WARNING] Invalid 'lang' value 'a\\x0aDUMMY'.\n  Use an IETF "
+              "language tag like 'en-US'.\n"),
+             ("[WARNING] [makePDF] LaTeX Warning: a\n  b\n",) * 2,
+             ("[WARNING] a\n    DUMMY b\n  \n  c\n",
+              "[WARNING] a\\x0a  DUMMY b\\x0a\\x0ac\n"))),
+        ("the name the words Pandoc stops with begin with is on one line wherever they give "
+         "it: a page's, LaTeX's, metadata's, a filter's, a template's, a part's of a file, "
+         "and one the system can't open",
+         lambda: of_pandoc(
+             (),
+             ("Error running Lua:\nError parsing YAML metadata at \"a\nDUMMY.md\" (line 1, "
+              "column 1):\na\nDUMMY.md:2:8: b\n  |\n2 | c\n",
+              "Error running Lua:\n  Error parsing YAML metadata at \"a\\x0aDUMMY.md\" (line 1, "
+              "column 1):\n  a\\x0aDUMMY.md:2:8: b\n    |\n  2 | c\n"),
+             ("Error compiling template '\"a\nDUMMY.html\" (line 1, column 9):\nb'\n",
+              "Error compiling template '\"a\\x0aDUMMY.html\" (line 1, column 9):\n  b'\n"),
+             ("Error running filter 'a\nDUMMY.lua':\na\nDUMMY.lua:1: b\nstack traceback:\n",
+              "Error running filter 'a\\x0aDUMMY.lua':\n  a\\x0aDUMMY.lua:1: b\n"
+              "  stack traceback:\n"),
+             ("Invalid XML in 'a\nDUMMY.xml':\nb\n", "Invalid XML in 'a\\x0aDUMMY.xml':\n  b\n"),
+             ("Could not find metadata file 'a\nDUMMY.yaml'\n",
+              "Could not find metadata file 'a\\x0aDUMMY.yaml'\n"),
+             ("File 'a\nDUMMY.docx' not found in resource path\n",
+              "File 'a\\x0aDUMMY.docx' not found in resource path\n"),
+             ("a\nDUMMY.md" + missing, "a\\x0aDUMMY.md" + missing))),
+        ("and so is a name Pandoc was run with, in words that begin as a message does, that "
+         "give a byte that isn't UTF-8 as U+FFFD, or that hold words like Pandoc's, but not a "
+         "line break alone",
+         lambda: of_pandoc(
+             ["pandoc", "[a\nDUMMY", "--metadata-file=b\udce9\nDUMMY", "c\" (line 1, column 2):"
+              "\nDUMMY", "-V", "d=\n"],
+             ("[a\nDUMMY" + missing, "[a\\x0aDUMMY" + missing),
+             ("e: b\ufffd\nDUMMY\nf\n", "e: b\ufffd\\x0aDUMMY\n  f\n"),
+             ("Error at \"c\" (line 1, column 2):\nDUMMY\" (line 3, column 4):\ng\n",
+              "Error at \"c\" (line 1, column 2):\\x0aDUMMY\" (line 3, column 4):\n  g\n"))),
+        ("a line separator in a name LaTeX's log gives is no line break: an error's lines are "
+         "the log's",
+         lambda: first_errors("! a\u2028DUMMY b\nl.1 c\nd\n")
+         == ["  ! a\u2028DUMMY b\n  l.1 c"]),
+        ("words of Pandoc's that are long, a hundred thousand lines or a line of quotes, are "
+         "read in seconds",
+         lambda: seconds < 20 or fail(f"{seconds:.0f} seconds")),
     ]
 
 
@@ -17638,9 +17738,9 @@ def check_log_lines_quoted():
         ("the places that quote the last lines a program said give them through the helper: "
          "a deck's PDF's two, its PowerPoint file's, and its presentation's, a PDF target's "
          "that made no PDF, and a drawing's",
-         lambda: sources["bin/convert.py"].count('result["log"].strip().splitlines()[-5:]')
+         lambda: sources["bin/convert.py"].count('result["log"].strip().split("\\n")[-5:]')
          == sources["bin/convert.py"].count(
-             'projectpaths.log_lines(result["log"].strip().splitlines()[-5:])') == 4
+             'projectpaths.log_lines(result["log"].strip().split("\\n")[-5:])') == 4
          and '"what it said:"] + projectpaths.log_lines([' in sources["bin/build-pdf.py"]
          and 'projectpaths.passed_on("\\n".join(projectpaths.log_lines(log)))'
          in sources["lib/latexsource.py"]
@@ -17703,7 +17803,7 @@ def check_message_lines_given():
                         for child in node.body:
                             look(child, False, os.path.relpath(full, ROOT))
     silent = []
-    # How each line a filter says begins: one that projectpaths.pandoc_lines
+    # How each line a filter says begins: one that projectpaths.pandoc_said
     # doesn't know for a message of its own is taken for the first of the
     # words Pandoc stops with, and every line after it shown two spaces in.
     import projectpaths
@@ -17718,7 +17818,7 @@ def check_message_lines_given():
                                      source):
                 begun += 1
                 if not found.group(1) or not found.group(2).startswith(
-                        tuple(own for own in projectpaths._PANDOC_OWN if own.strip())):
+                        projectpaths._PANDOC_OWN):
                     strange.append(f"{name}: {found.group(0)[:50]}")
     return [
         ("no message has a line break written into it: each of its lines is given to "

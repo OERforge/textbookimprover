@@ -5325,7 +5325,7 @@ def first_errors(log, limit=3):
     (FINC 308's "Topic 03 Financial Statements and Net Worth.tex:45: ").
     Each line is two spaces in, as a run quotes a log
     (projectpaths.log_lines)."""
-    lines = log.splitlines()
+    lines = log.split("\n")
     found = []
     for i, line in enumerate(lines):
         if "==> Fatal error occurred" in line:

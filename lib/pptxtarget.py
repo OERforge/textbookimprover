@@ -604,11 +604,11 @@ def build(intermediate, base, out, *, filters, reference, level, language, title
         for path in filters:
             command += ["--lua-filter", path]
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-        done = subprocess.run(command, cwd=P(base).run_dir(), capture_output=True, text=True,
-                              env=dict(env or os.environ, DECK_PPTX_RECORD=record_path,
-                                       DECK_SLIDE_LEVEL=str(level), DECK_NOTES=str(notes)))
+        done = pandocrun.captured(command, cwd=P(base).run_dir(),
+                                  env=dict(env or os.environ, DECK_PPTX_RECORD=record_path,
+                                           DECK_SLIDE_LEVEL=str(level), DECK_NOTES=str(notes)))
         if done.returncode:
-            result["log"] = done.stderr
+            result["log"] = projectpaths.pandoc_said(done.stderr, command)
             return result
         # The writer copies a page's raw OpenXML as it is, which can leave
         # a part that isn't well-formed XML: finish() would read it as text

@@ -720,39 +720,138 @@ def passed_on(text):
 # How a line begins that is a message of its own in what Pandoc says: one
 # of its log ([WARNING] ...), or of a filter here ([html-raw] ...,
 # markdown-source: ...). Two spaces begin each later line of a warning.
-_PANDOC_OWN = ("[", "  ", "markdown-source: ", "media-extensions: ")
+_PANDOC_OWN = ("[", "markdown-source: ", "media-extensions: ")
+
+# Up to the line break that's Pandoc's own in each kind of message of its
+# log that has one, what follows it being Pandoc's too (Pandoc 3.15's
+# Text.Pandoc.Logging, showLogMessage, and what calls it). A page's words
+# before it can hold the same words, so it's the last such break, or the
+# one before a last line in fixed words. A failed fetch's own lines, the
+# request it made, aren't told from a picture's name that imitates them.
+_PANDOC_BREAK = re.compile(
+    r"\A\[[A-Z]+\] (?:"
+    r"(?!.*, rendering as TeX\n*\Z)Could not convert TeX math .*, rendering as TeX:(?=\n)"
+    r"|(?:Could not parse CSS:|Could not highlight code block:"
+    r"|Could not load translations for [^\n]*|\[makePDF\] [^\n]*)(?=\n)"
+    r"|Could not fetch resource .*(?=\nReplacing image with description\.\Z)"
+    r"|Invalid 'lang' value .*(?=\nUse an IETF language tag like 'en-US'\.\Z)"
+    r"|Could not deduce format from file extension .*(?=\nDefaulting to \w+\Z))", re.S)
+# The file the words Pandoc stops with name, where they begin with it.
+_PANDOC_NAMED = re.compile(
+    r"(?:Error running Lua:\n)?(?:"
+    r"""(?:Error(?: parsing YAML metadata)? at |Error compiling template ')"""
+    r'"(.+?)" \(line \d+, column \d+\)'
+    r"|(?:Invalid XML in|Error running filter|Error reading bibliography file) '(.+?)':\n"
+    r"|(?:Could not find (?:data|metadata) file|File) '(.+)'"
+    r"(?: not found in resource path)?\n*\Z)", re.S)
 
 
-def pandoc_lines():
-    """A function that gives each line Pandoc says as a run shows it: as
-    it is, up to and with the first that begins no message of its log's
-    or a filter's, which begins the words it stops with, and two spaces
-    in after that, as Pandoc itself writes each line of a warning but the
-    first. Pandoc names the file it's reading as it was given it, so in
-    those words a line break in a file's name began a line: a page whose
-    metadata it couldn't read, and LaTeX it stopped on, each named with
-    one, had a run say a line that was all the name's (measured,
-    2026-12-23, Pandoc 3.15). Nothing a name holds begins a line so: a
-    filter's line is one line (bin/messages.lua), and the first line of
-    what Pandoc stops with begins with Pandoc's own words."""
-    stopping = []
-
-    def as_shown(line):
-        if not line.strip():
-            return line
-        if stopping:
-            return "  " + line
-        if not line.startswith(_PANDOC_OWN):
-            stopping.append(True)
-        return line
-    return as_shown
+def _pandoc_message(text):
+    """A message of Pandoc's log, or a filter's, with one line break or
+    more in it, as a run shows it: one line, a line break in a name or a
+    page's words shown as its escape, but for the breaks that are Pandoc's
+    own (_PANDOC_BREAK). Pandoc writes two spaces before each line of a
+    message but the first, whoever's the break is, so taking them away
+    gives back what it was."""
+    whole = text.replace("\n  ", "\n")
+    own = _PANDOC_BREAK.match(whole)
+    at = own.end() if own else len(whole)
+    return _one_line(whole[:at]) + whole[at:].replace("\n", "\n  ")
 
 
-def pandoc_said(text):
-    """What Pandoc said, captured, for a message or a part of one: its
-    lines kept, as passed_on keeps them, each as pandoc_lines gives it."""
-    as_shown = pandoc_lines()
-    return _Lines("\n".join(as_shown(line) for line in text.split("\n")))
+def _pandoc_stop(text):
+    """The words Pandoc stops with, as a run shows them: each line after
+    the first two spaces in, and the file they name on one line. It's
+    named as Pandoc was given it, or as the book gives it, and in lines
+    that are Pandoc's own: where the reader stopped, and the line there."""
+    names = _PANDOC_NAMED.match(text)
+    name = next(filter(None, names.groups()), "") if names else ""
+    if not name:
+        # What the system says of a file, whose name comes first.
+        words = text.rstrip("\n")
+        at = max(words.rfind(": withBinaryFile: "), words.rfind(": openBinaryFile: "), 0)
+        name = "" if "\n" in words[at:] else words[:at]
+    if "\n" in name:
+        text = text.replace(name, _one_line(name))
+    first, *rest = text.split("\n")
+    return "\n".join([first] + ["  " + line if line.strip() else line for line in rest])
+
+
+def _broken_names(command):
+    """What finds the names in command (a program's arguments) that hold a
+    line break, as Pandoc says them, or None where none does. Pandoc shows
+    a byte of a name that isn't UTF-8 as U+FFFD."""
+    names = set()
+    for given in map(os.fspath, command):
+        names.update(name for name in (given, given.partition("=")[2])
+                     if "\n" in name and name.strip())
+    return re.compile("|".join(
+        "".join("\ufffd" if "\ud800" <= c <= "\udfff" else re.escape(c) for c in name)
+        for name in sorted(names, key=len, reverse=True))) if names else None
+
+
+def pandoc_said(text, command):
+    """What Pandoc said, for a message or a part of one: a line for each
+    message of its log's and each filter's, with the lines Pandoc itself
+    gives one two spaces in, and then the words it stopped with, each line
+    after their first two spaces in. command is what it was run with.
+
+    Pandoc names a file as it was given it, and a picture as the page
+    does. So a line break in the name of a page it warned of broke the
+    warning's line, two spaces before what followed, and in the words it
+    stops with began a line: a page whose metadata it couldn't read, and
+    LaTeX it stopped on, had a run say a line that was all the name's
+    (measured, 2026-12-23, Pandoc 3.15). It's shown as its escape here, as
+    in any message (lines). Which breaks are Pandoc's own is known by the
+    kind of message, and one of a kind not known here is one line. In the
+    words it stops with, whose lines are of many kinds, the names are
+    looked for: command's, and the one the words begin with. A name found
+    in neither way still begins no line, unless it begins as a message
+    does and is one Pandoc couldn't find, which only command tells."""
+    broken = _broken_names(command)
+    if broken:
+        text = broken.sub(lambda name: _one_line(name.group()), text)
+    said, waiting = [], text.split("\n")
+    waiting.reverse()
+    while waiting:
+        line = waiting.pop()
+        if line.startswith(_PANDOC_OWN):
+            held = [line]
+            while waiting and waiting[-1].startswith("  "):
+                held.append(waiting.pop())
+            said.append(_pandoc_message("\n".join(held)) if len(held) > 1 else line)
+        elif line.strip() and not line.startswith("  "):
+            said.append(_pandoc_stop("\n".join([line] + waiting[::-1])))
+            break
+        else:
+            said.append(line)
+    return _Lines("\n".join(said))
+
+
+class PandocSays:
+    """What Pandoc says as it runs with command, given to heard a line at a
+    time, as pandoc_said gives it: each message once it's whole, which the
+    next one's first line tells. The words it stops with are its last, and
+    are given whole, by rest, as is the last message; and so is everything
+    where command names a file with a line break in it, which a line alone
+    can't be told from."""
+
+    def __init__(self, command):
+        self._command = command
+        self._held = []
+        self._to_the_end = _broken_names(command) is not None
+
+    def heard(self, line):
+        said = ""
+        if line.strip() and not line.startswith("  ") and not self._to_the_end:
+            said = self.rest()
+            self._to_the_end = not line.startswith(_PANDOC_OWN)
+        self._held.append(line)
+        return said
+
+    def rest(self):
+        said, self._held = "".join(self._held), []
+        return pandoc_said(said, self._command)
 
 
 def log_lines(said):

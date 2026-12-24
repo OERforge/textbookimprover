@@ -1556,7 +1556,7 @@ def build(paths, name, resolved, keep, intermediates=None):
         # are relative to it.
         result = pandocrun.captured(command, cwd=paths.run_dir(), env=environment)
         if result.stderr.strip():
-            print(projectpaths.pandoc_said(result.stderr.rstrip()), file=sys.stderr)
+            print(projectpaths.pandoc_said(result.stderr.rstrip(), command), file=sys.stderr)
         if result.returncode != 0:
             sys.exit(f"pandoc failed building {projectpaths.placed(out_path)}.")
         retitle_chapters(out_path, assembly.formula_texts)

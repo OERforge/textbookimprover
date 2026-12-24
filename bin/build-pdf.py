@@ -1158,7 +1158,7 @@ def metadata_of(path, folder):
     result = pandocrun.captured(command, stdin, cwd=folder)
     if result.returncode != 0:
         sys.exit(projectpaths.lines(f"pandoc could not read {path}:",
-                                    projectpaths.pandoc_said(result.stderr)))
+                                    projectpaths.pandoc_said(result.stderr, command)))
     try:
         return pandocrun.loads(result.stdout).get("meta", {})
     except pandocrun.TooDeep:
@@ -2636,20 +2636,21 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
     run here, but for a run that fails, which is the last: Pandoc runs
     LaTeX again while there's a contents file, and reports the later
     run's error, which can be one the first run's cut-off files made.
-    Returns (the run as subprocess gives one, with what there is to say on
-    its stderr; what LaTeX's last run said; the LaTeX it read). After a
-    failed run, LaTeX's log and the LaTeX it read are left in the folder
-    kept, as book.log and book.tex, and pages ({label: stem}) names the
-    page an error is on. Below --trust-latex yes (trust), LaTeX runs in a
-    folder of its own and finds its files in TeX's tree, never in the
-    book's folders, the pictures it draws being links and copies in
-    searched (latex_images' every), and without shell escape."""
+    Returns (the run as subprocess gives one: on its stderr what Pandoc
+    said, with LaTeX's warnings as Pandoc writes them, and on its stdout
+    what there is to say of a LaTeX that failed; what LaTeX's last run
+    said; the LaTeX it read). After a failed run, LaTeX's log and the
+    LaTeX it read are left in the folder kept, as book.log and book.tex,
+    and pages ({label: stem}) names the page an error is on. Below
+    --trust-latex yes (trust), LaTeX runs in a folder of its own and finds
+    its files in TeX's tree, never in the book's folders, the pictures it
+    draws being links and copies in searched (latex_images' every), and
+    without shell escape."""
     tex_dir = os.path.join(work, "latex")
     os.makedirs(tex_dir, exist_ok=True)
     tex = os.path.join(tex_dir, LATEX_JOB + ".tex")
-    wrote = subprocess.run([*pandocrun.PANDOC, "-f", "json", "-t", "latex", "-s", book_json,
-                            "-o", tex] + filters, cwd=P(base).run_dir(), capture_output=True, text=True,
-                           env=environment)
+    wrote = pandocrun.captured([*pandocrun.PANDOC, "-f", "json", "-t", "latex", "-s", book_json,
+                                "-o", tex] + filters, cwd=P(base).run_dir(), env=environment)
     if wrote.returncode:
         return wrote, "", ""
     with open(tex, encoding="utf-8") as fh:
@@ -2719,14 +2720,13 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
                          f"LaTeX it read, whose lines the log names, as "
                          f"{os.path.join(there, 'book.tex')}.")
         return subprocess.CompletedProcess(
-            command, code or 43, "",
-            "".join((stderr, projectpaths.lines(*lines), "\n"))), said, source
+            command, code or 43, projectpaths.lines(*lines), stderr), said, source
     outside = runs.outside(texreads.rule(P(base), also=[work] + [d for d in searched if d]))
     if outside:
         return subprocess.CompletedProcess(
-            command, 44, "", "".join((stderr, texreads.recorder_stop(
+            command, 44, texreads.recorder_stop(
                 outside, lambda path: texreads.shown(P(base).top(), path),
-                part=texreads.part_of(P(base))), "\n"))), said, source
+                part=texreads.part_of(P(base))), stderr), said, source
     record_tex(base, environment.get("TARGET_NAME") or "pdf",
                runs.write(os.path.join(work, LATEX_JOB + "-runs.fls")), made, log)
     shutil.copyfile(made, out_path)
@@ -2917,15 +2917,15 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
             # The LaTeX as the PDF was made from it, for reading when
             # something needs explaining; not needed to build. What
             # Pandoc said is said by the build after it, when there's one.
-            kept = subprocess.run([*pandocrun.PANDOC, "-f", "json", "-t", "latex", "-s",
-                                   book_json, "-o",
-                                   os.path.join(os.path.abspath(out_dir),
-                                                "book.tex")] + filters,
-                                  cwd=P(base).run_dir(), env=environment, capture_output=True, text=True)
+            kept = pandocrun.captured([*pandocrun.PANDOC, "-f", "json", "-t", "latex", "-s",
+                                       book_json, "-o",
+                                       os.path.join(os.path.abspath(out_dir),
+                                                    "book.tex")] + filters,
+                                      cwd=P(base).run_dir(), env=environment)
             if latex_only:
                 said, note = bookmark_said(kept.stderr, record_path,
                                            "the bookmarks of a PDF made from the LaTeX")
-                sys.stderr.write(projectpaths.passed_on(said))
+                sys.stderr.write(projectpaths.pandoc_said(said, kept.args))
                 if note:
                     print(note, file=sys.stderr)
             shutil.copy(book_json, os.path.join(out_dir, "book.json"))
@@ -2992,8 +2992,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
                 command[command.index(book_json)] = whole
                 command.append("--pdf-engine-opt=" + latextrust.NO_SHELL_ESCAPE)
                 cwd = work
-            result = subprocess.run(command, cwd=cwd, capture_output=True,
-                                    text=True, env=environment)
+            result = pandocrun.captured(command, cwd=cwd, env=environment)
             said, source = latex_said(log_path)
             if result.returncode == 0 and os.path.isfile(out_path):
                 # Pandoc ran LaTeX in a folder of its own, which it took
@@ -3036,7 +3035,8 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
             if line:
                 print(line, file=sys.stderr)
         said, note = bookmark_said(result.stderr, record_path)
-        missing, others = latexbuild.missing_characters(said.splitlines())
+        missing, others = latexbuild.missing_characters(
+            projectpaths.pandoc_said(said, command).split("\n") + result.stdout.split("\n"))
         if others:
             print(projectpaths.passed_on("\n".join(others)), file=sys.stderr)
         if note:
@@ -3056,7 +3056,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         elif repairs:
             repair(os.path.abspath(out_path), resolved, assembly.blocks)
         if result.returncode != 0:
-            for advice in latexbuild.failure_advice(result.stderr):
+            for advice in latexbuild.failure_advice(result.stderr + result.stdout):
                 print(advice, file=sys.stderr)
             by = "LaTeX" if result.args and result.args[0] == ENGINE else "pandoc"
             sys.exit(f"{by} failed building {projectpaths.placed(out_path)}.")
@@ -3127,14 +3127,14 @@ def write_latex(base, name, resolved, project, document, out_dir, token="", file
         # (tiversion.one_moment), as before the run had one.
         import tiversion
         steady = [] if tiversion.given_epoch() else ["-V", "pdf-trailer-id="]
-        done = subprocess.run([*pandocrun.PANDOC, "-f", "json", "-t", "latex", "-s", book_json]
-                              + filters + steady
-                              + (["--template", template] if template else []),
-                              cwd=P(base).run_dir(), env=dict(environment, OER_PDF_RECORD=record_path),
-                              capture_output=True, text=True)
+        done = pandocrun.captured([*pandocrun.PANDOC, "-f", "json", "-t", "latex", "-s", book_json]
+                                  + filters + steady
+                                  + (["--template", template] if template else []),
+                                  cwd=P(base).run_dir(),
+                                  env=dict(environment, OER_PDF_RECORD=record_path))
         said, note = bookmark_said(done.stderr, record_path,
                                    "the bookmarks of a PDF made from the LaTeX")
-        sys.stderr.write(projectpaths.passed_on(said))
+        sys.stderr.write(projectpaths.pandoc_said(said, done.args))
         if note:
             print(note, file=sys.stderr)
         if done.returncode:
@@ -3143,7 +3143,10 @@ def write_latex(base, name, resolved, project, document, out_dir, token="", file
         shutil.rmtree(work, ignore_errors=True)
     master_name = os.path.splitext(output_name(resolved, project, name))[0] + ".tex"
     try:
-        master, files = split_book(done.stdout, os.path.splitext(master_name)[0], token,
+        # A carriage return a page's words hold is a line end, as Python
+        # reads one in a file: TeX passes over the rest of its line.
+        written = done.stdout.replace("\r\n", "\n").replace("\r", "\n")
+        master, files = split_book(written, os.path.splitext(master_name)[0], token,
                                    file_names)
     except ValueError as exc:
         print(f"{name}: the LaTeX wasn't written: {exc}.", file=sys.stderr)

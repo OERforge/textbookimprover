@@ -654,23 +654,24 @@ def run(command, env=None, cwd=None, check=True, capture=False):
 
 
 def relayed(command, env=None, cwd=None):
-    """Run Pandoc, each line it says said by this program as it comes,
+    """Run Pandoc, each message it says said by this program as it comes,
     whose messages show a control character as its escape
-    (projectpaths.shown): Pandoc warns of a page or a picture by its name,
-    and writes the name to the terminal as it is. Its lines are split where
-    it breaks them, so a carriage return in a name isn't read as a break.
-    A line break in one is a break here too, and what follows it two spaces
-    in: Pandoc writes each line of a warning but the first so, and each
-    line after the first of the words it stops with is written so here
-    (projectpaths.pandoc_lines), where a name's began a line."""
-    as_shown = projectpaths.pandoc_lines()
+    (projectpaths.shown), and a line break in a name (PandocSays): Pandoc
+    warns of a page or a picture by its name, and writes the name to the
+    terminal as it is. Its lines are split where it breaks them, so a
+    carriage return in a name isn't read as a break. Only the next message
+    or Pandoc's end tells that one is whole, so each waits for that, and
+    is said too when the run is stopped."""
+    says = projectpaths.PandocSays(command)
     with subprocess.Popen(command, env=env, cwd=cwd, stderr=subprocess.PIPE) as running:
         try:
             for line in running.stderr:
-                sys.stderr.write(as_shown(line.decode("utf-8", "backslashreplace")))
+                sys.stderr.write(says.heard(line.decode("utf-8", "backslashreplace")))
         except BaseException:       # stopped, as subprocess.run stops what it runs
             running.kill()
             raise
+        finally:
+            sys.stderr.write(says.rest())
     return subprocess.CompletedProcess(command, running.returncode)
 
 
@@ -4133,7 +4134,7 @@ def read_latex_to_json(base, masters, env, work, titles=None):
                    capture=True)
         # What Pandoc says, as it says it: its warnings, and where it stops.
         sys.stdout.write(projectpaths.passed_on(done.stdout))
-        sys.stderr.write(projectpaths.pandoc_said(done.stderr))
+        sys.stderr.write(projectpaths.pandoc_said(done.stderr, done.args))
         if done.returncode:
             # A brace the book never closes reads to the end of the book:
             # Pandoc says only "unexpected end of input".
@@ -4579,7 +4580,7 @@ def read_asciidoc_to_json(base, docs, env, imagesdir=""):
                  "--lua-filter=" + MARKDOWN_HTML_FILTER,
                  "--lua-filter=" + ASCIIDOC_FILTER,
                  "--lua-filter=" + MEDIA_FILTER], fixed, env=env, cwd=folder)
-            sys.stderr.write(projectpaths.pandoc_said(done.stderr))
+            sys.stderr.write(projectpaths.pandoc_said(done.stderr, done.args))
             if done.returncode:
                 die(f"pandoc couldn't read {name}.")
             stop_if_deep(P(base).raw(stem), name)
@@ -5041,7 +5042,7 @@ def raw_figures(path, base, env):
                                    "--lua-filter=" + MEDIA_FILTER], text, env=env,
                                   cwd=P(base).run_dir())
         if done.returncode:
-            sys.stderr.write(projectpaths.pandoc_said(done.stderr))
+            sys.stderr.write(projectpaths.pandoc_said(done.stderr, done.args))
             die("pandoc couldn't read the pictures written as raw LaTeX.")
         try:
             blocks = pandocrun.loads(done.stdout)["blocks"]
@@ -8463,7 +8464,7 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
             # no error in LaTeX's log (LuaLaTeX ended by the system, a file
             # latexmk couldn't write): the log alone gave no reason then.
             stopped[master] = (result.returncode, [
-                line for line in (result.stderr + "\n" + result.stdout).splitlines()
+                line for line in (result.stderr + "\n" + result.stdout).split("\n")
                 if line.strip()][:LATEXMK_SAID])
         return master, ok, pdf, log or result.stdout
 
@@ -8522,7 +8523,7 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
         written.append(out_path)
         pages += latexbuild.pages_written(log) or 0
         unnamed += log.count("Alternative text for graphic is missing")
-        for character, n in latexbuild.missing_characters(log.splitlines())[0].items():
+        for character, n in latexbuild.missing_characters(log.split("\n"))[0].items():
             missing[character] = missing.get(character, 0) + n
     if missing:
         say(latexbuild.missing_warning(
@@ -8888,13 +8889,13 @@ def deck_pdfs(target, stems, names, base, language):
             if result["timeout"]:
                 say(f"LuaLaTeX ran on {stem}'s PDF for {decklib.LATEX_TIMEOUT // 60} minutes "
                     "without finishing, and was stopped; its log ends:")
-                for line in projectpaths.log_lines(result["log"].strip().splitlines()[-5:]):
+                for line in projectpaths.log_lines(result["log"].strip().split("\n")[-5:]):
                     say(line)
                 continue
             say(f"LaTeX stopped on {stem}'s PDF:" if result["log"] else
                 f"Pandoc couldn't write {stem}'s LaTeX:")
             for line in (latexbuild.first_errors(result["log"]) or
-                         projectpaths.log_lines(result["log"].strip().splitlines()[-5:])):
+                         projectpaths.log_lines(result["log"].strip().split("\n")[-5:])):
                 say(line)
             for advice in latexbuild.failure_advice(result["log"]):
                 say(advice)
@@ -8903,7 +8904,7 @@ def deck_pdfs(target, stems, names, base, language):
         pages += result["pages"]
         ratios.setdefault(f"{result['ratio']} ({result['ratio_why']})", []).append(stem)
         for character, n in latexbuild.missing_characters(
-                result["log"].splitlines())[0].items():
+                result["log"].split("\n"))[0].items():
             missing[character] = missing.get(character, 0) + n
         for face, n in latexbuild.kept_blanks(result["log"]).items():
             kept[face] = kept.get(face, 0) + n
@@ -9152,7 +9153,7 @@ def deck_pptxs(target, stems, names, base, language, work):
                                 for src, why in result["svg_failed"]) + ".")
             else:
                 say(f"Pandoc couldn't write {stem}'s PowerPoint file:")
-                for line in projectpaths.log_lines(result["log"].strip().splitlines()[-5:]):
+                for line in projectpaths.log_lines(result["log"].strip().split("\n")[-5:]):
                     say(line)
             continue
         written.append(result["pptx"])
@@ -9426,7 +9427,7 @@ def deck_presentations(target, stems, base, language):
                     "reveal.js presentation).")
                 continue
             say(f"Pandoc couldn't write {stem}'s presentation:")
-            for line in projectpaths.log_lines(result["log"].strip().splitlines()[-5:]):
+            for line in projectpaths.log_lines(result["log"].strip().split("\n")[-5:]):
                 say(line)
             continue
         written.append(result["html"])

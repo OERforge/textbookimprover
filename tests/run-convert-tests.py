@@ -12939,9 +12939,9 @@ def case_broken_names(work):
     the run or a filter, says it on one line, the characters shown as
     their escapes. What came after the line break was a line of its own,
     as if the run had said it, and Pandoc and its filters wrote the escape
-    to the terminal. Pandoc itself breaks the line where the name does, and
-    writes what follows two spaces in, as it writes each line but the first
-    of a warning: no line begins with it."""
+    to the terminal. Pandoc itself breaks the line where the name does, in
+    a warning and in the words it stops with, and what a run says of it
+    doesn't."""
     if not shutil.which("pandoc"):
         return []
     html = "targets:\n  html:\n    format: html\n"
@@ -12980,10 +12980,23 @@ def case_broken_names(work):
                     "missing\x1b[7mDUMMY\r.md"], cwd=work, capture_output=True,
                    stdin=subprocess.DEVNULL)
 
+    # A picture named in a page by what Pandoc's reader makes a line break,
+    # which its Word writer says it can't find.
+    picture = os.path.join(work, "picture")
+    os.makedirs(picture)
+    with open(os.path.join(picture, "page.md"), "w", encoding="utf-8") as fh:
+        fh.write("![Dummy](seven&#10;DUMMY.png)\n")
+    unfound = started([sys.executable, "-c", "import sys\nsys.path[:0] = [%r, %r]\n"
+                       "import convert, projectpaths\n"
+                       "projectpaths.name_from_project(stdout=True)\n"
+                       "convert.relayed(['pandoc', 'page.md', '-o', 'page.docx'])\n"
+                       % (BIN, os.path.join(BIN, "..", "lib"))], cwd=picture,
+                      capture_output=True, stdin=subprocess.DEVNULL)
+
     def one_line(told):
         text = told[1]
         return "\x1b" not in text and "Traceback" not in text \
-            and not any(line.startswith("DUMMY") for line in text.split("\n")) \
+            and not any(line.lstrip().startswith("DUMMY") for line in text.split("\n")) \
             or fail(repr(text[-1200:]))
     return [
         ("a book whose pages' names hold a line break and an escape character is built, and "
@@ -12994,20 +13007,23 @@ def case_broken_names(work):
          and "one\\x0aDUMMY LINE.md: 2 raw HTML element(s) read as HTML\n" in built[1]
          and len([f for f in os.listdir(place(built[2], "html")) if f.endswith(".html")]) >= 2
          or fail(built[1][-1500:])),
-        ("Pandoc's warning of such a page begins no line with what follows the break, and "
-         "shows the escape character",
+        ("Pandoc's warning of such a page is one line too, and shows the escape character",
          lambda: warned[0].returncode == 0 and one_line(warned)
-         and "three\n  DUMMY \\x1b[7mLINE.md is not UTF-8" in warned[1]
+         and "three\\x0aDUMMY \\x1b[7mLINE.md is not UTF-8" in warned[1]
          or fail(warned[1][-1500:])),
-        ("nor do the words Pandoc stops with, each line after their first two spaces in: a "
-         "page whose metadata it can't read, and LaTeX it stops on",
+        ("and so is one of a picture so named in a page",
+         lambda: b"[WARNING] Could not fetch resource seven" in unfound.stderr
+         and unfound.stderr.count(b"\n") == 1 and b"DUMMY.png" in unfound.stderr
+         or fail(repr(unfound.stderr[-800:]))),
+        ("the words Pandoc stops with name the page on one line, their other lines two "
+         "spaces in: a page whose metadata it can't read, and LaTeX it stops on",
          lambda: stopped[0].returncode != 0 and one_line(stopped)
          and "\nError running Lua:\n  Error parsing YAML metadata at \"" in stopped[1]
-         and stopped[1].count("\n  DUMMY LINE\n") == 2
+         and stopped[1].count("four\\x0aDUMMY LINE\\x0a.md") >= 2
          and latex[0].returncode != 0 and one_line(latex)
-         and "\nError at \"five\n  DUMMY LINE\n  .tex\" (line " in latex[1]
+         and "\nError at \"five\\x0aDUMMY LINE\\x0a.tex\" (line " in latex[1]
          or fail(repr((stopped[1][-900:], latex[1][-700:])))),
-        ("nor does a warning of a LaTeX book's name with a carriage return in it",
+        ("a warning of a LaTeX book's name with a carriage return in it is one line",
          lambda: returned[0].returncode == 0 and one_line(returned)
          and "[WARNING] six\\x0dDUMMY LINE.tex is not UTF-8" in returned[1]
          or fail(returned[1][-1500:])),
