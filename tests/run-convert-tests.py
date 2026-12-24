@@ -16754,6 +16754,76 @@ def case_side_by_side(work):
     ]
 
 
+def case_definition_lists(work):
+    """A definition list in an EPUB as on a page (build-epub.py's
+    EPUB_DEFINITIONS): each definition set in from its term, one in a list
+    inside a definition from its own, and the list's room above and below,
+    which Pandoc's epub.css takes off; a book's own epub.css still wins.
+    Needs Playwright and its Chromium, and skips without them."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        print("  skip  Playwright not installed; definition lists aren't laid out")
+        return []
+    os.makedirs(work)
+    with open(place(work, "terms.html"), "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE html><html lang="en"><head><title>Terms</title></head><body>'
+                 '<h1>Terms</h1><dl><dt>barter</dt><dd>swapping goods for goods</dd>'
+                 "<dd>trade without money</dd><dt>money</dt><dd><p>one of:</p>"
+                 "<dl><dt>coin</dt><dd>a metal piece</dd></dl></dd></dl>"
+                 "<ul><li>an item<dl><dt>note</dt><dd>a paper one</dd></dl></li></ul>"
+                 "</body></html>")
+    with open(place(work, "own.css"), "w", encoding="utf-8") as fh:
+        fh.write("dd { margin-left: 10px; }\n")
+    run = convert(work, "targets:\n  html:\n    format: html\n  ebook:\n    format: epub3\n"
+                  "  own:\n    format: epub3\n    epub:\n      css: own.css\n", fixtures=())
+    where = {"page": place(work, "html", "terms.html")}
+    for target in ("ebook", "own"):
+        for path in glob.glob(place(work, target, "*.epub")):
+            unpacked = place(work, "unpacked-" + target)
+            with zipfile.ZipFile(path) as epub:
+                epub.extractall(unpacked)
+                where.update((target, place(unpacked, name)) for name in epub.namelist()
+                             if name.endswith(".xhtml") and "/text/" in name
+                             and b"barter" in epub.read(name))
+    laid = {}
+    if run.returncode == 0:
+        play = None
+        try:
+            play = sync_playwright().start()
+            browser = play.chromium.launch()
+        except Exception as exc:
+            if play:
+                play.stop()
+            print(f"  skip  Playwright's Chromium doesn't start ({str(exc)[:100]})")
+            return []
+        try:
+            for name, path in where.items():
+                view = browser.new_page()
+                view.goto("file://" + path)
+                # Each definition's distance in from its list's edge, and
+                # each list's margins above and below.
+                laid[name] = view.evaluate(
+                    "() => [[...document.querySelectorAll('dd')].map(d => "
+                    "d.getBoundingClientRect().x - d.parentElement.getBoundingClientRect().x), "
+                    "[...document.querySelectorAll('dl')].map(l => getComputedStyle(l).marginTop "
+                    "+ ' ' + getComputedStyle(l).marginBottom)]")
+                view.close()
+        finally:
+            browser.close()
+            play.stop()
+    return [
+        ("the book with definition lists is converted",
+         lambda: run.returncode == 0 or print(run.stderr[-2000:])),
+        ("each definition in an EPUB is set in from its term as on a page, one in a list "
+         "inside a definition or an item from its own, with a page's room above and below "
+         "the list", lambda: laid.get("ebook") == laid.get("page")
+         == [[40] * 5, ["16px 16px", "0px 0px", "0px 0px"]] or print(f"        {laid}")),
+        ("and a book's own epub.css sets the indent instead",
+         lambda: laid.get("own", [None])[0] == [10] * 5 or print(f"        {laid}")),
+    ]
+
+
 # A worked example's steps as the CNX unpacker lays out a formula of them
 # (lib/cnx/steptables.py's formula_steps): its math cell for cell, the
 # second step's left side empty, and each step's reason in words, then a
@@ -20381,6 +20451,7 @@ CASES = [
     ("a docx target", case_docx_target),
     ("a box in a Word file", case_word_box),
     ("pictures side by side in a figure", case_side_by_side),
+    ("a definition list in an EPUB as on a page", case_definition_lists),
     ("a worked example's steps laid out as a table, in a wide window and a phone's",
      case_formula_steps_reflow),
     ("a remediated copy of a Word file", case_remediate_docx),

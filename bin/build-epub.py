@@ -1370,6 +1370,27 @@ EPUB_LINKS = """
 }
 """
 
+# A definition list as a page has it. Pandoc's epub.css opens by taking
+# the margins off every element, dl and dd among them, and gives a list's
+# and a quotation's back but not these, so a definition began where its
+# term did, and the list right under its heading (3.15). A page's
+# stylesheet leaves them to the browser, which sets a definition in 40px,
+# 2.5em of its 16px, and keeps an em above and below a list that's in no
+# other. In em here, so the indent grows with the reader's text.
+EPUB_DEFINITIONS = """
+/* A definition list's indent and room, from build-epub.py */
+dl {
+  margin: 1em 0;
+}
+dd {
+  margin-left: 2.5em;
+}
+li dl,
+dd dl {
+  margin: 0;
+}
+"""
+
 
 def own_css(paths, resolved):
     """The absolute path of the stylesheet epub.css names, or None; a path
@@ -1386,7 +1407,8 @@ def own_css(paths, resolved):
 
 def stylesheet(work, own=None):
     """Pandoc's EPUB stylesheet followed by ours, an EPUB's link colors
-    (EPUB_LINKS), and last the book's own (epub.css), so its rules win.
+    (EPUB_LINKS) and definition lists (EPUB_DEFINITIONS), and last the
+    book's own (epub.css), so its rules win.
     --css replaces the default rather than adding to it."""
     path = os.path.join(work, "book.css")
     with open(path, "w", encoding="utf-8") as fh:
@@ -1395,6 +1417,7 @@ def stylesheet(work, own=None):
         with open(PAGE_CSS, encoding="utf-8") as page_css:
             fh.write(page_css.read())
         fh.write(EPUB_LINKS)
+        fh.write(EPUB_DEFINITIONS)
         if own:
             fh.write("\n\n/* From the book's epub.css */\n")
             with open(own, encoding="utf-8") as book_css:
