@@ -1,6 +1,6 @@
 # Worked examples
 
-Four real books taken from the files their publishers offer to a finished result, one command at a time, with what each command prints. They follow [A first run](first-run.md) on real books, so read that first; the settings it explains aren't explained again here. The output below is from running these steps as written. Your numbers may differ if a publisher has changed its files since.
+Five real books taken from the files their publishers offer to a finished result, one command at a time, with what each command prints. They follow [A first run](first-run.md) on real books, so read that first; the settings it explains aren't explained again here. The output below is from running these steps as written. Your numbers may differ if a publisher has changed its files since.
 
 Each book is a project ([A project's folders](layout.md)): its settings at the top of its folder, its sources in `src/book/`, what its publisher offers in `upstream/`, the sidecars in `sidecars/book/`, and everything a run writes under `output/`. A run names a file of the project's from the project's folder.
 
@@ -733,7 +733,7 @@ The part book's repository, at 1fb76e647756: 742 file(s) in output/work/fetched/
 Fetched and checked: 0 file(s) laid out, 1 part's repository.
 ```
 
-The NOTE is Ubuntu 22.04's Git, which is older than 2.37 ([Requirements](installation.md#requirements)); with a newer Git it isn't printed. The repository's files are in `output/work/fetched/book/`, which a run unpacks and never changes; the six left out are the repository's own files for the tools its authors use and a `.DS_Store`, none of them the book's. A fetch that fails is often the network rather than the repository: a plain `git fetch` of the same commit, in an empty folder, says which. A run itself never touches the network. This book keeps no exercises in OpenStax's exercise bank; one that does needs them fetched too, before the first run ([A book a run unpacks](cnx-input.md#a-book-a-run-unpacks)).
+The NOTE is Ubuntu 22.04's Git, which is older than 2.37 ([Requirements](installation.md#requirements)); with a newer Git it isn't printed. The repository's files are in `output/work/fetched/book/`, which a run unpacks and never changes; the six left out are the repository's own files for the tools its authors use and a `.DS_Store`, none of them the book's. A fetch that fails is often the network rather than the repository: a plain `git fetch` of the same commit, in an empty folder, says which. A run itself never touches the network. This book keeps no exercises in OpenStax's exercise bank; from one that does, the same command fetches them too ([below](#an-openstax-book-that-keeps-its-exercises-in-the-exercise-bank)).
 
 ### 3. A first run
 
@@ -1095,3 +1095,96 @@ upstream/Enhanced_Lecture_Slides-Sociology3e.zip isn't in the project, so src/sl
 ```
 
 The rest is as step 10's build. `soc3e-1.1-built/` is a project like the one it was packed from, with neither the repository nor the zip, which its folders in `src/` stand in for; a person given the archive builds the book from it without fetching anything. Unlike a replication, it compares nothing with the archive's outputs.
+
+## An OpenStax book that keeps its exercises in the exercise bank
+
+*Principles of Data Science*, from its CNXML repository to HTML and a course cartridge. Its repository holds its pages but not its 136 end-of-chapter exercises, which OpenStax keeps in its exercise bank, so fetching them is part of getting the book. The rest goes as the example above does: its outline, its credits, its sidecars, and its other formats. The output is from Ubuntu 22.04 with Pandoc 3.15 and bubblewrap (2026-12-24), at OpenStax's commit cc5a81d.
+
+### 1. A project of its own
+
+```bash
+mkdir -p ~/books/data-science && cd ~/books/data-science
+cat > project.yaml <<'YAML'
+project:
+  title: Principles of Data Science
+  language: en
+  license: CC-BY-NC-SA-4.0
+  parts:
+    book:
+      kind: book
+      from:
+        address: https://github.com/openstax/osbooks-principles-data-science.git
+        commit: "cc5a81d59c7d9b8b153a2297098e89dfaca7b2d3"
+        unpacker: cnx
+YAML
+```
+
+### 2. Fetching the book and its exercises
+
+```bash
+python3 $T/bin/fetch-project.py
+```
+
+It says what it will ask for, and of whom, then fetches the repository:
+
+```
+Fetching the commit cc5a81d59c7d of https://github.com/openstax/osbooks-principles-data-science.git whole by git, at most 4.0 GB.
+Each host sees this computer's address, and when it's asked.
+Then, where the repository is an OpenStax book's, the exercises it keeps in OpenStax's exercise bank (exercises.openstax.org), with their pictures: how many is known once it's here.
+The part book's repository, at cc5a81d59c7d: 300 file(s) in output/work/fetched/book/.
+  Left out, 7 of the commit's files that no unpacker reads and that a program or a coding assistant at work in the folder may take for its own settings or instructions (a name beginning with a dot, a HEAD beside objects and refs, CLAUDE.md, AGENTS.md): .devcontainer/devcontainer.json, .github/settings.yml, .gitignore, .gitpod.yml, .vscode/settings.json, and 2 more.
+```
+
+Then it finds which exercises the book embeds, and fetches those the cache lacks:
+
+```
+Fetching 136 exercise(s) of the part book, and the pictures they show, from OpenStax's exercise bank (exercises.openstax.org) and wherever it keeps its pictures, into the cache (/home/you/.cache/textbookimprover/cnx-exercises).
+The part book's exercises: 136 of 136 in the cache now, with 9 new picture(s).
+Fetched and checked: 0 file(s) laid out, 1 part's repository.
+```
+
+The 136 answers and nine pictures are 2.7 MB. They're in your cache rather than in the project, so a second project made from the book fetches none of them, and running the command again asks nothing. `--list` says what would be fetched and fetches nothing; before the repository is here, it can't say how many exercises there are.
+
+### 3. A first run
+
+```bash
+python3 $T/bin/convert.py --quiet
+```
+
+```
+output/work/fetched/book unpacked into src/book/ (328 file(s)), which was empty.
+...
+Output check: 112 page(s), 275 finding(s):
+...
+Wrote output/packages/cartridge/imsmanifest.xml: 112 page(s), 213 asset(s).
+```
+
+No warning about the exercise bank means every exercise is in its place. Without step 2's exercises, the run would name how many are left out, each a sentence saying so on its page, and the command that fetches them ([A book a run unpacks](cnx-input.md#a-book-a-run-unpacks)). It would have to be given an empty `src/book/` to put them in, so fetch before the first run.
+
+### 4. Checking the exercises
+
+`output/reports/book/unpack-report.csv` says what the unpacker couldn't do. A row `exercise-missing` is an exercise the bank didn't give; this book has none. It has 66 rows of `exercise-solutions-not-public`:
+
+```
+m00013,exercise-solutions-not-public,"#exercise/DS_Ch01_Sec03_CT1: the bank gives its question, not its answer"
+```
+
+Those 66 questions are in the book, and their answers aren't in its answer key: every critical thinking question, 56, and ten of the quantitative problems. The bank makes the other 70 public, the chapter reviews' 44 among them. Chapter 1's pages in `output/html/` show both: `1-chapter-review.html`, whose three questions have their answers in the key, `chapter-1.html`, and `1-critical-thinking.html`, whose questions, numbered with their parts lettered, have none there.
+
+### 5. When OpenStax changes an exercise
+
+The cache isn't brought up to date on its own. To ask the bank whether any of the book's exercises has a newer version:
+
+```bash
+python3 $T/util/fetch-exercises.py --update-exercises output/work/fetched/book
+```
+
+```
+136 exercise(s) of 1 book(s); the cache is /home/you/.cache/textbookimprover/cnx-exercises
+  136 of 136 done, 136 asked of the bank in this run
+9 picture(s) in them
+--update-exercises: 0 newer, written over the cache's copy; 136 at the cache's version.
+Done: 136 of 136 exercise(s) and 9 of 9 picture(s) in the cache, which holds 2.7 MB in all.
+```
+
+None was newer here, so there's nothing to do. Where some are, the pages change only when the book is unpacked again: empty `src/book/`, keeping the folder, and run `convert.py`. That replaces any correction made to a page there, so in a book you've corrected, compare the exercises that changed and edit their pages instead.

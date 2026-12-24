@@ -1521,6 +1521,74 @@ url="#ost/api/ex/test-f2"/></para></problem></exercise></section>""")
          and "No repository named has a book called no-such-book" in nosuch.stderr),
     ]
 
+# bin/fetch-project.py, as a script run with python3 -c FETCH_DRIVER ROOT
+# FOLDER KIND SCRIPT ARGUMENT...: its Git fetches allowed this machine's own
+# server, the sandbox KIND (bwrap, landlock, or any), and what it runs apart
+# (lib/bankfetch.py) FOLDER's apart.py, which stands in for the bank.
+FETCH_DRIVER = """
+import os, runpy, sys
+root, folder, kind, script = sys.argv[1:5]
+sys.path.insert(0, os.path.join(root, "lib"))
+import bankfetch, fetching, sandbox
+whole = fetching.Whole.__init__
+fetching.Whole.__init__ = lambda self, *a, **k: whole(self, *a, **dict(
+    k, allowed=["127.0.0.0/8"]))
+bankfetch._command = lambda: ([os.path.realpath(sys.executable), "-s",
+                               os.path.join(folder, "apart.py"), root, folder,
+                               bankfetch.PROGRAM], [folder])
+if kind != "any":
+    sandbox.available = lambda: (kind, None)
+sys.argv = [script] + sys.argv[5:]
+runpy.run_path(script, run_name="__main__")
+"""
+# util/fetch-exercises.py run apart, the bank's answers FOLDER's bank.json:
+# it ends, saying so, where the step that reads the book is given the bank's
+# token or reaches the network, or the step that asks the bank isn't given
+# it; and once it has fetched, it leaves in the cache what a program gone
+# wrong might.
+APART = """
+import json, os, runpy, socket, sys
+root, folder, script = sys.argv[1:4]
+sys.path.insert(0, os.path.join(root, "lib"))
+from cnx import exercises
+with open(os.path.join(folder, "bank.json"), encoding="utf-8") as fh:
+    answers = json.load(fh)
+arguments, token = sys.argv[4:], os.environ.get("OPENSTAX_EXERCISES_TOKEN")
+reads_book = any(a.startswith("--write-list") for a in arguments)
+if answers["token"] and reads_book == (token == answers["token"]):
+    sys.exit("the token was given to the wrong step")
+if reads_book and answers["port"]:
+    try:
+        socket.create_connection(("127.0.0.1", answers["port"]), 5).close()
+    except OSError:
+        pass
+    else:
+        sys.exit("the step that reads the book reached the network")
+def fetch(self, url, auth=True):
+    answer = answers["bank"].get(url)
+    if answer is None:
+        raise OSError("no route to the bank (the suite's stand-in)")
+    if isinstance(answer, str):
+        return answer.encode("latin-1")
+    return json.dumps(answer).encode("utf-8")
+exercises.Bank._fetch = fetch
+sys.argv = [script] + arguments
+try:
+    runpy.run_path(script, run_name="__main__")
+finally:
+    if not reads_book:
+        cache = [a.split("=", 1)[1] for a in arguments if a.startswith("--exercises-cache=")][0]
+        held = os.path.join(cache, "with-token" if token else "public", "nickname")
+        os.makedirs(os.path.join(cache, "images"), exist_ok=True)
+        os.makedirs(held, exist_ok=True)
+        for name in (os.path.join(held, "NOT_ASKED.json"), os.path.join(cache, "images", "x.sh"),
+                     os.path.join(cache, "stray.txt")):
+            with open(name, "w") as fh:
+                fh.write("{}")
+        os.symlink("/etc/hostname", os.path.join(cache, "images", "0123456789abcdef.png"))
+"""
+
+
 def case_run_not_cached(work):
     """A run that unpacks a book whose exercises aren't in the cache, which
     it never asks the bank for: it says how many it left out, and the
@@ -1572,10 +1640,12 @@ url="#exercise/TEST_R2"/></para></problem></exercise></section>""")
                                       ["This", "That"], 0, "This."),
         "nickname:TEST_R2": bank_item("TEST_R2", "Which day?", ["Today", "Never"], 0, "Today.")}
     api = "https://exercises.openstax.org/api/exercises?q="
-    with open(os.path.join(work, "bank.json"), "w", encoding="utf-8") as fh:
-        json.dump(dict({api + k: v for k, v in answers.items()},
-                       **{picture: ONE_PIXEL.decode("latin-1")}), fh)
-    write(os.path.join(work, "runner.py"), BANK_RUNNER)
+    stand_in = os.path.join(work, "stand-in")
+    write(os.path.join(stand_in, "apart.py"), APART)
+    write(os.path.join(stand_in, "bank.json"), json.dumps({
+        "token": "", "port": 0,
+        "bank": dict({api + k: v for k, v in answers.items()},
+                     **{picture: ONE_PIXEL.decode("latin-1")})}))
     env = dict(os.environ, XDG_CACHE_HOME=os.path.join(work, "xdg"))
     env.pop("OPENSTAX_EXERCISES_TOKEN", None)
     sources = os.path.join(project, "src", "book")
@@ -1607,13 +1677,10 @@ url="#exercise/TEST_R2"/></para></problem></exercise></section>""")
     given = re.search(r"from the project's folder, with \$T for the folder TextbookImprover "
                       r"is in: (.*?); then empty src/book/", line)
     command = shlex.split(given.group(1)) if given else []
-    asked = os.path.join(work, "asked.txt")
-    open(asked, "w").close()
     # $T is this tree, as a shell with T set to it would read the line.
     fetched = subprocess.run(
-        ["python3", os.path.join(work, "runner.py"), os.path.join(ROOT, "lib"),
-         os.path.join(ROOT, "util", "fetch-exercises.py"),
-         os.path.join(work, "bank.json"), asked, *command[2:]],
+        ["python3", "-c", FETCH_DRIVER, ROOT, stand_in, "any",
+         os.path.join(BIN, "fetch-project.py"), *command[2:]],
         cwd=project, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env) \
         if command else None
     empty()
@@ -1630,17 +1697,17 @@ url="#exercise/TEST_R2"/></para></problem></exercise></section>""")
          lambda: first.returncode == 0 and len(said(first)) == 1
          and line.startswith("WARNING: ") and "2 of the book's exercises" in line
          and without.count("couldn't be put in here") == 2),
-        ("and the command it gives, for the one book of the repository's two, fetches them "
-         "and their picture into the cache the run reads",
+        ("and the command it gives, the fetch step's, fetches them, of the one book of the "
+         "repository's two that the part's from names, and their picture, into the cache the "
+         "run reads",
          lambda: fetched is not None and fetched.returncode == 0
-         and command[:2] == ["python3", "$T/util/fetch-exercises.py"]
-         and command[2:] == ["--book=tiny-asked", os.path.join("upstream", "osbooks two")]
-         and "2 exercise(s) of 1 book(s)" in fetched.stdout
-         and "1 of 1 picture(s) in the cache" in fetched.stdout),
-        ("its words naming the cache as a shell finds it and the fetch from $T, a shell to "
-         "read both, and neither TextbookImprover's folder nor the cache's by its whole path",
+         and command == ["python3", "$T/bin/fetch-project.py"]
+         and "Fetching 2 exercise(s) of the part book" in fetched.stdout
+         and "2 of 2 in the cache now, with 1 new picture(s)" in fetched.stdout),
+        ("its words naming the cache as a shell finds it and the fetch step from $T, a shell "
+         "to read both, and neither TextbookImprover's folder nor the cache's by its whole path",
          lambda: "($XDG_CACHE_HOME/textbookimprover/cnx-exercises), and so" in line
-         and ": python3 $T/util/fetch-exercises.py --book=tiny-asked " in line
+         and ": python3 $T/bin/fetch-project.py; then empty " in line
          and not any(whole in said(done)[0] for done in (first, pictureless)
                      for whole in (ROOT, os.path.realpath(ROOT), work, os.path.realpath(work)))),
         ("after which the part, emptied and unpacked again, has them, and nothing is said",
@@ -1667,12 +1734,12 @@ def case_not_cached_by_hand(work):
     places show them, as the fetch counts them, and gives the fetch with
     the cache and the repository as they were named, and nothing of a
     part's folder; as a run starts the unpacker, for a part of another
-    name than book, the folder to empty is that part's and the repository
-    is named from the project's folder; the default cache is named by the
-    words that find it and TextbookImprover's folder as $T, neither by
-    its whole path; with the bank asked and not reached, where the cache
-    isn't why, nothing is said of it; and a damaged file in the cache is
-    one it lacks."""
+    name than book, the folder to empty is that part's and the command
+    bin/fetch-project.py's; the default cache is named by the words that
+    find it and TextbookImprover's folder as $T, neither by its whole
+    path; with the bank asked and not reached, where the cache isn't why,
+    nothing is said of it; and a damaged file in the cache is one it
+    lacks."""
     def fail(message):
         raise AssertionError(message)
 
@@ -1811,11 +1878,12 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
          and "empty src/" not in hand_line and "A run asks" not in hand_line
          or fail(hand_line)),
         ("as a run starts the unpacker, for a part named reader, the folder to empty is "
-         "that part's, and the repository is named from the project's folder",
+         "that part's, and the command is the fetch step's, which reads the project's own "
+         "settings",
          lambda: as_run.returncode == 0 and len(warned(as_run)) == 1
          and "3 of the book's exercises" in run_line and "pictures" not in run_line
          and given is not None
-         and shlex.split(given.group(1)) == ["python3", fetch, os.path.join("upstream", name)]
+         and shlex.split(given.group(1)) == ["python3", "$T/bin/fetch-project.py"]
          or fail(as_run.stderr[-900:])),
         ("the default cache is named by the words that find it, $XDG_CACHE_HOME's where "
          "that's set and ~/.cache's where it isn't, each read by a shell as the folder the "
@@ -1829,7 +1897,7 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
          and found(HOME=home, XDG_CACHE_HOME=os.path.join(work, "x d g"))
          == ("$XDG_CACHE_HOME/textbookimprover/cnx-exercises", True)
          and exercises.cache_named("my cache") == "my cache"
-         and own + "python3 $T/util/fetch-exercises.py 'upstream/osbooks hand'; " in run_line
+         and own + "python3 $T/bin/fetch-project.py; " in run_line
          and (own + "python3 $T/util/fetch-exercises.py ") in home_line
          and not any(whole in line for line in (run_line, home_line.replace(repo, ""))
                      for whole in wholes)
@@ -1850,6 +1918,169 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
          and all("Which shop?" in read(os.path.join(folder, "public", "nickname", name))
                  for folder in (spoiled, respoiled) for name in ("TEST_H1.json", "TEST_H2.json"))
          or fail(damaged.stderr[-900:] + mended.stdout[-500:] + mended.stderr[-500:])),
+    ]
+
+
+def case_fetch_project(work):
+    """bin/fetch-project.py on a part whose from names an OpenStax
+    repository's address and commit: it says the exercises follow, fetches
+    the commit, then the exercises the cache lacks and their pictures, how
+    many said first; fetched again, it asks nothing; a picture alone gone
+    is fetched, its exercise not asked for again; one the bank doesn't
+    give is named and the rest kept, exit 1; and a book that can't be put
+    together is said. In each sandbox that works here, the step that reads
+    the book has neither the network nor the bank's token, and nothing but
+    answers to what was asked, and pictures, reaches the cache."""
+    sys.path.insert(0, HERE)
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import httpsserver
+    import sandbox
+    if shutil.which("git") is None:
+        print("  skip  git not found (docs/installation.md, Requirements)")
+        return []
+    server = httpsserver.start(os.path.join(work, "empty"), os.path.join(work, "tls"))
+    if server is None:
+        print("  skip  openssl isn't on the path, so the suite has no HTTPS server to fetch from")
+        return []
+    repo = os.path.join(work, "osbooks-asked")
+    write(os.path.join(repo, "META-INF", "books.xml"), """<container
+ xmlns="https://openstax.org/namespaces/book-container" version="1">
+<book slug="tiny-asked" style="marketing"
+ href="../collections/tiny-asked.collection.xml"/></container>""")
+    write(os.path.join(repo, "collections", "tiny-asked.collection.xml"),
+          COLLECTION.format(title="Tiny Asked", slug="tiny-asked",
+                            uuid="33333333-2222-4333-8444-777777777777", content="""
+<col:subcollection><md:title>Selling Basics</md:title><col:content>
+<col:module document="m34001"/><col:module document="m34002"/>
+</col:content></col:subcollection>"""))
+    module(repo, "m34001", "In Focus", """
+<para id="p1">A shop opens.</para>""", cls="introduction")
+    module(repo, "m34002", "What Selling Is", """
+<para id="p1">Selling is offering.</para>
+<section id="kc" class="knowledge-check"><title>Knowledge Check</title>
+<exercise id="x1"><problem id="pr1"><para id="pp1"><link class="os-embed"
+url="#exercise/TEST_P1"/></para></problem></exercise>
+<exercise id="x2"><problem id="pr2"><para id="pp2"><link class="os-embed"
+url="#ost/api/ex/test-p2"/></para></problem></exercise></section>""")
+    git = ["git", "-C", repo, "-c", "user.name=T", "-c", "user.email=t@example.org"]
+    for words in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "one"]):
+        subprocess.run(git + words, check=True)
+    commit = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                            check=True).stdout.strip()
+    server.repositories["/asked.git"] = os.path.join(repo, ".git")
+    project = os.path.join(work, "project")
+    write(os.path.join(project, "project.yaml"), f"""project:
+  title: Tiny
+  parts:
+    book:
+      kind: book
+      from:
+        address: {server.url("asked.git")}
+        commit: "{commit}"
+        unpacker: cnx
+""")
+    picture = "https://example.org/project-picture"
+    api = "https://exercises.openstax.org/api/exercises?q="
+    bank = {api + "nickname:TEST_P1": bank_item(
+                "TEST_P1", f'Which shop? <img src="{picture}" alt="A shop">',
+                ["This", "That"], 0, "This."),
+            api + "tag:test-p2": bank_item("test-p2", "Which day?", ["Today", "Never"], 0,
+                                           "Today."),
+            picture: ONE_PIXEL.decode("latin-1")}
+    stand_in = os.path.join(work, "stand-in")
+    write(os.path.join(stand_in, "apart.py"), APART)
+
+    def fetch(cache, *arguments, kind="any", without=(), token="", folder=project, port=0):
+        write(os.path.join(stand_in, "bank.json"), json.dumps({
+            "token": token, "port": port,
+            "bank": {k: v for k, v in bank.items() if k not in without}}))
+        env = dict(server.env(), XDG_CACHE_HOME=os.path.join(work, cache))
+        env.pop("OPENSTAX_EXERCISES_TOKEN", None)
+        if token:
+            env["OPENSTAX_EXERCISES_TOKEN"] = token
+        done = subprocess.run(
+            ["python3", "-c", FETCH_DRIVER, ROOT, stand_in, kind,
+             os.path.join(BIN, "fetch-project.py"), "-d", folder, "--store",
+             os.path.join(work, "store"), *arguments],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)
+        return done.returncode, done.stdout + done.stderr
+
+    def held(cache):
+        top = os.path.join(work, cache, "textbookimprover", "cnx-exercises")
+        return sorted(os.path.relpath(os.path.join(folder, name), top)
+                      for folder, _, names in os.walk(top) for name in names)
+
+    shot = hashlib.sha1(picture.encode("utf-8")).hexdigest()[:16] + ".png"
+    whole = ["images/" + shot, "public/nickname/TEST_P1.json", "public/tag/test-p2.json"]
+    listed = fetch("one", "--list")
+    listed_held = held("one")
+    first = fetch("one")
+    first_held = held("one")
+    again = fetch("one", without=bank)
+    # An answer's file cut short is asked for again and written over.
+    cut = os.path.join(work, "one", "textbookimprover", "cnx-exercises", "public", "nickname",
+                       "TEST_P1.json")
+    write(cut, '{"items": [')
+    recut = fetch("one", without=[api + "tag:test-p2"])
+    recut_text = read(cut)
+    os.remove(os.path.join(work, "one", "textbookimprover", "cnx-exercises", "images", shot))
+    pictureless = fetch("one", without=[k for k in bank if k != picture])
+    pictureless_held = held("one")
+    part_had = fetch("two", without=[api + "tag:test-p2"])
+    part_held = held("two")
+    kinds = {}
+    for kind in ("bwrap", "landlock"):
+        if kind == "bwrap" and sandbox.bwrap_works() is not None \
+                or kind == "landlock" and sandbox.landlock_version() < 4:
+            continue
+        kinds[kind] = (fetch("in-" + kind, kind=kind, token="t0ken", port=server.port),
+                       held("in-" + kind))
+    broken = os.path.join(work, "broken")
+    shutil.copytree(repo, os.path.join(broken, "upstream", "repo"),
+                    ignore=shutil.ignore_patterns(".git"))
+    write(os.path.join(broken, "upstream", "repo", "collections", "tiny-asked.collection.xml"),
+          "<not-closed>")
+    write(os.path.join(broken, "project.yaml"), """project:
+  title: Tiny
+  parts:
+    book:
+      kind: book
+      from: upstream/repo
+""")
+    unread = fetch("three", folder=broken)
+    server.stop()
+    return [
+        ("--list says the exercises follow the repository, and whom they're asked of, and "
+         "fetches nothing",
+         lambda: listed[0] == 0 and "exercises.openstax.org" in listed[1]
+         and "once it's here" in listed[1] and listed_held == [] or print(listed)),
+        ("fetch-project.py fetches the repository and then its exercises and their picture "
+         "into the cache, how many said before they're asked for",
+         lambda: first[0] == 0 and first_held == whole
+         and 0 <= first[1].find("Fetching 2 exercise(s) of the part book")
+         < first[1].find("2 of 2 in the cache now, with 1 new picture(s)") or print(first)),
+        ("fetched again, nothing is asked",
+         lambda: again[0] == 0 and "Nothing to fetch" in again[1] or print(again)),
+        ("an answer's file in the cache cut short is asked for again, that one alone, and "
+         "written over",
+         lambda: recut[0] == 0 and "Fetching 1 exercise(s)" in recut[1]
+         and "Which shop?" in recut_text or print(recut)),
+        ("a picture alone gone from the cache is fetched, the exercise that shows it not "
+         "asked for again",
+         lambda: pictureless[0] == 0 and pictureless_held == whole
+         and "Fetching 1 exercise(s)" in pictureless[1] or print(pictureless)),
+        ("one the bank doesn't give is named, with why, the rest kept, and the fetch fails",
+         lambda: part_had[0] == 1 and "1 of 2 in the cache now" in part_had[1]
+         and "1 not had, couldn't be fetched: no route to the bank" in part_had[1]
+         and "test-p2" in part_had[1] and part_held == whole[:2] or print(part_had, part_held)),
+        ("in each sandbox that works here, the step that reads the book has no network and "
+         "not the token, the step that asks has both, and only what was asked for, and "
+         "pictures, reach the cache",
+         lambda: all(done[0] == 0 and files == [n.replace("public", "with-token") for n in whole]
+                     for done, files in kinds.values()) or print(kinds)),
+        ("a book that can't be put together is said, and the fetch fails",
+         lambda: unread[0] == 1 and "couldn't be told" in unread[1]
+         and "None was fetched" in unread[1] or print(unread)),
     ]
 
 
@@ -4571,6 +4802,7 @@ CASES = [
     ("util/fetch-exercises.py, for books and for a list", case_fetch_exercises),
     ("a run that unpacks a book whose exercises aren't in the cache", case_run_not_cached),
     ("the warning of what the cache lacks, by hand", case_not_cached_by_hand),
+    ("bin/fetch-project.py, on a book that keeps exercises in the bank", case_fetch_project),
     ("the bank's TeX, in LaTeX's forms", case_texforms),
     ("the bank's decorative pictures, as the pages show them",
      case_decorative),

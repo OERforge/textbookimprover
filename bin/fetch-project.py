@@ -28,6 +28,12 @@ into output/work/fetched/<part>/, which a run unpacks the part from; a
 record beside it, output/work/fetched/<part>.yaml, names the address and
 commit, and a later fetch of the same commit does nothing.
 
+A part that is an OpenStax book's repository, fetched so or kept in the
+project, has the exercises the book keeps in OpenStax's exercise bank
+fetched too, with their pictures, into the cache a run unpacks the book's
+exercises from: those the cache lacks, found by putting the book together
+apart from the network (lib/bankfetch.py).
+
 --list says what it would fetch and fetches nothing. The download runs as
 the fetch step's does (lib/fetching.py, lib/fetchnet.py): https: alone,
 no private address, limits, in a sandbox; --insecure-urls and
@@ -67,6 +73,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
+import bankfetch  # noqa: E402
 import fetching  # noqa: E402
 import fetchsettings  # noqa: E402
 import limits  # noqa: E402
@@ -350,6 +357,46 @@ def fetch_repositories(top, found, options):
     return done
 
 
+def exercises_lacking(part, sandboxed):
+    """What of part's exercises the cache lacks, or None, said, where that
+    can't be told, which stops nothing else from being fetched."""
+    try:
+        return bankfetch.lacking(part, sandboxed=sandboxed)
+    except fetching.Stop as error:
+        print(str(error), file=sys.stderr)
+        return None
+
+
+def fetch_exercises(parts, sandboxed, known):
+    """The exercises each of parts keeps in OpenStax's exercise bank and
+    the cache lacks, fetched into it, each part's said first but for those
+    in known, {part's name: what it lacks}, said already. Returns whether
+    every one was had."""
+    whole = True
+    for part in parts:
+        wanted = known.get(part.name)
+        if wanted is None:
+            wanted = exercises_lacking(part, sandboxed)
+            whole = whole and wanted is not None
+            if wanted:
+                print(bankfetch.said(part, wanted), flush=True)
+        if not wanted:
+            continue
+        there, pictures, failures = bankfetch.fetch(part, wanted, sandboxed=sandboxed)
+        print(f"The part {part.name}'s exercises: {there} of {len(wanted)} in the cache now, with "
+              f"{pictures} new picture(s).")
+        if failures:
+            whole = False
+            for why, names in list(failures.items())[:5]:
+                print(f"  {len(names) or 'Some'} not had, {projectarchive.shown(why, 300)}"
+                      + (": " + ", ".join(projectarchive.shown(n) for n in names[:5])
+                         + (f", and {len(names) - 5} more" if len(names) > 5 else "")
+                         if names else "") + ".", file=sys.stderr)
+            print("  Fetching again asks again for what wasn't had, and keeps the rest.",
+                  file=sys.stderr)
+    return whole
+
+
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
     projectpaths.name_from_project(stdout=True)
@@ -430,12 +477,29 @@ def main():
     except SystemExit as stop:
         print(stop, file=sys.stderr)
         return 2
-    if not _say_plan(found, top, store, args.insecure_urls):
+    something = _say_plan(found, top, store, args.insecure_urls)
+    exercises, untold = {}, False
+    if not found.unpinned:
+        for part in bankfetch.parts(top, project):
+            wanted = exercises_lacking(part, not args.no_sandbox)
+            untold = untold or wanted is None
+            exercises[part.name] = wanted or []
+            if wanted:
+                something = True
+                print(bankfetch.said(part, wanted) + " Each host sees this computer's address, "
+                      "and when it's asked.", flush=True)
+        if any(unpacker in (None, "cnx") and not repository_current(top, part, address, commit)
+               for part, address, commit, unpacker in found.repositories):
+            print("Then, where the repository is an OpenStax book's, the exercises it keeps in "
+                  f"OpenStax's exercise bank ({bankfetch.HOST}), with their pictures: how many "
+                  "is known once it's here.")
+    if not something:
         print("Nothing to fetch: the project has every file its settings say where to fetch "
-              "from" + (", but for what the notes above say." if found.notes else "."))
-        return 1 if found.notes else 0
+              "from" + (", but for what the notes above say." if found.notes else
+                        ", but for what's said above." if untold else "."))
+        return 1 if found.notes or untold else 0
     if args.list:
-        return 0
+        return 1 if untold else 0
     options = dict(store=store, sandboxed=not args.no_sandbox, insecure=args.insecure_urls)
     try:
         # A project of settings and a from alone is laid out as its first
@@ -457,12 +521,14 @@ def main():
             fetching.complete(top, found.wanted, **options)
         laid = len(found.wanted) + fetch_wholes(top, found, options)
         fetched = fetch_repositories(top, found, options)
+        whole = fetch_exercises(bankfetch.parts(top, project), not args.no_sandbox, exercises)
     except (fetching.Stop, projectpaths.Refused) as error:
         print(str(error), file=sys.stderr)
         return 1
-    print(f"Fetched and checked: {laid} file(s) laid out"
-          + (f", {fetched} part's repository" if fetched else "") + ".")
-    return 1 if found.notes else 0
+    if laid or fetched or not any(exercises.values()):
+        print(f"Fetched and checked: {laid} file(s) laid out"
+              + (f", {fetched} part's repository" if fetched else "") + ".")
+    return 1 if found.notes or untold or not whole else 0
 
 
 if __name__ == "__main__":

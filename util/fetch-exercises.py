@@ -133,6 +133,16 @@ def listed(repositories, books):
     return rows, [b for b in books if b not in found], failed
 
 
+def lacked(rows, bank):
+    """rows whose exercise, or a picture of it, bank's cache hasn't."""
+    whole = {}
+    for kind, code in dict.fromkeys(row[2:] for row in rows):
+        data = bank.cached(kind, code)
+        whole[(kind, code)] = data is not None and all(
+            bank.image(url) for url in dict.fromkeys(pictures(data)))
+    return [row for row in rows if not whole[row[2:]]]
+
+
 def read_list(path, books):
     rows = []
     with open(path, encoding="utf-8") as fh:
@@ -164,6 +174,9 @@ def main():
                         "in place of repositories")
     parser.add_argument("--write-list", metavar="FILE",
                         help="write the repositories' exercises to a list and stop")
+    parser.add_argument("--missing", action="store_true",
+                        help="with --write-list, list only the exercises the cache "
+                        "hasn't, or hasn't a picture of")
     parser.add_argument("--exercises-cache", "--cache", metavar="DIR", dest="cache",
                         help="the cache's folder (default: unpack-cnx.py's)")
     parser.add_argument("--update-exercises", action="store_true",
@@ -182,6 +195,8 @@ def main():
         parser.error("name repositories or a --list, one or the other")
     if args.write_list and args.list:
         parser.error("--write-list writes the list of the repositories' exercises")
+    if args.missing and not args.write_list:
+        parser.error("--missing says what --write-list lists")
     if args.zip and args.update_exercises:
         parser.error("--zip packs the cache as it is, and asks the bank nothing")
 
@@ -193,6 +208,8 @@ def main():
         if unknown:
             sys.exit("No repository named has a book called " + ", ".join(unknown)
                      + "; unpack-cnx.py --list names a repository's books.")
+    if args.missing:
+        rows = lacked(rows, Bank(cache=args.cache, offline=True))
     if args.write_list:
         with open(args.write_list, "w", encoding="utf-8") as fh:
             for row in rows:

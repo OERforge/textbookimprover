@@ -120,14 +120,18 @@ def not_cached(args, repo, book, bank):
         left.append(f"{exercises} of the book's exercises, each a sentence saying so on its page")
     if pictures:
         left.append(f"{pictures} of the pictures its exercises show")
-    fetch = []
-    if len(repo.books) > 1:
-        fetch.append(f"--book={book.slug}")
-    if args.exercises_cache:
-        fetch.append(f"--exercises-cache={args.exercises_cache}")
-    fetch.append(os.path.relpath(repository, top) if args.from_run else args.repository)
-    command = (f"{projectpaths.OWN_FOLDER_SAID}: "
-               + projectpaths.own_command("util", "fetch-exercises.py") + " " + shlex.join(fetch))
+    if args.from_run:
+        command = projectpaths.own_command("bin", "fetch-project.py")
+    else:
+        fetch = []
+        if len(repo.books) > 1:
+            fetch.append(f"--book={book.slug}")
+        if args.exercises_cache:
+            fetch.append(f"--exercises-cache={args.exercises_cache}")
+        fetch.append(args.repository)
+        command = (projectpaths.own_command("util", "fetch-exercises.py") + " "
+                   + shlex.join(fetch))
+    command = f"{projectpaths.OWN_FOLDER_SAID}: " + command
     return ("WARNING: not in the cache of OpenStax's exercise bank "
             f"({cache_named(args.exercises_cache)}), and so left "
             "out of the pages: " + ", and ".join(left) + ". "

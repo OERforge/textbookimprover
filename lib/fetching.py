@@ -218,8 +218,9 @@ def _keep(store, path, sha256):
     return dest
 
 
-def _environment(environ, home):
-    kept = {k: v for k, v in environ.items() if k in KEPT or k.startswith("LC_")}
+def _environment(environ, home, keep=()):
+    kept = {k: v for k, v in environ.items()
+            if k in KEPT or k in keep or k.startswith("LC_")}
     kept["HOME"] = home
     kept["PYTHONDONTWRITEBYTECODE"] = "1"
     return kept
@@ -242,15 +243,16 @@ def _readable(environ):
     return sandbox.apart_shown(found)
 
 
-def _landlock_readable(readable):
+def _landlock_readable(readable, network=True):
     # No /proc, which neither Python nor Git needs here, and where every
     # other process's command line would be seen (sandbox.narrow_started).
     found = ["/usr", "/dev/urandom", "/dev/random", "/etc/hosts", "/etc/passwd",
              "/etc/group"] + [os.path.join(os.sep, n) for n in sandbox.TOP_SYSTEM] \
-        + sandbox.etc_shown() + sandbox.network_etc() + list(readable)
+        + sandbox.etc_shown() + list(readable)
     # /etc/resolv.conf is often a link into /run (systemd-resolved's), read
     # through it.
-    found += [os.path.realpath(p) for p in sandbox.network_etc()]
+    if network:
+        found += sandbox.network_etc() + [os.path.realpath(p) for p in sandbox.network_etc()]
     return found
 
 
@@ -266,10 +268,19 @@ def _run_network_side(spec, work, environ, sandboxed, timeout, command=None):
     # network side needs no virtual environment, run with -I and -S.
     command = command or [os.path.realpath(sys.executable), "-I", "-S", NETWORK_SIDE,
                           spec_path]
+    return run_apart(command, work, environ, sandboxed, timeout)
+
+
+def run_apart(command, work, environ, sandboxed, timeout, also=(), network=True, keep=()):
+    """Run command in work, the one folder it may write, sandboxed as the
+    module's description says, or not: (exit code, its output, its
+    errors). also: what it reads besides (sandbox.apart_shown's). network:
+    whether it has the machine's. keep: variables it's given besides KEPT.
+    Raises Stop where there's no sandbox to be had, or past timeout."""
     home = os.path.join(work, "home")
     os.makedirs(home, exist_ok=True)
-    env = _environment(environ, home)
-    readable = _readable(environ)
+    env = _environment(environ, home, keep)
+    readable = sorted(set(_readable(environ)) | set(also))
     kind = None
     if sandboxed:
         kind, why = sandbox.available()
@@ -279,16 +290,16 @@ def _run_network_side(spec, work, environ, sandboxed, timeout, command=None):
                        "without it. Nothing was fetched.")
     if kind == "bwrap":
         try:
-            done = sandbox.apart(command, readable, work, env, timeout, network=True)
+            done = sandbox.apart(command, readable, work, env, timeout, network=network)
         except subprocess.TimeoutExpired:
             raise Stop("The fetch took longer than it's given. Nothing was laid out.")
         return done.returncode, done.stdout, done.stderr
     preexec = None
     if kind == "landlock":
-        landlock_read = _landlock_readable(readable)
+        landlock_read = _landlock_readable(readable, network)
         writable = [os.path.realpath(work), "/dev/null"]
         preexec = lambda: sandbox.landlock_restrict(  # noqa: E731
-            landlock_read, writable, network=True)
+            landlock_read, writable, network=network)
     process = subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                start_new_session=True, preexec_fn=preexec)

@@ -20,7 +20,9 @@ A run never fetches anything. `fetch-project.py` is the fetch step, run by name 
 
 It says first which hosts it will ask, for how much, and that each host sees this computer's address. It then fetches into a store kept by hash (`~/.cache/textbookimprover/fetched/`, or the folder `--store` names) and puts each file the project lacks at its path, never over a file the project has. Each file is accepted by a hash the project already holds: the one the manifest (`ti-archive.yaml`) gives it, an entry's own `sha256` or `digest`, or a repository's commit. An entry with nothing to check against is fetched once and put nowhere: the program writes `project-fetched.yaml` beside `project.yaml`, the settings with the hash added, for a person to read and put in place.
 
-The download uses `https:` alone, refuses a private address, and runs under limits in a sandbox. A repository is fetched with Git, which has to be installed.
+A part that is an OpenStax book's repository, fetched so or kept in the project, has the exercises the book keeps in OpenStax's exercise bank fetched too, with their pictures, from `https://exercises.openstax.org`: those the cache a run unpacks from lacks, found by putting the book together without the network. How many is known once the repository is there, and said before they are asked for. An exercise already in the cache is not asked for again; `util/fetch-exercises.py --update-exercises` does that. This needs lxml.
+
+The download uses `https:` alone (but for a picture an exercise names at an `http:` address), refuses a private address, and runs under limits in a sandbox. A repository is fetched with Git, which has to be installed.
 
 # OPTIONS
 
@@ -76,13 +78,17 @@ The download uses `https:` alone, refuses a private address, and runs under limi
 
 # EXIT STATUS
 
-0 when every file is there; 1 when a fetch failed, a proposal was written, or a link stands where the project keeps a folder of its own; 2 when the settings, the project's folder, or the command line cannot be used.
+0 when every file is there; 1 when a fetch failed, an exercise could not be had or a book not put together to find its exercises, a proposal was written, or a link stands where the project keeps a folder of its own; 2 when the settings, the project's folder, or the command line cannot be used.
 
 # FILES
 
 - `~/.cache/textbookimprover/fetched/`
 
   The store of fetched files, kept by hash.
+
+- `~/.cache/textbookimprover/cnx-exercises/`
+
+  The cache of OpenStax's exercises, which `--store` does not move.
 
 - `output/work/fetched/`_part_`/`
 
@@ -106,6 +112,6 @@ python3 $T/bin/fetch-project.py -d ~/books/econ
 
 # SEE ALSO
 
-[**textbookimprover**(7)](textbookimprover.7.md), [**textbookimprover-convert**(1)](textbookimprover-convert.1.md), [**textbookimprover-unpack-project**(1)](textbookimprover-unpack-project.1.md), [**textbookimprover-pack-project**(1)](textbookimprover-pack-project.1.md)
+[**textbookimprover**(7)](textbookimprover.7.md), [**textbookimprover-convert**(1)](textbookimprover-convert.1.md), [**textbookimprover-unpack-project**(1)](textbookimprover-unpack-project.1.md), [**textbookimprover-pack-project**(1)](textbookimprover-pack-project.1.md), [**textbookimprover-fetch-exercises**(1)](textbookimprover-fetch-exercises.1.md)
 
-In the documentation: [Project archives](../docs/archives.md), [Configuration](../docs/configuration.md).
+In the documentation: [Project archives](../docs/archives.md), [Configuration](../docs/configuration.md), [A CNXML book as the source](../docs/cnx-input.md).

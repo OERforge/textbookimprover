@@ -1,0 +1,266 @@
+"""
+bankfetch -- the exercises a project's OpenStax books keep in OpenStax's
+exercise bank, fetched into the cache unpack-cnx.py reads, as a part of
+the fetch step (bin/fetch-project.py). Python alone; what reads a book or
+an answer is util/fetch-exercises.py, which needs lxml, run apart.
+
+    import bankfetch
+    for part in bankfetch.parts(top, project):          # each whose folder is there
+        lacking = bankfetch.lacking(part)               # nothing asked of the network
+        print(bankfetch.said(part, lacking))
+        bankfetch.fetch(part, lacking)
+
+A run that unpacks a book asks nothing of the network, and leaves out an
+exercise the cache lacks. Which exercises a book embeds is known only once
+it's put together, so what's lacking is found first, from the part's
+folder (a repository fetched for it, or one kept in upstream/), and only
+that is asked for.
+
+THE RULES
+
+Both steps run util/fetch-exercises.py in the fetch step's sandbox
+(lib/fetching.py), or, with sandboxed False, without one:
+
+  - finding what's lacking puts the book together, which may be anyone's,
+    so it has no network, and isn't given the bank's token;
+  - the fetch has the network, and sees a list of exercises and not the
+    book: it asks exercises.openstax.org for each, and for each picture the
+    host the bank's answer names, held to cnx.exercises.open_url's rules (no
+    address off the public internet, a size, five redirects), and may write
+    one folder;
+  - what it wrote is moved into the cache by this module: the answers to
+    what was asked, by the names they're kept under, and pictures, by a
+    picture's; nothing else, nothing through a link, and nothing over what
+    the cache has, but for an answer's file there that can't be read.
+
+Copyright 2026 Robert Szarka
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import collections
+import json
+import os
+import re
+import shutil
+import sys
+import urllib.parse
+
+import fetching
+import fetchsettings
+import oerconfig
+import projectarchive
+import projectpaths
+import sandbox
+
+PROGRAM = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "util", "fetch-exercises.py")
+HOST = "exercises.openstax.org"                 # cnx.exercises.HOST, which needs lxml
+TOKEN_VARIABLE = "OPENSTAX_EXERCISES_TOKEN"     # and its TOKEN_VARIABLE
+KINDS = ("nickname", "tag")
+PICTURE = re.compile(r"[0-9a-f]{16}\.(?:png|jpe?g|gif|svg|webp)")
+FINDING = 60 * 60                               # seconds to put a book together
+
+Part = collections.namedtuple("Part", "name folder books")
+
+
+def cache():
+    """The cache's folder, as cnx.exercises.default_cache gives it."""
+    caches = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(caches, "textbookimprover", "cnx-exercises")
+
+
+def _root():
+    return "with-token" if os.environ.get(TOKEN_VARIABLE) else "public"
+
+
+def _answer(kind, code):
+    """Where the cache keeps an exercise's answer (cnx.exercises.Bank.path)."""
+    return os.path.join(_root(), kind, urllib.parse.quote(code, safe="") + ".json")
+
+
+def _is_book(folder):
+    return os.path.isfile(os.path.join(folder, "META-INF", "books.xml"))
+
+
+def parts(top, project):
+    """The project's parts an OpenStax repository's folder is in place for:
+    one fetched at the commit its from names, or one from names in the
+    project, each with the book its options name."""
+    found, top = [], os.path.realpath(top)
+    for name, block in (project.get("parts") or {}).items():
+        named = block.get("from") if isinstance(block, dict) else None
+        if isinstance(named, str):
+            named = {"file": named}
+        if not isinstance(named, dict) or named.get("unpacker") not in (None, "cnx") \
+                or oerconfig.from_problems(named, "from"):
+            continue                            # a run says what's wrong with it
+        if "address" in named:
+            if not fetchsettings.repository_current(top, str(name), str(named["address"]),
+                                                    str(named["commit"])):
+                continue
+            folder = fetchsettings.fetched_folder(top, str(name))
+        else:
+            folder = os.path.join(top, *str(named["file"]).replace("\\", "/").split("/"))
+        folder = os.path.realpath(folder)
+        if not folder.startswith(top + os.sep) or not _is_book(folder):
+            continue
+        options = named.get("options") or []
+        books = [str(o).split("=", 1)[1] for o in
+                 (options if isinstance(options, list) else [options])
+                 if str(o).startswith("--book=")]
+        found.append(Part(str(name), folder, books))
+    return found
+
+
+def _command():
+    """What runs util/fetch-exercises.py apart, and what else that reads."""
+    return [os.path.realpath(sys.executable), "-s", PROGRAM], []
+
+
+def _run(arguments, work, environ, sandboxed, timeout, also=(), network=False):
+    command, more = _command()
+    env = dict(environ, PYTHONPATH=sandbox.python_path())
+    if env.get(TOKEN_VARIABLE) and not network:
+        # That there's one says which of the cache's folders is read; the
+        # token itself is for the bank alone.
+        env[TOKEN_VARIABLE] = "one"
+    return fetching.run_apart(
+        command + list(arguments), work, env, sandboxed, timeout,
+        also=sandbox.python_shown() + sandbox.apart_shown(list(also) + list(more)),
+        network=network, keep=("PYTHONPATH", TOKEN_VARIABLE))
+
+
+def _last(err):
+    lines = [line for line in err.strip().splitlines() if line.strip()]
+    return projectarchive.shown(lines[-1], 300) if lines else "it ended without saying why"
+
+
+def lacking(part, environ=None, sandboxed=True):
+    """[(kind, code)] for each exercise of part's book that the cache lacks,
+    or lacks a picture of. Raises fetching.Stop where the book can't be put
+    together."""
+    environ = os.environ if environ is None else environ
+    work = projectpaths.mkdtemp(prefix="exercises-lacking-")
+    try:
+        kept = cache()
+        listing = os.path.join(work, "lacking.tsv")
+        code, _, err = _run(
+            [f"--book={book}" for book in part.books]
+            + ["--missing", f"--exercises-cache={os.path.realpath(kept)}",
+               f"--write-list={listing}", part.folder],
+            work, environ, sandboxed, FINDING, also=[part.folder, kept])
+        if code != 0 or os.path.islink(listing) or not os.path.isfile(listing):
+            raise fetching.Stop(
+                f"Which exercises the part {part.name} keeps in OpenStax's exercise bank "
+                f"couldn't be told: {_last(err)}. None was fetched.")
+        found = []
+        with open(listing, encoding="utf-8") as fh:
+            for line in fh:
+                row = line.rstrip("\n").split("\t")
+                if len(row) == 4 and row[2] in KINDS and row[3]:
+                    found.append((row[2], row[3]))
+        return list(dict.fromkeys(found))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def said(part, wanted):
+    """What a fetch of wanted asks, and whom."""
+    return (f"Fetching {len(wanted)} exercise(s) of the part {part.name}, and the pictures they "
+            f"show, from OpenStax's exercise bank ({HOST}) and wherever it keeps its pictures, "
+            f"into the cache ({cache()}).")
+
+
+def _copy(source, dest):
+    """The file at source, itself and no link, at dest, by a rename."""
+    fd = os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "rb") as fh:
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        out, name = projectpaths.mkstemp(dir=os.path.dirname(dest))
+        try:
+            with os.fdopen(out, "wb") as to:
+                shutil.copyfileobj(fh, to)
+            projectpaths.as_written(name)
+            os.replace(name, dest)
+        except BaseException:
+            os.remove(name)
+            raise
+
+
+def _plain(path):
+    return os.path.isfile(path) and not os.path.islink(path)
+
+
+def _readable(path):
+    """Whether path is an answer's file: a file and no link, and of the
+    bank's shape, by cnx.exercises.answer's rule, which needs lxml. One in
+    the cache that isn't, damaged, is fetched again and written over."""
+    if not _plain(path):
+        return False
+    try:
+        with open(path, "rb") as fh:
+            data = json.loads(fh.read().decode("utf-8"))
+        items = data.get("items") or [] if isinstance(data, dict) else None
+        return isinstance(items, list) and all(isinstance(item, dict) for item in items)
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def fetch(part, wanted, environ=None, sandboxed=True):
+    """Fetch wanted (lacking's) and their pictures into the cache: (how many
+    exercises are there now, how many pictures came, {why: [what couldn't be
+    had for it]})."""
+    environ = os.environ if environ is None else environ
+    work = projectpaths.mkdtemp(prefix="exercises-")
+    try:
+        kept, fresh = cache(), os.path.join(work, "cache")
+        listing = os.path.join(work, "lacking.tsv")
+        with open(listing, "w", encoding="utf-8") as fh:
+            for kind, code in wanted:
+                fh.write(f"{part.name}\t{part.name}\t{kind}\t{code}\n")
+        # One the cache has, a picture of which it lacks, isn't asked for
+        # again: its pictures are its own copy's.
+        for kind, code in wanted:
+            if _readable(os.path.join(kept, _answer(kind, code))):
+                _copy(os.path.join(kept, _answer(kind, code)),
+                      os.path.join(fresh, _answer(kind, code)))
+        code, _, err = _run([f"--list={listing}", f"--exercises-cache={fresh}"], work, environ,
+                            sandboxed, fetching.DEADLINE, network=True)
+        there = 0
+        for kind, name in wanted:
+            here, dest = (os.path.join(f, _answer(kind, name)) for f in (fresh, kept))
+            if not _readable(dest) and _readable(here):
+                _copy(here, dest)
+            there += _readable(dest)
+        images, came = os.path.join(fresh, "images"), 0
+        if os.path.isdir(images) and not os.path.islink(images):
+            for name in sorted(os.listdir(images)):
+                dest = os.path.join(kept, "images", name)
+                if PICTURE.fullmatch(name) and _plain(os.path.join(images, name)) \
+                        and not os.path.exists(dest):
+                    _copy(os.path.join(images, name), dest)
+                    came += 1
+        failures, report = collections.OrderedDict(), os.path.join(work, "fetch-failures.tsv")
+        if _plain(report):
+            with open(report, encoding="utf-8") as fh:
+                for line in fh:
+                    row = line.rstrip("\n").split("\t")
+                    if len(row) == 3:
+                        failures.setdefault(row[2], []).append(row[1])
+        if code != 0 and not failures:
+            failures[_last(err)] = []
+        return there, came, failures
+    finally:
+        shutil.rmtree(work, ignore_errors=True)

@@ -11,14 +11,14 @@ textbookimprover-fetch-exercises - fetch exercises from OpenStax's exercise bank
 # SYNOPSIS
 
 <!-- generated: synopsis -->
-**util/fetch-exercises.py** \[**--book** _BOOK_\] \[**--list** _FILE_\] \[**--write-list** _FILE_\] \[**--exercises-cache** _DIR_\] \[**--update-exercises**\] \[**--zip** _FOLDER_\] \[**--zip-size** _MB_\] \[_REPOSITORY_...\]
+**util/fetch-exercises.py** \[**--book** _BOOK_\] \[**--list** _FILE_\] \[**--write-list** _FILE_\] \[**--missing**\] \[**--exercises-cache** _DIR_\] \[**--update-exercises**\] \[**--zip** _FOLDER_\] \[**--zip-size** _MB_\] \[_REPOSITORY_...\]
 <!-- /generated -->
 
 # DESCRIPTION
 
-`fetch-exercises.py` fetches the exercises OpenStax's books keep in its exercise bank, and the pictures they show, into the cache [**textbookimprover-unpack-cnx**(1)](textbookimprover-unpack-cnx.1.md) reads. It is for several books at once, or for a machine that has the network and not the books' repositories.
+`fetch-exercises.py` fetches the exercises OpenStax's books keep in its exercise bank, and the pictures they show, into the cache [**textbookimprover-unpack-cnx**(1)](textbookimprover-unpack-cnx.1.md) reads. It is for several books at once, or for a machine that has the network and not the books' repositories; [**textbookimprover-fetch-project**(1)](textbookimprover-fetch-project.1.md) fetches a project's own book's.
 
-Given repositories, it assembles each of their books as `unpack-cnx.py` does, to learn which exercises the book embeds, and fetches them from `https://exercises.openstax.org`. `--write-list` writes those exercises to a list and stops, with no use of the network; `--list` reads such a list in place of the repositories. An exercise already in the cache is not asked for again, unless `--update-exercises` is given. `--zip` writes the cache's files for these exercises into zip files, to carry to a machine without the network, and fetches nothing.
+Given repositories, it assembles each of their books as `unpack-cnx.py` does, to learn which exercises the book embeds, and fetches them from `https://exercises.openstax.org`. `--write-list` writes those exercises to a list and stops, with no use of the network; `--list` reads such a list in place of the repositories. An exercise already in the cache is not asked for again, unless `--update-exercises` is given, and `--write-list` with `--missing` lists only what the cache lacks. `--zip` writes the cache's files for these exercises into zip files, to carry to a machine without the network, and fetches nothing.
 
 What could not be fetched is written to `fetch-failures.tsv` in the current folder, and asked for again on the next run. It needs lxml.
 
@@ -44,6 +44,10 @@ What could not be fetched is written to `fetch-failures.tsv` in the current fold
 - **--write-list** _FILE_
 
   Write the repositories' exercises to a list and stop.
+
+- **--missing**
+
+  With --write-list, list only the exercises the cache hasn't, or hasn't a picture of.
 
 - **--exercises-cache** _DIR_, **--cache** _DIR_
 
