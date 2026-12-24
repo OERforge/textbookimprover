@@ -509,6 +509,23 @@ def processor_time():
     return own.ru_utime + own.ru_stime + programs.ru_utime + programs.ru_stime
 
 
+# What a check's child starts with where its memory is measured:
+# peak_memory(), the most the child itself has held, in megabytes.
+# getrusage's ru_maxrss begins at the peak of the process that started the
+# child, so it says how large the suite has grown (measured, 2026-12-23: a
+# parent at 313 MB, its child 313 by ru_maxrss and 11 by VmHWM). It's read
+# only where there's no /proc.
+PEAK_MEMORY = textwrap.dedent("""
+    def peak_memory():
+        try:
+            with open("/proc/self/status") as fh:
+                return int([line for line in fh if line.startswith("VmHWM")][0].split()[1]) >> 10
+        except (OSError, IndexError, ValueError):
+            import resource
+            return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss >> 10
+""")
+
+
 def timed(work, seconds):
     """work()'s result where it took under seconds, else None (said)."""
     started = processor_time()
@@ -21651,6 +21668,18 @@ def check_macro_calls_bounded():
              or fail(said or err[-600:]))]
 
 
+def child_of_a_large_one():
+    """peak_memory()'s answer (PEAK_MEMORY) in a child that does nothing,
+    started by a child that has held 200 MB."""
+    code = PEAK_MEMORY + "print(peak_memory())"
+    parent = ("import subprocess, sys\nheld = b'x' * (200 << 20)\n"
+              "print(subprocess.run([sys.executable, '-I', '-c', sys.argv[1]], "
+              "capture_output=True, text=True).stdout)")
+    done = subprocess.run([sys.executable, "-I", "-c", parent, code], capture_output=True,
+                          text=True, stdin=subprocess.DEVNULL)
+    return int(done.stdout.strip() or 0)
+
+
 def check_nested_definitions_read_within():
     """A LaTeX source's definitions each in the one before, copied
     (prepare): definitions_in copied each body, which holds the ones
@@ -21663,8 +21692,11 @@ def check_nested_definitions_read_within():
     of them is held to DEFINITION_WORK, past which a definition is one of
     no interest, counted. Six thousand \\def and two thousand
     \\newenvironment, each in the one before, copied in a child with a time
-    limit and its memory held to 2 GB."""
-    code = textwrap.dedent(r"""
+    limit, its memory held to 2 GB, whose own peak is asked: 49 to 75 MB,
+    and 240 with each body copied as definitions_in finds it (Python 3.13
+    and 3.10)."""
+    held = child_of_a_large_one()
+    code = PEAK_MEMORY + textwrap.dedent(r"""
         import os, resource, shutil, sys, tempfile, time
         resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
         sys.path.insert(0, sys.argv[1])
@@ -21689,11 +21721,10 @@ def check_nested_definitions_read_within():
                                            lambda *a, **k: None)
             took = time.process_time() - started
             counts = prepared["counts"]
-            said = [0 < counts.get("definitions_unread", 0) < n,
-                    resource.getrusage(resource.RUSAGE_SELF).ru_maxrss < 400 * 1024]
+            said = 0 < counts.get("definitions_unread", 0) < n
         finally:
             shutil.rmtree(base, ignore_errors=True)
-        print(round(took, 1), said)
+        print(round(took, 1), peak_memory(), said)
     """)
     said, err = "", ""
     try:
@@ -21702,11 +21733,16 @@ def check_nested_definitions_read_within():
         said, err = done.stdout.strip(), done.stderr
     except subprocess.TimeoutExpired:
         print("  not done in 300 s")
-    took, _, rest = said.partition(" ")
+    took, peak, counted = (said.split() + ["", "0", ""])[:3]
     return [("six thousand definitions and two thousand environments each in the one before, "
              "copied in time and in memory, those past what's read counted",
-             lambda: said != "" and float(took) < 50 and rest == repr([True] * 2)
-             or fail(said or err[-600:]))]
+             lambda: said != "" and float(took) < 50 and 0 < int(peak) < 160
+             and counted == "True" or fail(said or err[-600:])),
+            ("the most memory a check's child has held is its own, not that of the process "
+             "that started it",
+             lambda: not os.path.exists("/proc/self/status")
+             and (print("  skip  no /proc; a child's peak begins at its parent's") or True)
+             or 0 < held < 100 or fail(repr(held)))]
 
 
 def check_formulas_in_time():
@@ -34233,8 +34269,8 @@ def check_pdf_streams_bounded():
             "LZW": said(pdf_with(short, Filter=pikepdf.Name.LZWDecode)),
         }
 
-    code = textwrap.dedent(r"""
-        import io, os, resource, sys, tempfile, zipfile, zlib
+    code = PEAK_MEMORY + textwrap.dedent(r"""
+        import io, os, sys, tempfile, zipfile, zlib
         # The suite's own path, lib/ first: -I leaves out what a person
         # installed for themself, and the pikepdf found without it can be
         # an older one, whose save the strip can't use.
@@ -34290,14 +34326,7 @@ def check_pdf_streams_bounded():
             len(plain) < 1 << 20 and os.path.getsize(zipped) < 1 << 16,
         ]
         print(repr(results))
-        # The process's own peak: ru_maxrss begins at the peak of the
-        # process that started this one (measured, 2026-12-23: a parent
-        # at 313 MB, its child 313 by ru_maxrss and 11 by VmHWM).
-        try:
-            with open("/proc/self/status") as fh:
-                print(int([line for line in fh if line.startswith("VmHWM")][0].split()[1]) >> 10)
-        except (OSError, IndexError, ValueError):
-            print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss >> 10)
+        print(peak_memory())
     """)
     said_child, err = ["", "0"], ""
     if pikepdf:
