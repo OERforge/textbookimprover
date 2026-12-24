@@ -192,6 +192,9 @@ class Bank:
         self.root = os.path.join(self.cache,
                                  "with-token" if self.token else "public")
         self.failures = {}      # (kind, code) -> why it couldn't be had
+        # The pictures offline found none of in the cache, by their
+        # addresses: each once, however many exercises and pages show it.
+        self.pictures_lacking = set()
         # With update: each (kind, code) a book embeds, asked again or, not
         # in the cache, fetched as on a first unpacking; those whose copy in
         # the cache the bank's replaced, as (the cache's uids, the bank's);
@@ -307,6 +310,7 @@ class Bank:
         if os.path.exists(path):
             return path
         if self.offline:
+            self.pictures_lacking.add(url)
             return None
         try:
             self._keep(path, self._fetch(url, auth=False))

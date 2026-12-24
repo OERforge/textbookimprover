@@ -180,7 +180,7 @@ python3 $T/util/fetch-exercises.py output/work/fetched/book
 python3 $T/bin/convert.py
 ```
 
-`output/work/fetched/book` is the folder the repository was fetched into, for a part named `book`; for a repository kept in `upstream/`, name that folder instead. Where the repository holds several books, `--book` names the one the part's `options` do.
+`output/work/fetched/book` is the folder the repository was fetched into, for a part named `book`; for a repository kept in `upstream/`, name that folder instead, and where it holds several books, give `--book` the one the part's `options` name. A part whose `from` gives a repository's address takes no `options`, so a run unpacks a fetched repository only where it holds one book.
 
 A run that unpacks a book without its exercises warns of it, with the command that fetches them:
 

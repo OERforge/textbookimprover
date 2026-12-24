@@ -1648,6 +1648,117 @@ url="#exercise/TEST_R2"/></para></problem></exercise></section>""")
     ]
 
 
+def case_not_cached_by_hand(work):
+    """The warning of what the cache lacks, where it takes no run of a
+    whole project to see: unpacked by hand with --offline, it names the
+    cache, counts an exercise and a picture once each, however many
+    places show them, as the fetch counts them, and gives the fetch with
+    the cache and the repository as they were named, and nothing of a
+    part's folder; as a run starts the unpacker, for a part of another
+    name than book, the folder to empty is that part's and the repository
+    is named from the project's folder; and with the bank asked and not
+    reached, where the cache isn't why, nothing is said of it."""
+    def fail(message):
+        raise AssertionError(message)
+
+    name = "osbooks hand"
+    project = os.path.join(work, "project")
+    repo = os.path.join(project, "upstream", name)
+    write(os.path.join(repo, "META-INF", "books.xml"),
+          '<container xmlns="https://openstax.org/namespaces/book-container" version="1">'
+          '<book slug="tiny-hand" style="marketing" '
+          'href="../collections/tiny-hand.collection.xml"/></container>')
+    write(os.path.join(repo, "collections", "tiny-hand.collection.xml"),
+          COLLECTION.format(title="Tiny Hand", slug="tiny-hand",
+                            uuid="55555555-2222-4333-8444-777777777777", content="""
+<col:subcollection><md:title>Selling Basics</md:title><col:content>
+<col:module document="m34001"/><col:module document="m34002"/><col:module document="m34003"/>
+</col:content></col:subcollection>"""))
+    module(repo, "m34001", "In Focus", """
+<para id="p1">A shop opens.</para>""", cls="introduction")
+    for mid, title in (("m34002", "What Selling Is"), ("m34003", "What Buying Is")):
+        module(repo, mid, title, """
+<para id="p1">Selling is offering.</para>
+<section id="kc" class="knowledge-check"><title>Knowledge Check</title>"""
+               + "".join(f"""
+<exercise id="x{n}"><problem id="pr{n}"><para id="pp{n}"><link class="os-embed"
+url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) + "</section>")
+    write(os.path.join(project, "project.yaml"), f"""project:
+  title: Tiny
+  parts:
+    reader:
+      kind: book
+      from:
+        file: upstream/{name}
+        unpacker: cnx
+""")
+    # The cache has two of the three exercises, which show one picture
+    # between them, on two pages each, and hasn't the picture.
+    cache = os.path.join(work, "the cache")
+    picture = "https://example.org/hand-picture"
+    for code in ("TEST_H1", "TEST_H3"):
+        write(os.path.join(cache, "public", "nickname", code + ".json"),
+              json.dumps(bank_item(code, f'Which shop? <img src="{picture}" alt="A shop">',
+                                   ["This", "That"], 0, "This.")))
+    with open(os.path.join(work, "bank.json"), "w", encoding="utf-8") as fh:
+        json.dump({}, fh)       # a bank that answers nothing
+    write(os.path.join(work, "runner.py"), BANK_RUNNER)
+    asked_file = os.path.join(work, "asked.txt")
+    open(asked_file, "w").close()
+    env = dict(os.environ, XDG_CACHE_HOME=os.path.join(work, "xdg"))
+    env.pop("OPENSTAX_EXERCISES_TOKEN", None)
+    script = os.path.join(BIN, "unpack-cnx.py")
+
+    def unpacked(*command):
+        return subprocess.run(["python3", *command], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, env=env)
+
+    def warned(done):
+        return [line for line in done.stderr.splitlines() if "exercise bank" in line]
+
+    by_hand = unpacked(script, repo, "-o", os.path.join(work, "by hand"), "--offline",
+                       "--exercises-cache", cache)
+    # As convert.py starts it (run_unpacker), the default cache empty.
+    as_run = unpacked(script, repo, "-o", project, "--part", "reader", "--from-run", "--offline")
+    asked = unpacked(os.path.join(work, "runner.py"), os.path.join(ROOT, "lib"), script,
+                     os.path.join(work, "bank.json"), asked_file, repo,
+                     "-o", os.path.join(work, "asked"), "--exercises-cache", cache)
+    hand_line, run_line = (warned(by_hand) or [""])[0], (warned(as_run) or [""])[0]
+    given = re.search(r"from the project's folder: (.*?); then empty src/reader/, keeping the "
+                      "folder itself, and run again[.]", run_line)
+    fetch = os.path.join(ROOT, "util", "fetch-exercises.py")
+    return [
+        ("unpacked by hand with --offline, the warning names the cache and counts one "
+         "exercise and one picture, each once, though two pages show the exercise and four "
+         "places the picture",
+         lambda: by_hand.returncode == 0 and len(warned(by_hand)) == 1
+         and hand_line.startswith("WARNING: not in the cache of OpenStax's exercise bank "
+                                  f"({cache}), and so left out of the pages: 1 of the book's "
+                                  "exercises, each a sentence saying so on its page, and 1 of "
+                                  "the pictures its exercises show. ")
+         or fail(by_hand.stderr[-900:])),
+        ("and the fetch it gives names the cache and the repository as they were named, "
+         "with nothing of a run or of emptying a part's folder",
+         lambda: "unpack the book into a new folder without --offline, or after: " in hand_line
+         and shlex.split(hand_line.partition("or after: ")[2])
+         == ["python3", fetch, "--exercises-cache=" + cache, repo]
+         and "empty src/" not in hand_line and "A run asks" not in hand_line
+         or fail(hand_line)),
+        ("as a run starts the unpacker, for a part named reader, the folder to empty is "
+         "that part's, and the repository is named from the project's folder",
+         lambda: as_run.returncode == 0 and len(warned(as_run)) == 1
+         and "3 of the book's exercises" in run_line and "pictures" not in run_line
+         and given is not None
+         and shlex.split(given.group(1)) == ["python3", fetch, os.path.join("upstream", name)]
+         or fail(as_run.stderr[-900:])),
+        ("with the bank asked and not reached, where the cache isn't why, nothing is said "
+         "of the cache",
+         lambda: asked.returncode == 0 and not warned(asked)
+         and "couldn't be had" in asked.stdout
+         or fail(asked.stdout[-500:] + asked.stderr[-500:])),
+    ]
+
+
 # The bank's TeX, in LaTeX's forms ----------------------------------------
 
 def case_texforms(work):
@@ -4365,6 +4476,7 @@ CASES = [
     ("the reports, written through no link", case_report_links),
     ("util/fetch-exercises.py, for books and for a list", case_fetch_exercises),
     ("a run that unpacks a book whose exercises aren't in the cache", case_run_not_cached),
+    ("the warning of what the cache lacks, by hand", case_not_cached_by_hand),
     ("the bank's TeX, in LaTeX's forms", case_texforms),
     ("the bank's decorative pictures, as the pages show them",
      case_decorative),

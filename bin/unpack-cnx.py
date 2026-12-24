@@ -95,13 +95,15 @@ except ImportError:
              "beside bin/.")
 
 
-def not_cached(args, repo, book, bank, result):
+def not_cached(args, repo, book, bank):
     """What to say of the exercises and pictures --offline left out because
     the cache hasn't them, and what puts them in; or None. A run always
     gives --offline, and prints only an unpacker's NOTE and WARNING lines,
-    so this is one line, and where a run learns it at all."""
+    so this is one line, and where a run learns it at all. Each is counted
+    once, as util/fetch-exercises.py counts what it fetches: an exercise
+    or a picture shown in two places is one to fetch."""
     exercises = len(bank.failures)
-    pictures = sum(check == "exercise-image-missing" for _, check, _ in result.notes)
+    pictures = len(bank.pictures_lacking)
     if not bank.offline or not (exercises or pictures):
         return None
     top, repository = os.path.realpath(args.output or book.slug), os.path.realpath(args.repository)
@@ -213,7 +215,7 @@ def main():
               + (f"; {result.exercises_missing} couldn't be had"
                  if result.exercises_missing else "")
               + f" (cache: {bank.cache}).")
-    warning = not_cached(args, repo, book, bank, result)
+    warning = not_cached(args, repo, book, bank)
     if warning:
         print(warning, file=sys.stderr)
     if bank.update:
