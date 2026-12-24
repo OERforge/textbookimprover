@@ -46,10 +46,12 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 
 # Pandoc 3.14 looks in the folders PANDOC_DATA_DIRS names for templates,
 # init.lua, and its other data files, and --data-dir doesn't stop it. The
@@ -1164,7 +1166,87 @@ def case_released(work):
          lambda: "<dc:coverage>1865/1900</dc:coverage>" in out.opf or raised(out.opf[:3000])),
     ]
 
+COVER = "    cover:\n      image: cover.jpg\n"
+
+
+def case_cover(work):
+    """The cover setting (lib/coverpage.py): the picture first in the
+    reading order and the manifest's cover-image, its text the book's
+    title, a quote in it escaped, or cover.alt's; epub.cover_image and
+    epub.cover_alt, the older settings, winning over it; a PNG under a
+    JPEG's name copied as the PNG it is; and a file that's no JPEG or PNG,
+    or isn't there, stopping the build."""
+    convert(work, NEEDED)
+
+    def png(name, width, height):
+        raw = (b"\x00" + b"\x10\x20\x30" * width) * height
+
+        def chunk(kind, data):
+            body = kind + data
+            return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+        with open(os.path.join(work, name), "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(
+                ">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+    def built(extra, title=None):
+        write_config(work, TREE, "", extra)
+        if title:
+            with open(P(work).project_file(), encoding="utf-8") as fh:
+                text = fh.read()
+            with open(P(work).project_file(), "w", encoding="utf-8") as fh:
+                fh.write(text.replace("title: The Fixture Book", "title: " + title))
+        return Built(work)
+
+    def page(out):
+        return next((t for t in out.files.values() if '<body id="cover">' in t), "")
+    png("cover.jpg", 40, 64)
+    png("other.png", 30, 30)
+    with open(os.path.join(work, "drawing.png"), "w", encoding="utf-8") as fh:
+        fh.write('<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>')
+    plain = built(COVER)
+    quoted = built(COVER, "'A \"Quoted\" onload=\"x <Book> & More'")
+    told = built(COVER + "      alt: The title, and a map\n")
+    older = built(COVER + "      alt: Not this\n    epub:\n      cover_image: other.png\n"
+                  "      cover_alt: The EPUB's own\n")
+    disguised = built(COVER.replace("cover.jpg", "drawing.png"))
+    missing = built(COVER.replace("cover.jpg", "none.jpg"))
+
+    def wellformed(text):
+        import xml.etree.ElementTree as tree
+        svg = tree.fromstring(text.encode("utf-8")).find(
+            ".//{http://www.w3.org/2000/svg}svg")
+        return dict(svg.attrib)
+    return [
+        ("the book opens with its cover, first in the reading order",
+         lambda: re.search(r'<spine[^>]*>\s*<itemref idref="cover_xhtml"', plain.opf)
+         or raised(plain.stderr + plain.opf[-1500:])),
+        ("the picture is the manifest's cover-image, a PNG by what it holds, not its name",
+         lambda: re.search(r'<item properties="cover-image"[^>]*media-type="image/png"',
+                           plain.opf) or raised(plain.opf[:3000])),
+        ("its text is the book's title where the settings give none",
+         lambda: 'aria-label="The Fixture Book"' in page(plain)
+         and "<title>The Fixture Book</title>" in page(plain) or raised(page(plain))),
+        ("a quote in the title stays in the text, and begins no attribute",
+         lambda: wellformed(page(quoted)).get("aria-label")
+         == 'A "Quoted" onload="x <Book> & More'
+         and "onload" not in wellformed(page(quoted)) or raised(page(quoted))),
+        ("or it's cover.alt's", lambda: 'aria-label="The title, and a map"' in page(told)),
+        ("epub.cover_image and epub.cover_alt win over cover's",
+         lambda: 'viewBox="0 0 30 30"' in page(older)
+         and 'aria-label="The EPUB' in page(older) or raised(page(older))),
+        ("a drawing under a picture's name stops the build, which says what it is",
+         lambda: disguised.status and "holds an SVG picture" in disguised.stderr
+         or raised(disguised.stderr)),
+        ("and so does a file that isn't there",
+         lambda: missing.status and "cover.image is set to none.jpg" in missing.stderr
+         or raised(missing.stderr)),
+        ("a small picture is warned of", lambda: "40 by 64 pixels" in plain.stderr),
+    ]
+
+
 CASES = [
+    ("a cover", case_cover),
     ("the shape of the book", case_structure),
     ("the book's people", case_people),
     ("the book's identifiers", case_identified),

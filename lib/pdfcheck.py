@@ -135,6 +135,48 @@ def _walk_structure(node, counts, depth=0, seen=0, alts=None):
     return seen
 
 
+# Operators that draw something on a page: text, an XObject, a shading, an
+# image in the page's own content, and a path painted.
+DRAWING = {b"Tj", b"TJ", b"'", b'"', b"Do", b"sh", b"INLINE IMAGE", b"S", b"s", b"f", b"F",
+           b"f*", b"B", b"B*", b"b", b"b*"}
+
+
+def _described_cover(tree, first):
+    """Whether the document opens with a cover a screen reader is told of:
+    its first structure element with content, looked for down the first
+    child of each, is a Figure on the first page (first, its reference)
+    with alternative text that isn't a file's name or LaTeX's placeholder.
+    A scan's first page has no such figure, or more than one element."""
+    node = _resolved(tree)
+    for _ in range(20):
+        if not isinstance(node, dict):
+            return False
+        if _text(node.get("/S")) == "/Figure":
+            alt = _text(node.get("/Alt", "")).strip()
+            kids = _resolved(node.get("/K"))
+            kid = _resolved(kids[0]) if isinstance(kids, list) and kids else kids
+            # The page is the figure's own, or its marked content's.
+            holder = kid if isinstance(kid, dict) and "/Pg" in kid else node
+            page = holder.raw_get("/Pg") if "/Pg" in holder else None
+            return bool(alt and not FILE_NAME.search(alt) and alt not in LATEX_PLACEHOLDERS
+                        and first is not None
+                        and getattr(page, "idnum", None) == getattr(first, "idnum", 0))
+        kids = _resolved(node.get("/K"))
+        node = _resolved(kids[0]) if isinstance(kids, list) and kids else kids
+    return False
+
+
+def _blank(page, reader):
+    """Whether a page draws nothing at all."""
+    from pypdf.generic import ContentStream
+    try:
+        contents = page.get_contents()
+        return contents is None or not any(
+            operator in DRAWING for _, operator in ContentStream(contents, reader).operations)
+    except Exception:
+        return False
+
+
 # Operators that show something inside marked content: text, or an
 # XObject (an image, or a form that may hold text of its own).
 SHOWING = {b"Tj", b"TJ", b"'", b'"', b"Do"}
@@ -478,6 +520,13 @@ def inspect(path):
                     unembedded.add(base)
         except Exception:
             pass
+    # A cover that's a picture with alternative text isn't a page nobody
+    # can read, nor is the blank back of one (lib/coverpage.py).
+    if empty[:1] == [1] and tree is not None and _described_cover(
+            tree, reader.pages[0].indirect_reference):
+        del empty[0]
+        if empty[:1] == [2] and _blank(reader.pages[1], reader):
+            del empty[0]
     facts["pages-without-text"] = empty
     facts["fonts"] = sorted(fonts)
     facts["fonts-not-embedded"] = sorted(unembedded)

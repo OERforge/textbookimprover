@@ -108,6 +108,7 @@ P = projectpaths.of
 try:
     import alttext
     import archivedates
+    import coverpage
     import tiversion
     import decksave
     import docxrepair
@@ -8421,6 +8422,17 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
             "the pages (pdf.from: pages).")
     if counts.get("tag_babel_main_unknown"):
         say(f"{target.name}: {babel_main_said(counts)[2:]}.")
+    # The cover, in the copy of each master (lib/coverpage.py).
+    try:
+        cover = coverpage.read(target, P(base), project["title"])
+    except coverpage.Unusable as exc:
+        die(str(exc))
+    for problem in coverpage.problems(cover) if cover else ():
+        say(f"WARNING: {target.name}: {problem}")
+    for master, _ in latex_parts if cover else ():
+        if not coverpage.add_to_master(os.path.join(build, master), cover):
+            say(f"WARNING: {target.name}: {master} has no \\begin{{document}}, so its PDF has "
+                "no cover.")
     # The book's PDF figures with their fonts embedded, in the copy LaTeX
     # builds, where the output folders aren't.
     embed_figures(target, build, build, (), "the copy LaTeX builds")

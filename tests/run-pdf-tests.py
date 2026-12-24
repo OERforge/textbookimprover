@@ -1152,6 +1152,70 @@ def build_footer(work):
     return place(work, "pdf", "org.example.footer.pdf")
 
 
+def build_cover(work):
+    """The small book of build_footer's shape on the default page, with a
+    footer, built with a cover and without one, and the first with its
+    output check: (its PDF, the one without, what the first run said)."""
+    os.makedirs(work)
+    for name in ("one", "two"):
+        with open(place(work, name + ".md"), "w", encoding="utf-8") as fh:
+            fh.write(f"# Chapter {name}\n\nThe text of {name}.\n")
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: Covered & Bound\n  identifier: org.example.cover\n"
+                 "  language: en-US\n  contents:\n    - one\n    - two\n")
+    # Twice as wide as it's tall, so that it reaches the paper's sides and
+    # is centered between its top and foot.
+    noise_png(os.path.join(work, "cover.png"), 1200, 600)
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("defaults:\n  footer: Footed throughout\n  cover:\n    image: cover.png\n"
+                 "targets:\n  pdf:\n    format: pdf\n  bare:\n    format: pdf\n"
+                 "    cover:\n      image: \"\"\n")
+    done = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox"], cwd=work,
+                   capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return (place(work, "pdf", "org.example.cover.pdf"),
+            place(work, "bare", "org.example.cover.pdf"), done.stdout + done.stderr)
+
+
+def cover_checks(cover_path, bare_path, said):
+    """The cover book's checks (build_cover; lib/coverpage.py)."""
+    covered = pypdf.PdfReader(cover_path) if os.path.exists(cover_path) else None
+    bare = pypdf.PdfReader(bare_path) if os.path.exists(bare_path) else None
+
+    def first():
+        """The structure's first element that holds content."""
+        node = resolve(covered.trailer["/Root"]["/StructTreeRoot"])
+        while node.get("/S") != "/Figure":
+            kids = resolve(node["/K"])
+            node = resolve(kids[0] if isinstance(kids, list) else kids)
+        return node
+
+    def box():
+        attributes = resolve(first()["/A"])
+        attributes = attributes if isinstance(attributes, list) else [attributes]
+        return next([float(v) for v in resolve(a)["/BBox"]]
+                    for a in attributes if "/BBox" in resolve(a))
+    return [
+        ("a cover is the PDF's first page, labeled Cover, a blank back after it, and the "
+         "book's pages numbered as they are without one",
+         lambda: list(covered.page_labels) == ["Cover", ""] + list(bare.page_labels)
+         or print(list(covered.page_labels), list(bare.page_labels), said[-2000:])),
+        ("the picture is the document's first figure, its text the book's title",
+         lambda: str(first()["/Alt"]) == "Covered & Bound"),
+        ("it reaches the paper's sides, whole and centered between its top and foot",
+         lambda: all(abs(a - b) < 1 for a, b in zip(box(), (0, 243, 612, 549)))
+         or print(box())),
+        ("the cover and its back have no footer, which the page after them has",
+         lambda: [n for n in range(3) if "Footed" in covered.pages[n].extract_text()] == [2]),
+        ("and the output check doesn't take them for pages nobody can read",
+         lambda: "Output check" in said and "pages-without-text" not in said),
+        ("veraPDF finds nothing in a PDF with a cover",
+         lambda: covered is not None and not pdfcheck.run_verapdf(
+             outputcheck.find_validator("verapdf"), cover_path))
+        if outputcheck.find_validator("verapdf") else
+        ("skip veraPDF isn't installed to check a PDF with a cover", lambda: True),
+    ]
+
+
 # A numbered book whose first chapter's title and a section's have a line
 # break, \\ in LaTeX, and run long enough to have running heads. The
 # class sets a chapter's number as a paragraph of its own, and the title
@@ -7801,7 +7865,8 @@ def code_glyphs(path, lines):
 # check sees that no build leaves another: the languages book's folder was
 # left in the temporary directory by every run, when the cleanup and the
 # message each had a list of their own.
-BOOK_FOLDERS = ("", "-ua1", "-untagged", "-notes", "-footer", "-headings", "-sized", "-fancy",
+BOOK_FOLDERS = ("", "-ua1", "-untagged", "-notes", "-footer", "-cover", "-headings", "-sized",
+                "-fancy",
                 "-sans", "-default", "-default-lacking", "-preamble", "-aaa", "-aaa-latin",
                 "-aaa-lacking", "-fit", "-fit-third", "-columns", "-bars", "-drawn",
                 "-languages", "-rules", "-code", "-code-margins", "-code-tall", "-code-wrap",
@@ -8455,6 +8520,7 @@ BUILDS = {
     "-untagged": build_untagged,
     "-notes": build_notes,
     "-footer": build_footer,
+    "-cover": build_cover,
     "-headings": build_headings,
     "-sized": build_sized,
     "-fancy": build_fancy,
@@ -9443,6 +9509,7 @@ def checks(work, built):
     ]
 
     items += footer_checks(footer_path)
+    items += cover_checks(*built["-cover"])
     items += headings_checks(headings_path)
     items += sized_checks(sized_path, sized_said)
     items += fancy_checks(fancy_path, fancy_said)

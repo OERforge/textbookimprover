@@ -196,14 +196,22 @@ defaults:
   # place.
   title_page: auto
 
+  # The picture an EPUB and a PDF open with, a JPEG or a PNG, and its
+  # alternative text, the book's title where it's left out.
+  cover:
+    image: images/cover.jpg
+    alt: >-
+      Statistics by Example: a scatter plot whose points rise from lower
+      left to upper right.
+
   epub:
     # How many levels the table of contents shows.
     toc_depth: 2
-    # An image for the cover page, JPEG or PNG.
-    cover_image: images/cover.jpg
+    # A cover for the EPUB alone, in place of cover's.
+    cover_image: images/cover-epub.jpg
     # A stylesheet added after the EPUB's own.
     css: styles/epub.css
-    # What a screen reader says for the cover.
+    # And its alternative text.
     cover_alt: >-
       Cover of Statistics by Example: a scatter plot whose points rise
       from lower left to upper right.

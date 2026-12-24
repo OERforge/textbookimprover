@@ -363,6 +363,32 @@ The header is on an HTML target's pages alone. A deck's PDF, PowerPoint file, an
 
 On an HTML page the fragment is inserted after the Pandoc filter has run, so nothing in it is processed — no alt checking, no spacer rule. Write its markup correctly by hand, and list any images it uses under `common_files`.
 
+### A cover
+
+```yaml
+# in conversion.yaml
+defaults:
+  cover:
+    image: cover.jpg       # its path from the project's top
+    alt: ""                # its alternative text; empty, the book's title
+```
+
+An EPUB and a PDF then open with the picture on a page of its own, ahead of the title page. Set under `defaults:`, it's both formats' cover; a target can name another, or `image: ""` for none.
+
+**The picture** is a JPEG or a PNG, told by what's in the file and not by its name, and anything else stops the build. JPEG suits a photograph, and PNG flat color and lettering. What bookstores and reading systems ask for, read on their own pages in December 2026:
+
+- **1,600 by 2,560 pixels, in RGB,** is [the size Amazon calls ideal](https://kdp.amazon.com/en_US/help/topic/G200645690) for a Kindle book, whose least is 625 by 1,000. A run warns of a picture under 1,000 pixels on its longer side. Enlarging a small one adds no detail; go back to the original.
+- **At least 1,400 pixels on the shorter side** is [what Apple Books has asked](https://help.apple.com/itc/booksassetguide/en.lproj/itc2ce75bc9c.html) of the picture its store shows, and it takes [no picture inside an EPUB of more than 5.6 million pixels](https://help.apple.com/itc/booksassetguide/en.lproj/itca71ad3c33.html). The first size has 4.1 million; 2,500 by 3,750, which Pressbooks' guides suggest, has 9.4 million.
+- **RGB and not CMYK**, a printer's colors, which a screen shows differently and some reading systems may not show; a run warns of a CMYK JPEG.
+
+**Its proportions** decide whether it fills the page. Nothing is cropped or stretched: in a PDF the picture is as large as the page takes, centered, and reaches the paper's edges on the sides it fills. On the default Letter page, one of 1,600 by 2,560 leaves a white band of about 0.8 inch down each side, and one of 1,980 by 2,560 fills the page. For a book going to a bookstore as well, give the EPUB target a `cover` of its own.
+
+**Its alternative text** is the book's title unless `cover.alt` says otherwise. That's enough for a cover that shows the title and decoration; DAISY's [advice on covers](https://kb.daisy.org/publishing/docs/epub/cover.html) is to give the text the cover shows and what else in it matters, such as a subtitle, an edition, or a drawing that means something.
+
+**In the PDF** the cover isn't one of the book's pages: a viewer's page box calls it "Cover", and the pages after it are numbered as they'd be without it. A PDF set for two sides, as the default page is, has a blank page after it, the cover's back, so that a right-hand page stays one when the PDF is printed on both sides or shown as facing pages. Neither has the page number or the footer. A LaTeX book's PDF built from its own LaTeX (`pdf.from: book`) gets the cover too; the LaTeX a `latex` target writes, a deck's PDF, and the other formats don't. For a printer who asks for the cover as a separate file, build the PDF without one.
+
+The picture is used at the size it's given: `images.downsample` and `images.compress` leave it alone. `epub.cover_image` and `epub.cover_alt`, the settings an EPUB's cover had before `cover`, still work, and win for an EPUB.
+
 ### The PDF's page
 
 Every book's PDF, and the LaTeX a `latex` target writes, is set on the page `bin/pdf-layout.yaml` gives: US Letter with OpenStax's margins, 1 inch at the sides and 0.8 inch at the top and bottom, 12-point type on lines 1.5 times its size apart, and the text set ragged right, a word never broken at a line's end, in IBM Plex Serif, with its formulas in IBM Plex Math ([the faces](#the-faces), below), and its links in blue. The file is the default for every book and the place to read the page's settings. Editing it changes every book's page, but a new version of TextbookImprover brings its own copy, and in a clone `git pull` won't update an edited one, so a copy for a book (below) is the lasting way to change its page:

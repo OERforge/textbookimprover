@@ -28262,6 +28262,68 @@ def check_title_page_languages():
     ]
 
 
+def check_cover():
+    """A cover's picture and text (lib/coverpage.py): a JPEG's color
+    components read from its frame, past another segment and on a file
+    cut short; what's warned of; the name of the folder its copy goes in
+    beside a LaTeX book's master; and the PDF check's rule for a cover
+    (pdfcheck._described_cover), which a scan's first page doesn't
+    meet."""
+    import coverpage
+    import pdfcheck
+    from pypdf.generic import (ArrayObject, DictionaryObject, IndirectObject, NameObject,
+                               TextStringObject)
+    folder = scratch()
+
+    def jpeg(name, components, cut=None):
+        path = os.path.join(folder, name)
+        data = (b"\xff\xd8\xff\xe1\x00\x08ab\xff\xc0cd" + b"\xff\xff\xc2\x00\x0b\x08"
+                + struct.pack(">HH", 2560, 1600) + bytes([components]) + b"\x00" * 3)
+        with open(path, "wb") as fh:
+            fh.write(data[:cut])
+        return path
+
+    def tree(alt, page=7, kind="/Figure", before=False):
+        figure = DictionaryObject({NameObject("/S"): NameObject(kind)})
+        if alt is not None:
+            figure[NameObject("/Alt")] = TextStringObject(alt)
+        figure[NameObject("/K")] = DictionaryObject(
+            {NameObject("/Pg"): IndirectObject(page, 0, None)})
+        kids = [figure]
+        if before:
+            kids.insert(0, DictionaryObject({NameObject("/S"): NameObject("/P")}))
+        return DictionaryObject({NameObject("/K"): ArrayObject(kids)})
+    first = IndirectObject(7, 0, None)
+    cmyk = coverpage.Cover(jpeg("four.jpg", 4), "", "jpeg", "cover.image")
+    os.makedirs(os.path.join(folder, coverpage.FOLDER))
+    looped = DictionaryObject()
+    looped[NameObject("/K")] = looped
+    return [
+        ("a JPEG's color components, past a segment that holds a marker's bytes",
+         lambda: [coverpage.jpeg_components(jpeg("n.jpg", n)) for n in (1, 3, 4)] == [1, 3, 4]),
+        ("none from a JPEG cut short, a file that's none, or one that isn't there",
+         lambda: [coverpage.jpeg_components(p) for p in (
+             jpeg("cut.jpg", 3, 20), jpeg("head.jpg", 3, 2), __file__,
+             os.path.join(folder, "gone.jpg"))] == [None] * 4),
+        ("a CMYK cover is warned of, by its setting",
+         lambda: any(p.startswith("cover.image's picture is in CMYK")
+                     for p in coverpage.problems(cmyk))),
+        ("the copy beside a LaTeX book's master takes a name nothing there has",
+         lambda: coverpage.free_folder(folder) == coverpage.FOLDER + "-2"),
+        ("no character of the text ends the key it's in, or its line",
+         lambda: "alt={\\} \\% \\# \\string^}]" in coverpage.latex(
+             cmyk._replace(alt="} % # ^"), "a/image.jpg")),
+        ("the PDF check knows a cover by a first figure with text on the first page",
+         lambda: pdfcheck._described_cover(tree("A Book"), first)),
+        ("and not by one with no text, a file's name, or LaTeX's placeholder for its text, "
+         "one on another page, or one with something before it",
+         lambda: not any(pdfcheck._described_cover(t, first) for t in (
+             tree(None), tree(" "), tree("scan-001.png"), tree("Alternative text missing!"),
+             tree("A Book", page=8), tree("A Book", kind="/P"), tree("A Book", before=True),
+             DictionaryObject(), looped, None))),
+    ]
+
+
 def check_page_languages():
     """A page's language (lib/languages.py): a tag as a page carries it,
     the region rule, a Word file's own and a deck's, a producer's
@@ -35081,6 +35143,7 @@ GROUPS = [
     ("header cells holding only formulas, in a PDF", check_pdf_formula_headers),
     ("an image named in another case, in a source's copy", check_cased_images_in_copies),
     ("a picture in a book's media folder, in a source's copy", check_media_keys_in_copies),
+    ("a cover's picture and text", check_cover),
     ("a page's language", check_page_languages),
     ("a page's language in its source's copy", check_copy_languages),
     ("a one-page book's title page, its page in another language", check_title_page_languages),

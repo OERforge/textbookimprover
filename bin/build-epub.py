@@ -67,6 +67,7 @@ import bags  # noqa: E402
 from bookcontents import (number_tree, is_generated, generated_kinds, leave_out,  # noqa: E402
                           PAGE_TYPES)
 import colophon  # noqa: E402
+import coverpage  # noqa: E402
 import editions  # noqa: E402
 import headercells  # noqa: E402
 import highlighting  # noqa: E402
@@ -281,15 +282,6 @@ def book_metadata(project, resolved, found, paths, edition=None):
     summary = str(resolved["epub.accessibility_summary"] or "").strip()
     meta["accessibilitySummary"] = meta_string(summary or
                                                derived_summary(found))
-    cover = str(resolved["epub.cover_image"] or "").strip()
-    if cover:
-        path = paths.named(cover, setting="epub.cover_image")
-        if not os.path.isfile(path):
-            sys.exit(f"epub.cover_image is set to {cover}, which does not "
-                     f"exist (looked at {os.path.abspath(path)}).")
-        meta["cover-image"] = meta_string(os.path.abspath(path))
-        alt = str(resolved["epub.cover_alt"] or "").strip()
-        meta["cover-alt"] = meta_string(alt or f"Cover of {project['title']}")
     return meta
 
 
@@ -1519,8 +1511,25 @@ def build(paths, name, resolved, keep, intermediates=None):
     toc_depth = int(resolved["epub.toc_depth"])
     own = own_css(paths, resolved)
 
+    # The cover, or why the one named can't be (lib/coverpage.py).
+    try:
+        cover = coverpage.read(resolved, paths, project["title"], epub=True)
+    except coverpage.Unusable as exc:
+        sys.exit(str(exc))
+    for problem in coverpage.problems(cover) if cover else ():
+        print(f"WARNING: {problem}", file=sys.stderr)
+
     work = paths.temp_dir("build-epub-")
     try:
+        if cover:
+            document["meta"]["cover-image"] = meta_string(os.path.abspath(
+                coverpage.prepare(cover, os.path.join(work, "cover"))))
+            # Escaped here, quotes too: it's an attribute's value in the
+            # cover's page (chapter_template), and Pandoc fills a template
+            # with text's quotes as they are, so a title that held one
+            # ended the attribute there.
+            document["meta"]["cover-alt"] = {"t": "MetaInlines", "c": [
+                {"t": "RawInline", "c": ["html", html_escape(cover.alt)]}]}
         book_json = os.path.join(work, "book.json")
         with open(book_json, "w", encoding="utf-8") as fh:
             json.dump(document, fh)

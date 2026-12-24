@@ -68,6 +68,18 @@ For a target that writes a PDF or LaTeX (pdf, a deck's PDF, and latex): how far 
 
 For a target with format epub3 or pdf: whether the book opens with a title page, its title and authors. auto goes by the book's structure, not its number of files: a title page when the book has more than one top-level entry (chapters, parts), or is one page with more than one top-level heading, or has something before its title heading (a byline, a subtitle); none for a document whose one top-level heading is its title, which then appears once, as that heading, and in the file's metadata. A title page the book's contents places (generate: title) takes the place of this one whatever the setting says.
 
+## cover
+
+For a target with format epub3 or pdf: a picture as the book's first page, ahead of its title page. A deck's PDF has none, nor does a target of any other format.
+
+**`cover.image`**—`path`; default `""` (empty)
+
+The cover's picture, a JPEG or a PNG, as a path from the project's top. Left empty the book has no cover page. 1,600 by 2,560 pixels in RGB suits bookstores and reading systems; one made to the PDF's own proportions (8.5 by 11 for the default Letter page) fills its page. In a PDF it's as large as the page takes, centered, never cropped or stretched. A path that doesn't exist, or a file that's neither kind, stops the build.
+
+**`cover.alt`**—`string`; default `""` (empty)
+
+The picture's alternative text. Left empty it's the book's title, which is what most covers say; where the picture says more (a subtitle, a drawing that means something), give the text.
+
 **`bookmarks`**—one of `linked`, `all`; default `linked`
 
 For a target with format docx: which of Pandoc's bookmarks a Word file keeps. Pandoc's writer bookmarks every heading and section, and NVDA announces "bookmark" at each one, hidden or not. linked keeps those a link somewhere in the book goes to, the table header bookmarks Freedom Scientific documents for JAWS, and the bookmarks that carry a code block's language; all keeps every one.
@@ -86,7 +98,7 @@ Markdown placed at the top of every page, or the path to a file holding it: the 
 
 **`footer`**—`text`; default `""` (empty)
 
-Markdown placed at the bottom of every page, or the path to a file holding it, in every format: an HTML page's content information landmark, after its main content; the end of every content document of an EPUB but its cover and its navigation document; the foot of every page of a PDF, and of the PDF a latex target's master builds, under the page number where the foot has one; the footer of every page of a Word file; and the end of every Markdown or AsciiDoc file's text, in a div of class oer-footer, which reading the file back as a source takes out again. Outside an HTML page a picture is its alternative text and a link to one of the book's own files its words, since a target carries neither file, a heading is a paragraph, and an id is left out, as is a frame (`<iframe>`), which isn't fetched; in a PDF and a Word file any link is its words. A deck's PDF, PowerPoint file, and reveal.js presentation get none, nor does a LaTeX book's PDF from its own build (pdf.from: book), or a source target's copy, the author's own file. The usual use is an attribution line, as OpenStax asks of every copy of one of its books. On an HTML page it has the header's caveat: nothing in it is processed by the filters.
+Markdown placed at the bottom of every page, or the path to a file holding it, in every format: an HTML page's content information landmark, after its main content; the end of every content document of an EPUB but its cover and its navigation document; the foot of every page of a PDF, and of the PDF a latex target's master builds, under the page number where the foot has one, but for its cover; the footer of every page of a Word file; and the end of every Markdown or AsciiDoc file's text, in a div of class oer-footer, which reading the file back as a source takes out again. Outside an HTML page a picture is its alternative text and a link to one of the book's own files its words, since a target carries neither file, a heading is a paragraph, and an id is left out, as is a frame (`<iframe>`), which isn't fetched; in a PDF and a Word file any link is its words. A deck's PDF, PowerPoint file, and reveal.js presentation get none, nor does a LaTeX book's PDF from its own build (pdf.from: book), or a source target's copy, the author's own file. The usual use is an attribution line, as OpenStax asks of every copy of one of its books. On an HTML page it has the header's caveat: nothing in it is processed by the filters.
 
 **`promote_h1_to_title`**—one of `always`, `if-absent`, `longer`, `shorter`, `never`; default `if-absent`
 
@@ -266,7 +278,7 @@ How many levels the table of contents shows. A group at the top of project.conte
 
 **`epub.cover_image`**—`path`; default `""` (empty)
 
-An image for the cover page, JPEG or PNG, as a path from the project's top. Left empty the book has no cover page. A path that doesn't exist stops the build.
+A cover picture for the EPUB alone, in place of cover.image, as a path from the project's top. Left empty the EPUB has cover.image's.
 
 **`epub.css`**—`path`; default `""` (empty)
 
@@ -274,7 +286,7 @@ A stylesheet added to the EPUB after the one it has (Pandoc's EPUB stylesheet, T
 
 **`epub.cover_alt`**—`string`; default `""` (empty)
 
-What a screen reader says for the cover image. Left empty it is "Cover of" followed by the book's title, which is what a cover usually is; give the text when the picture says more.
+The cover's alternative text in the EPUB alone, in place of cover.alt. Left empty the EPUB has cover.alt's, or the book's title.
 
 **`epub.accessibility_summary`**—`text`; default `""` (empty)
 

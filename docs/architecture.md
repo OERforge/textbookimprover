@@ -68,6 +68,7 @@ The project is a box of tools that happen to work together. Conversion turns sou
 | `lib/notes.py` | Footnote numbering and placement across pages, after rendering, for HTML and EPUB alike. |
 | `lib/headercells.py` | An empty header cell, which Pandoc's HTML writer makes a `<th>` whatever it holds, written as a `<td>` on a page, in an EPUB's chapters, and in a presentation, marked on a page and in an EPUB for `page.css` to draw as a header cell, and in an HTML source's copy where a declared header row or column holds one. |
 | `lib/pagefooter.py` | The `footer` setting for every format but an HTML page: an EPUB's documents, a PDF's page style, a Word file's footer, and the end of a Markdown or AsciiDoc file. |
+| `lib/coverpage.py` | The `cover` setting: the picture an EPUB or a PDF opens with checked and copied, its alternative text, and the LaTeX of a PDF's cover page. |
 | `lib/findings.py` | One format for everything a check finds: the CSV, the Markdown report, the input hashes, the cache. |
 | `lib/sourcecheck.py` | What a Word or Markdown source says about itself, from Pandoc's unfiltered reading, a Word file's of a copy written from its parts as a run reads them. |
 | `lib/editions.py` | A book's editions (`project.editions`): each one's audience, title, identifier, ISBNs, and DOI, the default edition's the book's own; the edition a target builds, none for one that writes the book's sources again; and the project as an edition's files describe it. |

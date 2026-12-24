@@ -5665,6 +5665,56 @@ def case_book_pdf_seeded(work):
              "own LuaLaTeX command", own_code)]
 
 
+def case_book_pdf_cover(work):
+    """A cover (lib/coverpage.py) on a LaTeX book's PDF from its own LaTeX:
+    a page of its own before the title, in a class that loads no
+    graphicx, the pages after it numbered as they are without one."""
+    label = "a cover opens a LaTeX book's PDF from its own LaTeX"
+    why = why_no_tex("no lualatex or latexmk for the PDF target", "lualatex", "latexmk")
+    if why:
+        return [(label, lambda: skip(why))]
+    try:
+        import pypdf
+    except ImportError:
+        return [(label, lambda: skip("pypdf isn't installed to read the PDF"))]
+    book = place(work, "book")
+    project(book)
+    with open(place(book, "book.tex"), "w", encoding="utf-8") as fh:
+        fh.write("\\documentclass[twocolumn]{article}\n\\title{Covered}\\author{Ann}\n"
+                 "\\begin{document}\n\\maketitle\n\\section{One}\nWords.\n\\end{document}\n")
+    png(os.path.join(book, "cover.png"), (30, 60, 90))
+    with open(place(book, "conversion.yaml"), "w") as fh:
+        fh.write("defaults:\n  cover:\n    image: cover.png\n    alt: '50% of {x}_1 ^ ~ \\ #2'\n"
+                 "targets:\n  pdf:\n    format: pdf\n")
+    done = convert(book)
+    said = done.stdout + done.stderr
+    path = place(book, "pdf", "book.pdf")
+    reader = pypdf.PdfReader(path) if os.path.exists(path) else None
+
+    def figures(node):
+        """The /Alt of each figure under a structure element."""
+        node = node.get_object()
+        if not isinstance(node, dict):
+            return []
+        kids = node["/K"].get_object() if "/K" in node else []
+        found = [str(node.get("/Alt", ""))] if node.get("/S") == "/Figure" else []
+        for kid in kids if isinstance(kids, list) else [kids]:
+            found += figures(kid)
+        return found
+
+    def raised(message):
+        raise AssertionError(message)
+    return [
+        (label, lambda: done.returncode == 0 and reader is not None
+         and list(reader.page_labels) == ["Cover", "1"]
+         and not reader.pages[0].extract_text().strip()
+         and "Covered" in reader.pages[1].extract_text() or raised(said[-3000:])),
+        ("its text what the setting says, LaTeX's own characters as written",
+         lambda: figures(reader.trailer["/Root"]["/StructTreeRoot"]) == ["50% of {x}_1 ^ ~ \\ #2"]
+         or raised(repr(figures(reader.trailer["/Root"]["/StructTreeRoot"])))),
+    ]
+
+
 def case_book_pdf(work):
     """A LaTeX book's PDF, built from the book's own LaTeX (pdf.from: book):
     its index, which the pages don't have, its figure's alt text from the
@@ -11684,6 +11734,7 @@ CASES = [("a LaTeX book", case_book),
          ("the source target", case_source), ("a book with fonts of its own", case_own_fonts),
          ("a face with a STAT table that isn't a variable font", case_static_face),
          ("a LaTeX book's PDF, from its own LaTeX", case_book_pdf),
+         ("a cover on a LaTeX book's own PDF", case_book_pdf_cover),
          ("a font fontconfig passes over, in a LaTeX book's PDF from its own LaTeX",
           case_passed_over_font),
          ("a LaTeX book's PDF from its own LaTeX, built twice", case_book_pdf_seeded),

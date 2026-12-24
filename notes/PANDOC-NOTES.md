@@ -389,7 +389,7 @@ Measured on 3.11 by writing each case with Pandoc's `asciidoc` writer and readin
 
 **Accessibility metadata is read from document metadata** (`accessModes`, `accessModeSufficient`, `accessibilityFeatures`, `accessibilityHazards`, `accessibilitySummary`) since 3.1.12; `--epub-metadata` drops `schema:` properties. Measured on 3.11.
 
-**`--css` replaces `epub.css`** rather than adding to it. **Chapter splitting is by heading level only.** **The heading's id goes on the `<section>`**, not the heading. **Every image gets an `alt`**, so decorative and undescribed look alike. **Footnotes are `<aside epub:type="footnote">` with no number.** **A footnote number restarts per chapter file.** **The cover is an SVG `<image>` with no text alternative.** **The footnotes `<section>` has no heading.** All measured.
+**`--css` replaces `epub.css`** rather than adding to it. **Chapter splitting is by heading level only.** **The heading's id goes on the `<section>`**, not the heading. **Every image gets an `alt`**, so decorative and undescribed look alike. **Footnotes are `<aside epub:type="footnote">` with no number.** **A footnote number restarts per chapter file.** **The cover is an SVG `<image>` with no text alternative.** **A template's variable is filled with a metadata string's quotes as they are**, `<` and `&` escaped, so in an attribute's value a quote ends it (3.14, measured 2026-12-24: an `aria-label` made so stopped epubcheck, RSC-016); `build-epub.py` gives the cover's text as raw HTML it has escaped. **The footnotes `<section>` has no heading.** All measured.
 
 **Several JSON inputs concatenate; the last file's metadata wins.** Measured.
 

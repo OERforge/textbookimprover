@@ -66,15 +66,9 @@ So the claims change as the sidecars are filled in. A book whose `image-alt-miss
 
 ## A cover
 
-```yaml
-  epub:
-    format: epub3
-    epub:
-      cover_image: cover.png       # its path from the project's top
-      cover_alt: Cover of Principles of Marketing, third edition
-```
+`cover.image` names a picture for the EPUB, and a PDF, to open with, and `cover.alt` its alternative text, the book's title where it's left empty ([A cover](configuration.md#a-cover), which has the size and colors to give it).
 
-Pandoc makes the cover page, puts it first, and marks the image in the manifest. What it doesn't do is give the cover a text alternative: the page is an SVG holding the image and nothing else, so a screen reader meets the book with a silent page. The assembler names it, as `role="img"` with an `aria-label` and a `<title>` inside the SVG. `cover_alt` is that text; left empty it's "Cover of" and the book's title.
+Pandoc makes the cover page, puts it first, and marks the image in the manifest. What it doesn't do is give the cover a text alternative: the page is an SVG holding the image and nothing else, so a screen reader meets the book with a silent page. The assembler names it, as `role="img"` with an `aria-label` and a `<title>` inside the SVG.
 
 ## Checking the result
 

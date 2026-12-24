@@ -75,6 +75,7 @@ from bookassembly import (  # noqa: E402
 from bookcontents import (flatten_pages, is_generated, generated_kinds, leave_out,  # noqa: E402
                           role_of, number_tree, number_value, joined)
 import colophon  # noqa: E402
+import coverpage  # noqa: E402
 import editions  # noqa: E402
 import highlighting  # noqa: E402
 import languages  # noqa: E402
@@ -2892,6 +2893,13 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
                            assembly.mark_token, assembly.file_names)
     if not latex_only:
         scan_supplied(base, resolved, pages_dir, real)
+    # The cover, or why the one named can't be (lib/coverpage.py).
+    try:
+        cover = coverpage.read(resolved, P(base), project["title"])
+    except coverpage.Unusable as exc:
+        sys.exit(str(exc))
+    for problem in coverpage.problems(cover) if cover else ():
+        print(f"WARNING: {problem}", file=sys.stderr)
 
     work = projectpaths.mkdtemp(prefix="build-pdf-")
     try:
@@ -2916,6 +2924,17 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         if not measures and why:
             print(unmeasured_warning(why), file=sys.stderr)
         filters = filters + (["--template", template] if template else [])
+        # The cover's page, once the book's own is measured, its picture in
+        # a folder LaTeX looks in. It's the run's own LaTeX, so it's added
+        # after what the book supplies has been checked (trusted).
+        covers = None
+        if cover:
+            covers = os.path.join(work, "cover")
+            picture = coverpage.prepare(cover, os.path.join(covers, coverpage.FOLDER))
+            meta["header-includes"]["c"].append({"t": "MetaBlocks", "c": [raw_latex(
+                coverpage.latex(cover, f"{coverpage.FOLDER}/{os.path.basename(picture)}"))]})
+            with open(book_json, "w", encoding="utf-8") as fh:
+                json.dump(document, fh)
         # What the filter records of the headings' formulas (bookmark_said).
         record_path = os.path.join(work, "pdf-record.json")
         environment["OER_PDF_RECORD"] = record_path
@@ -2935,6 +2954,8 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
                 if note:
                     print(note, file=sys.stderr)
             shutil.copy(book_json, os.path.join(out_dir, "book.json"))
+            if cover:
+                shutil.copytree(covers, out_dir, dirs_exist_ok=True)
         if latex_only:
             print(os.path.abspath(os.path.join(out_dir, "book.tex")))
             return 0
@@ -2971,7 +2992,8 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
                     json.dump(for_latex, fh)
             result, said, source = pdf_via_latex(
                 latex_json, filters,
-                [turned, scaled, images_dir] if trust == "yes" else [images_dir],
+                ([turned, scaled, images_dir] if trust == "yes" else [images_dir])
+                + ([covers] if covers else []),
                 os.path.abspath(out_path), base, work,
                 environment, latexbuild.latex_seed(project, name),
                 pages={page_id(stem): stem for stem, _t, _d in assembly.pages},
@@ -2981,6 +3003,9 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
             # which names the lines it couldn't fit (overfull_lines).
             log_path = os.path.join(work, "pandoc-log.json")
             command += ["--log", log_path]
+            if covers:
+                environment["TEXINPUTS"] = os.pathsep.join(
+                    [covers, environment.get("TEXINPUTS", "")])
             if trust == "yes":
                 command += downsample.resource_args(scaled, turned,
                                                     originals=P(base).originals())
