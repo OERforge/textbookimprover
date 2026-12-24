@@ -136,10 +136,25 @@ FORMATS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
            "image/webp": ".webp", "image/svg+xml": ".svg"}
 
 
+CACHE_UNDER = ("textbookimprover", "cnx-exercises")
+
+
 def default_cache():
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join(
         os.path.expanduser("~"), ".cache")
-    return os.path.join(base, "textbookimprover", "cnx-exercises")
+    return os.path.join(base, *CACHE_UNDER)
+
+
+def cache_named(given=None):
+    """How a message names the cache's folder: one a person gave, as they
+    gave it, and the default by the words default_cache finds it by,
+    which a shell reads as that folder on the computer they're printed
+    on. The whole path would tell whoever reads a run's messages where a
+    person's files are kept, and whose they are."""
+    if given:
+        return given
+    base = "$XDG_CACHE_HOME" if os.environ.get("XDG_CACHE_HOME") else "~/.cache"
+    return "/".join((base,) + CACHE_UNDER)
 
 
 def embedded(url):

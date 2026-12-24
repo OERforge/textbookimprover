@@ -1008,6 +1008,23 @@ def name_from_project(root=None, stdout=False):
         stream.name_from(roots)
 
 
+# TextbookImprover's own folder in a command a message gives a person to
+# run from another folder: $T, as the documentation writes it, with the
+# words that say what it stands for. The whole path differs from one
+# computer to the next, and tells whoever reads the message where
+# TextbookImprover is installed, which a web front end shouldn't.
+OWN_FOLDER = "$T"
+OWN_FOLDER_SAID = "with $T for the folder TextbookImprover is in"
+
+
+def own_command(*parts):
+    """The start of a command that runs one of TextbookImprover's own
+    programs (own_command("util", "fetch-exercises.py")), named from
+    OWN_FOLDER. The caller joins its arguments on, quoted (shlex.join);
+    this part isn't quoted with them, or a shell wouldn't read $T."""
+    return "python3 " + "/".join((OWN_FOLDER,) + parts)
+
+
 # The file in output/ that says a run made the folder, and what it holds:
 # a run writes into output/ and replaces what's there, so it takes only a
 # folder it made itself.

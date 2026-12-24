@@ -1604,13 +1604,16 @@ url="#exercise/TEST_R2"/></para></problem></exercise></section>""")
     recorded = run()
     # The command as the run gave it, the bank's stand-in in its place.
     line = (said(first) or [""])[0]
-    given = re.search(r"from the project's folder: (.*?); then empty src/book/", line)
+    given = re.search(r"from the project's folder, with \$T for the folder TextbookImprover "
+                      r"is in: (.*?); then empty src/book/", line)
     command = shlex.split(given.group(1)) if given else []
     asked = os.path.join(work, "asked.txt")
     open(asked, "w").close()
+    # $T is this tree, as a shell with T set to it would read the line.
     fetched = subprocess.run(
         ["python3", os.path.join(work, "runner.py"), os.path.join(ROOT, "lib"),
-         *command[1:2], os.path.join(work, "bank.json"), asked, *command[2:]],
+         os.path.join(ROOT, "util", "fetch-exercises.py"),
+         os.path.join(work, "bank.json"), asked, *command[2:]],
         cwd=project, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env) \
         if command else None
     empty()
@@ -1629,10 +1632,16 @@ url="#exercise/TEST_R2"/></para></problem></exercise></section>""")
         ("and the command it gives, for the one book of the repository's two, fetches them "
          "and their picture into the cache the run reads",
          lambda: fetched is not None and fetched.returncode == 0
-         and command[1].endswith(os.path.join("util", "fetch-exercises.py"))
+         and command[:2] == ["python3", "$T/util/fetch-exercises.py"]
          and command[2:] == ["--book=tiny-asked", os.path.join("upstream", "osbooks two")]
          and "2 exercise(s) of 1 book(s)" in fetched.stdout
          and "1 of 1 picture(s) in the cache" in fetched.stdout),
+        ("its words naming the cache as a shell finds it and the fetch from $T, a shell to "
+         "read both, and neither TextbookImprover's folder nor the cache's by its whole path",
+         lambda: "($XDG_CACHE_HOME/textbookimprover/cnx-exercises), and so" in line
+         and ": python3 $T/util/fetch-exercises.py --book=tiny-asked " in line
+         and not any(whole in said(done)[0] for done in (first, pictureless)
+                     for whole in (ROOT, os.path.realpath(ROOT), work, os.path.realpath(work)))),
         ("after which the part, emptied and unpacked again, has them, and nothing is said",
          lambda: after.returncode == 0 and not said(after)
          and "Which shop?" in put_in and "Which day?" in put_in
@@ -1656,8 +1665,10 @@ def case_not_cached_by_hand(work):
     the cache and the repository as they were named, and nothing of a
     part's folder; as a run starts the unpacker, for a part of another
     name than book, the folder to empty is that part's and the repository
-    is named from the project's folder; and with the bank asked and not
-    reached, where the cache isn't why, nothing is said of it."""
+    is named from the project's folder; the default cache is named by the
+    words that find it and TextbookImprover's folder as $T, neither by
+    its whole path; and with the bank asked and not reached, where the
+    cache isn't why, nothing is said of it."""
     def fail(message):
         raise AssertionError(message)
 
@@ -1723,10 +1734,38 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
     asked = unpacked(os.path.join(work, "runner.py"), os.path.join(ROOT, "lib"), script,
                      os.path.join(work, "bank.json"), asked_file, repo,
                      "-o", os.path.join(work, "asked"), "--exercises-cache", cache)
+    # By hand with no cache named and no XDG_CACHE_HOME: the home folder's.
+    home = os.path.join(work, "a home")
+    os.makedirs(home)
+    env = dict(env, HOME=home)
+    del env["XDG_CACHE_HOME"]
+    at_home = unpacked(script, repo, "-o", os.path.join(work, "at home"), "--offline")
     hand_line, run_line = (warned(by_hand) or [""])[0], (warned(as_run) or [""])[0]
-    given = re.search(r"from the project's folder: (.*?); then empty src/reader/, keeping the "
-                      "folder itself, and run again[.]", run_line)
-    fetch = os.path.join(ROOT, "util", "fetch-exercises.py")
+    home_line = (warned(at_home) or [""])[0]
+    own = "with $T for the folder TextbookImprover is in: "
+    given = re.search(r"from the project's folder, " + re.escape(own) + "(.*?); then empty "
+                      "src/reader/, keeping the folder itself, and run again[.]", run_line)
+    fetch = "$T/util/fetch-exercises.py"
+    from cnx import exercises
+
+    def found(**variables):
+        """The default cache's name with these variables alone, and
+        whether a shell's reading of it is the folder the unpacker reads."""
+        kept = {name: os.environ.get(name) for name in ("HOME", "XDG_CACHE_HOME")}
+        try:
+            for name in kept:
+                os.environ.pop(name, None)
+            os.environ.update(variables)
+            named = exercises.cache_named()
+            return named, (os.path.expandvars(os.path.expanduser(named))
+                           == exercises.default_cache())
+        finally:
+            for name, value in kept.items():
+                os.environ.pop(name, None)
+                if value is not None:
+                    os.environ[name] = value
+
+    wholes = (ROOT, os.path.realpath(ROOT), work, os.path.realpath(work))
     return [
         ("unpacked by hand with --offline, the warning names the cache and counts one "
          "exercise and one picture, each once, though two pages show the exercise and four "
@@ -1739,8 +1778,9 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
          or fail(by_hand.stderr[-900:])),
         ("and the fetch it gives names the cache and the repository as they were named, "
          "with nothing of a run or of emptying a part's folder",
-         lambda: "unpack the book into a new folder without --offline, or after: " in hand_line
-         and shlex.split(hand_line.partition("or after: ")[2])
+         lambda: ("unpack the book into a new folder without --offline, or after, " + own
+                  + "python3 $T/util/fetch-exercises.py ") in hand_line
+         and shlex.split(hand_line.partition(own)[2])
          == ["python3", fetch, "--exercises-cache=" + cache, repo]
          and "empty src/" not in hand_line and "A run asks" not in hand_line
          or fail(hand_line)),
@@ -1751,6 +1791,23 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
          and given is not None
          and shlex.split(given.group(1)) == ["python3", fetch, os.path.join("upstream", name)]
          or fail(as_run.stderr[-900:])),
+        ("the default cache is named by the words that find it, $XDG_CACHE_HOME's where "
+         "that's set and ~/.cache's where it isn't, each read by a shell as the folder the "
+         "unpacker reads, and a cache that was given as it was given; the fetch is from $T, "
+         "unquoted for a shell to read; and neither line has TextbookImprover's folder, the "
+         "home folder, or the cache's by its whole path",
+         lambda: "($XDG_CACHE_HOME/textbookimprover/cnx-exercises), and so" in run_line
+         and "(~/.cache/textbookimprover/cnx-exercises), and so" in home_line
+         and "3 of the book's exercises" in home_line
+         and found(HOME=home) == ("~/.cache/textbookimprover/cnx-exercises", True)
+         and found(HOME=home, XDG_CACHE_HOME=os.path.join(work, "x d g"))
+         == ("$XDG_CACHE_HOME/textbookimprover/cnx-exercises", True)
+         and exercises.cache_named("my cache") == "my cache"
+         and own + "python3 $T/util/fetch-exercises.py 'upstream/osbooks hand'; " in run_line
+         and (own + "python3 $T/util/fetch-exercises.py ") in home_line
+         and not any(whole in line for line in (run_line, home_line.replace(repo, ""))
+                     for whole in wholes)
+         or fail(as_run.stderr[-900:] + at_home.stderr[-900:])),
         ("with the bank asked and not reached, where the cache isn't why, nothing is said "
          "of the cache",
          lambda: asked.returncode == 0 and not warned(asked)

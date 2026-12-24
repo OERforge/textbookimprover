@@ -86,7 +86,7 @@ except ImportError:
     sys.exit("unpack-cnx.py needs lxml: sudo apt install python3-lxml "
              "(or pip install lxml).")
 try:
-    from cnx.exercises import Bank, default_cache
+    from cnx.exercises import Bank, cache_named, default_cache
     from cnx.repo import Repo
     from cnx.unpack import unpack
     from unpacking import Placed, add_part_option
@@ -101,7 +101,10 @@ def not_cached(args, repo, book, bank):
     gives --offline, and prints only an unpacker's NOTE and WARNING lines,
     so this is one line, and where a run learns it at all. Each is counted
     once, as util/fetch-exercises.py counts what it fetches: an exercise
-    or a picture shown in two places is one to fetch."""
+    or a picture shown in two places is one to fetch. TextbookImprover's
+    folder is $T in the command and the default cache is named by the
+    words that find it, neither by its whole path, which a run's reader
+    has no call to learn (projectpaths.own_command, cache_named)."""
     exercises = len(bank.failures)
     pictures = len(bank.pictures_lacking)
     if not bank.offline or not (exercises or pictures):
@@ -117,20 +120,23 @@ def not_cached(args, repo, book, bank):
         left.append(f"{exercises} of the book's exercises, each a sentence saying so on its page")
     if pictures:
         left.append(f"{pictures} of the pictures its exercises show")
-    fetch = ["python3", os.path.join(os.path.dirname(HERE), "util", "fetch-exercises.py")]
+    fetch = []
     if len(repo.books) > 1:
         fetch.append(f"--book={book.slug}")
     if args.exercises_cache:
         fetch.append(f"--exercises-cache={args.exercises_cache}")
     fetch.append(os.path.relpath(repository, top) if args.from_run else args.repository)
-    return (f"WARNING: not in the cache of OpenStax's exercise bank ({bank.cache}), and so left "
+    command = (f"{projectpaths.OWN_FOLDER_SAID}: "
+               + projectpaths.own_command("util", "fetch-exercises.py") + " " + shlex.join(fetch))
+    return ("WARNING: not in the cache of OpenStax's exercise bank "
+            f"({cache_named(args.exercises_cache)}), and so left "
             "out of the pages: " + ", and ".join(left) + ". "
-            + ("A run asks nothing of the network. To put them in, from the project's folder: "
-               f"{shlex.join(fetch)}; then empty src/{args.part}/, keeping the folder itself, "
+            + ("A run asks nothing of the network. To put them in, from the project's folder, "
+               f"{command}; then empty src/{args.part}/, keeping the folder itself, "
                "and run again. A change made to a page there goes with it."
                if args.from_run else
-               "To put them in, unpack the book into a new folder without --offline, or after: "
-               + shlex.join(fetch)))
+               "To put them in, unpack the book into a new folder without --offline, or after, "
+               + command))
 
 
 def main():
