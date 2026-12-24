@@ -56,6 +56,8 @@ This section and the four after it are the book's facts, said once in `project.y
 
 `project.authors`, `adapters`, and `editors` each list people, and `contributors` lists the others who had a hand in the book, each in a role. A person is a name, as a reader should see it, or a mapping that says more; the publisher is a name, or a mapping with its [ROR ID](https://ror.org/), its own address (`url`), or both. A contributor that's an organization, a sponsor say, is written as the publisher is, with its role. A list of names stays valid as it is.
 
+A middle name or initial goes in `name`, as readers should see it, and in `given`, after the first name: `name: Alex M. Author`, `given: Alex M.`, and `family: Author`, which an EPUB files as "Author, Alex M.". An initial left out of `given` is missing from that name too. Write a person's name the same way each time: where an original's rights holders are compared with the book's ([The book's rights](#the-books-rights)), "Alex Author" and "Alex M. Author" are two people unless both have the same ORCID iD.
+
 ```yaml
 project:
   authors:

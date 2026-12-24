@@ -82,10 +82,11 @@ project:
 
   # Who wrote it, each a name or a mapping. A mapping takes name, given
   # and family (the name's parts, which nothing works out), orcid, and
-  # affiliation, an organization written as the publisher is.
+  # affiliation, an organization written as the publisher is. A middle
+  # name or initial goes in name, where readers see it, and in given.
   authors:
-    - name: Alex Author
-      given: Alex
+    - name: Alex M. Author
+      given: Alex M.
       family: Author
       orcid: 0000-0002-1825-0097
       affiliation:
@@ -151,12 +152,12 @@ project:
   # The day this version was published, not the day a copy is built.
   published: 2026-08-17
 
-  # The copyright line whole ("© 2026 Alex Author"), or its parts, as
+  # The copyright line whole ("© 2026 Alex M. Author"), or its parts, as
   # here: holder, a person or an organization or a list of them; year, a
   # year or a range; and text, words of your own after them.
   copyright:
     holder:
-      - Alex Author
+      - Alex M. Author
       - name: Example University
         url: https://www.example.edu
     year: 2024-2026
@@ -199,23 +200,23 @@ project:
       identifier: org.example.first-course
       version: "3.0"
       authors:
-        - Alex Author
+        - Alex M. Author
       adapters: [Jo Reviser]
       editors: [Sam Editor]
       publisher:
         name: Example University Press
         url: https://press.example.edu
-      copyright: © 2022 Alex Author
+      copyright: © 2022 Alex M. Author
       license: CC-BY-NC-ND-4.0
       doi: 10.5555/first-course
       url: https://books.example.org/first-course/
       inputs: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       relation: adaptation
       changes: Chapters 1 and 2 rewritten around public data, and an appendix added.
-      permission: Adapted and relicensed with the permission of its copyright holder, Alex Author.
+      permission: Adapted and relicensed with the permission of its copyright holder, Alex M. Author.
       based_on:
         - title: Lecture Notes on Statistics
-          authors: [Alex Author]
+          authors: [Alex M. Author]
           license: CC-BY-4.0
           relation: new-work
 
