@@ -2744,7 +2744,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
     for warning in resolved.warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
     pages_dir = P(base).pages(own=intermediates)
-    tree, titles, placed, numbered = plan_book(pages_dir, resolved, "PDF")
+    tree, titles, placed, numbered, sources = plan_book(pages_dir, resolved, "PDF")
     withheld = set()
     if str(resolved["colophon"]) == "off":
         withheld = generated_kinds(tree) & {"colophon"}
@@ -2794,6 +2794,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         book_language=meta_plain(meta.get("lang")), toc_color=contents_color(meta),
         toc_title=meta_inlines(meta.get("toc-title")))
     assembly.withheld = withheld
+    assembly.sources = sources
     if generated_kinds(tree) & set(colophon.KINDS) and not as_latex:
         # A title page, a verso, and a colophon where contents places them,
         # the production statement naming the TeX and the faces LaTeX set

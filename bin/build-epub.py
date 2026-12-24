@@ -1286,14 +1286,16 @@ def mark_page_languages(path, assembly, book):
 SECTION_ID = re.compile(r'<section id="([^"]+)"')
 
 
-def mark_licenses(path, project, stems):
+def mark_licenses(path, project, stems, sources=None):
     """Each content document's licenses as links to their deeds in its
     head (<link rel="license">): the licenses of the pages it holds, by
     their sections' ids (licenses.page_licenses), or the book's where it
-    holds none of them (the title page, a group's, the notes). Returns
-    the number of files changed."""
+    holds none of them (the title page, a group's, the notes). sources:
+    {page: the page it was cut from}. Returns the number of files
+    changed."""
     by_id = {page_id(stem): stem for stem in stems}
-    own = licenses.page_licenses(project.get("licenses"), stems, project.get("license"))
+    own = licenses.page_licenses(project.get("licenses"), stems, project.get("license"),
+                                 sources)
     book = [project["license"]] if licenses.known(project.get("license")) else []
     with zipfile.ZipFile(path) as archive:
         names = [n for n in archive.namelist() if "/text/" in n and n.endswith(".xhtml")]
@@ -1455,7 +1457,7 @@ def build(paths, name, resolved, keep, intermediates=None):
     # a run with several targets put this target's elsewhere. Media paths
     # inside them are relative to the content directory either way.
     pages_dir = paths.pages(own=intermediates)
-    tree, titles, placed, numbered = plan_book(pages_dir, resolved, "EPUB")
+    tree, titles, placed, numbered, sources = plan_book(pages_dir, resolved, "EPUB")
     withheld = set()
     if str(resolved["colophon"]) == "off":
         withheld = generated_kinds(tree) & {"colophon"}
@@ -1475,6 +1477,7 @@ def build(paths, name, resolved, keep, intermediates=None):
                             notes_title=" ".join(str(resolved["notes.title"] or "").split())
                             or "Notes", book_language=project["language"])
     assembly.withheld = withheld
+    assembly.sources = sources
     # A title page, a verso, and a colophon where contents places them:
     # the credits, and how this copy was made (lib/colophon.py).
     if generated_kinds(tree) & set(colophon.KINDS):
@@ -1570,7 +1573,8 @@ def build(paths, name, resolved, keep, intermediates=None):
         mark_divisions(out_path, assembly.divisions(), assembly.contents_id)
         # Last, as it marks the footer the notes are placed before.
         mark_page_languages(out_path, assembly, project["language"])
-        mark_licenses(out_path, project, [page[0] for page in assembly.pages])
+        mark_licenses(out_path, project, [page[0] for page in assembly.pages],
+                      assembly.sources)
         pictures, renamed, left = unique_svg_ids(out_path)
         if pictures:
             print(f"{pictures} SVG picture(s) held an id more than once; the "

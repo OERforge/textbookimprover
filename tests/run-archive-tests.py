@@ -1643,11 +1643,15 @@ PAGE_LICENSES_PROJECT = PROJECT.replace(
     "          license: CC-BY-4.0\n"
     "        - pages: [04-tariffs]\n"
     "          statement: Tariffs is under the book's license.\n"
-    "          license: CC-BY-4.0\n") + """  contents:
+    "          license: CC-BY-4.0\n"
+    "        - pages: [05-cut]\n"
+    "          statement: This chapter is Ed Poe's, dedicated to the public domain.\n"
+    "          license: CC0-1.0\n") + """  contents:
     - page: 01-Intro
     - page: 02-markets
     - page: 03-trade
     - page: 04-tariffs
+    - page: 05-cut
     - generate: colophon
       name: about
 """
@@ -1655,8 +1659,8 @@ PAGE_LICENSES_PROJECT = PROJECT.replace(
 
 def case_page_licenses(work):
     """An archive with outputs: each page an html target wrote carries its
-    page's licenses in the crate, those its head links, a page with two
-    entries both, a page no entry names its part's, a page under the
+    page's licenses in the crate, those its head links, a page cut from
+    another that one's, a page with two entries both, a page no entry names its part's, a page under the
     project's license alone none of its own; a page the run generates, an
     EPUB, and a source carry none of a page's; an archive with no outputs
     gives a source its part's alone."""
@@ -1664,7 +1668,10 @@ def case_page_licenses(work):
     folder = book(os.path.join(work, "pages"), PAGE_LICENSES_PROJECT)
     write(os.path.join(folder, "src", "book", "03-trade.md"), "# Trade\n\nExports.\n")
     write(os.path.join(folder, "src", "book", "04-tariffs.md"), "# Tariffs\n\nDuties.\n")
+    write(os.path.join(folder, "src", "book", "05-cut.md"),
+          "# Cut\n\nOpening.\n\n## Quotas\n\nLimits.\n")
     write(os.path.join(folder, "conversion.yaml"),
+          "defaults:\n  pages: {split_level: 2}\n"
           "targets:\n  html: {format: html, output_dir: web}\n  epub: {format: epub3}\n")
     built = run("convert.py", "-d", folder, env=epoch_env())
     packed = run("pack-project.py", "-d", folder, "--with-outputs", env=epoch_env())
@@ -1702,6 +1709,10 @@ def case_page_licenses(work):
         ("a page two entries name carries both, as its head links them",
          lambda: ids("output/web/02-markets.html") == sorted([zero, by])
          == links("02-markets.html") or fail(repr(graph.get("output/web/02-markets.html")))),
+        ("a page cut from one an entry names carries that entry's, as its head links it",
+         lambda: ids("output/web/05-cut--quotas.html") == [zero]
+         == links("05-cut--quotas.html") and ids("output/web/05-cut.html") == [zero]
+         or fail(repr(graph.get("output/web/05-cut--quotas.html")))),
         ("a page no entry names carries its part's license, which isn't the project's",
          lambda: ids("output/web/03-trade.html") == [by_sa] == links("03-trade.html")
          or fail(repr(graph.get("output/web/03-trade.html")))),

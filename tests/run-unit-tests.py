@@ -3540,9 +3540,10 @@ def check_page_licenses():
     statement checked, each mistake named by its place; its pages by name
     or pattern; each page's licenses its entries' or the part's; the
     sentence's fixed form, the license by Creative Commons' short name;
-    an entry's last page, or each, and each deck in a part of decks; the rights "except where otherwise
-    noted"; what isn't open; and a part's own list in place of the
-    project's."""
+    an entry's last page, or each, and each deck in a part of decks; what's
+    cut from a page an entry names held with it, but for a piece another
+    gives a license of its own; the rights "except where otherwise noted";
+    what isn't open; and a part's own list in place of the project's."""
     import licenses
     shorts = [licenses.short_name(i) for i in ("CC-BY-NC-SA-4.0", "cc-by-4.0", "CC-BY-3.0-US",
                                                "CC0-1.0", "MIT", "")]
@@ -3573,6 +3574,29 @@ def check_page_licenses():
              {"pages": ["talk"], "statement": "Each.", "each_page": True}]
     deck_order = ["intro", "talk--one", "talk--two", "talk--three"]
     cut_from = {"talk--one": "talk", "talk--two": "talk", "talk--three": "talk"}
+    # A page cut into its opening page, two pieces, and one renamed
+    # (page-names.csv), and an entry for the page with one for a piece.
+    pieces = ["ch02", "ch03", "ch03--a", "ch03--b", "scarcity"]
+    piece_of = {name: "ch03" for name in pieces[1:]}
+
+    def entry(pages, license_id="", title="", **more):
+        return dict({"pages": pages, "title": title or "-".join(pages)},
+                    **({"license": license_id} if license_id else {}), **more)
+
+    def held(given):
+        return {stem: [e["title"] for e in licenses.applied(given, stem, piece_of.get(stem))]
+                for stem in pieces}
+    chapter = entry(["ch03"], "CC-BY-NC-4.0")
+    piece = entry(["scarcity"], "CC-BY-SA-4.0")
+    only = [chapter, piece]
+    both = [entry(["ch03", "scarcity"], "CC-BY-NC-4.0", "ch03"), piece]
+    noted = [chapter, entry(["scarcity"]), entry(["ch03"], title="said")]
+    said_apart = noted + [piece]
+    wide = [chapter, entry(["*"], "CC-BY-SA-4.0"), entry(["ch0[3]*"], "CC0-1.0")]
+
+    def partly(pages, license_id="CC-BY-NC-4.0", *more):
+        return licenses.partly_named([entry(pages, license_id), *more], pieces, "CC-BY-4.0",
+                                     piece_of)
     conversion = oerconfig.load_schema(os.path.join(ROOT, "bin", "schema-conversion.yaml"))
     project_schema = oerconfig.load_schema(os.path.join(ROOT, "lib", "schema-project.yaml"))
     import projectpaths
@@ -3657,6 +3681,45 @@ def check_page_licenses():
              "talk--two": ["CC-BY-SA-4.0"], "talk--three": ["CC-BY-SA-4.0"]}
          or fail(repr(licenses.statement_pages(decks, deck_order, each=True,
                                                sources=cut_from)))),
+        ("an entry naming a page holds for all that's cut from it, its opening page and a "
+         "renamed piece among them, and for no other page",
+         lambda: held([chapter]) == {"ch02": [], "ch03": ["ch03"], "ch03--a": ["ch03"],
+                                     "ch03--b": ["ch03"], "scarcity": ["ch03"]}
+         and licenses.unmatched([chapter], ["ch03--a"], piece_of) == []
+         and licenses.unmatched([chapter], ["ch02"], piece_of) == [1]
+         or fail(repr(held([chapter])))),
+        ("a piece another entry names itself, with a license, has that one alone, the page's "
+         "credit on the last piece it still holds for; and a piece both name has both",
+         lambda: licenses.page_licenses(only, pieces, "CC-BY-4.0", piece_of) == {
+             "ch02": ["CC-BY-4.0"], "ch03": ["CC-BY-NC-4.0"], "ch03--a": ["CC-BY-NC-4.0"],
+             "ch03--b": ["CC-BY-NC-4.0"], "scarcity": ["CC-BY-SA-4.0"]}
+         and {stem: [e["title"] for e in chosen] for stem, chosen
+              in licenses.statement_pages(only, pieces, sources=piece_of).items()}
+         == {"ch03--b": ["ch03"], "scarcity": ["scarcity"]}
+         and held(both)["scarcity"] == ["ch03", "scarcity"]
+         or fail(repr((held(only), held(both))))),
+        ("an entry with no license sets no license aside, and isn't set aside by one",
+         lambda: held(noted)["scarcity"] == ["ch03", "scarcity", "said"]
+         and held(said_apart)["scarcity"] == ["scarcity", "said", "scarcity"]
+         or fail(repr((held(noted), held(said_apart))))),
+        ("a pattern that names the page and its pieces alike sets nothing aside",
+         lambda: held(wide)["scarcity"] == held(wide)["ch03--a"] == ["ch03", "*", "ch0[3]*"]
+         and licenses.set_aside(wide, pieces, piece_of) == [] or fail(repr(held(wide)))),
+        ("the pieces an entry is set aside for listed by the entry's place, and none where "
+         "it names them",
+         lambda: licenses.set_aside([piece, chapter], pieces, piece_of) == [(2, ["scarcity"])]
+         and licenses.set_aside(both, pieces, piece_of) == []
+         and licenses.set_aside(noted, pieces, piece_of) == []
+         or fail(repr(licenses.set_aside([piece, chapter], pieces, piece_of)))),
+        ("a pattern for what's named after a page, not the page: the pieces it leaves out, "
+         "but those another entry licenses; none for the page's name, a piece's own, a "
+         "pattern for some pieces, the part's own license, or a statement",
+         lambda: partly(["ch03-*"]) == [(1, "ch03", ["ch03", "scarcity"])]
+         and partly(["ch03-*"], "CC-BY-NC-4.0", piece) == [(1, "ch03", ["ch03"])]
+         and not any((partly(["ch03"]), partly(["ch03*"]), partly(["ch03--a"]),
+                      partly(["ch03--a*"]), partly(["*--a"]), partly(["ch03-*"], "cc-by-4.0"),
+                      partly(["ch03-*"], ""), partly(["ch02-*"])))
+         or fail(repr(partly(["ch03-*"])))),
         ("an entry naming no page found by its place, and the rights except where otherwise "
          "noted only where a license differs from the part's",
          lambda: licenses.unmatched(entries + [{"pages": ["nothing*"]}], order) == [4]

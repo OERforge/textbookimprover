@@ -3588,6 +3588,128 @@ def case_page_licenses(work):
     ]
 
 
+def case_cut_page_licenses(work):
+    """An entry of project.licenses that names a page pages.split_level
+    cuts (licenses.applied): its license in the head of each piece, a
+    renamed one and the opening page among them, in the EPUB's content
+    documents, and on the verso's list; its credit on the last piece it
+    holds for; a page with no opening page of its own named all the same;
+    a piece another entry gives a license having that alone, the run
+    saying so; one with a statement alone keeping its page's; a target
+    that cuts nothing with the credit on the page; and a pattern that
+    names a page's pieces and not its opening page warned of."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def project(entries):
+        write("project.yaml", "project:\n  identifier: org.example.cut\n  title: Cut\n"
+              "  language: en\n  license: CC-BY-4.0\n  licenses:\n" + entries
+              + "  contents:\n    - generate: verso\n    - ch1\n    - ch2\n    - ch3\n")
+
+    def build():
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+
+    def deeds(text):
+        return [address.split("/licenses/")[-1].split("/")[0] for address in re.findall(
+            r'<link rel="license" href="([^"]+)"', text.split("</head>")[0])]
+
+    def credits(text):
+        return [" ".join(re.sub(r"<[^>]+>", "", found).split()) for found in re.findall(
+            r'<div class="oer-license"[^>]*>\s*<p>(.*?)</p>', text, re.S)]
+
+    def listed(text):
+        found = re.search(r"Licensed otherwise:.*?</p>", text, re.S)
+        return " ".join(re.sub(r"<[^>]+>", "", found.group(0)).split()) if found else ""
+    borrowed = "    - {pages: [%s], title: Borrowed, license: CC-BY-NC-4.0}\n"
+    project(borrowed % "ch2, ch3"
+            + "    - {pages: [ch2--third], title: Another, license: CC-BY-SA-4.0}\n"
+            "    - {pages: [ch2--first], statement: A photo used with permission.}\n")
+    targets = ("targets:\n  html:\n    format: html\n    pages: {split_level: 2}\n"
+               "  epub:\n    format: epub3\n    pages: {split_level: 3}\n")
+    write("conversion.yaml", targets)
+    write("src/book/ch1.md", "# Own\n\nMine.\n")
+    write("src/book/ch2.md", "# Chapter\n\nOpening.\n\n## First\n\nx\n\n## Second\n\nx\n\n"
+          "## Third\n\nx\n")
+    write("src/book/ch3.md", "# Bare\n\n## One\n\nx\n\n## Two\n\nx\n")
+    write("sidecars/book/page-names.csv",
+          "source,parents,heading,position,name\nch2,,Second,,renamed\n")
+    done = build()
+    said = done.stdout + done.stderr
+    where = os.path.join(work, "output", "html")
+    pages = {}
+    for name in sorted(os.listdir(where)) if os.path.isdir(where) else []:
+        if name.endswith(".html"):
+            with open(os.path.join(where, name), encoding="utf-8") as fh:
+                pages[name[:-len(".html")]] = fh.read()
+    epub = os.path.join(work, "output", "epub", "org.example.cut.epub")
+    chapters, epub_verso = {}, ""
+    if os.path.isfile(epub):
+        with zipfile.ZipFile(epub) as archive:
+            for name in archive.namelist():
+                if "/text/" in name and name.endswith(".xhtml"):
+                    text = archive.read(name).decode("utf-8")
+                    epub_verso = epub_verso or listed(text)
+                    for ident in re.findall(r'<section id="page-([^"]+)"', text)[:1]:
+                        chapters[ident] = deeds(text)
+    wanted = {"ch1": ["by"], "ch2": ["by-nc"], "ch2--first": ["by-nc"], "renamed": ["by-nc"],
+              "ch2--third": ["by-sa"], "ch3--one": ["by-nc"], "ch3--two": ["by-nc"]}
+    otherwise = ("Licensed otherwise: Chapter, First, Second, One, and Two, under CC BY-NC 4.0; "
+                 "Third, under CC BY-SA 4.0.")
+    project(borrowed % "ch2")
+    write("conversion.yaml", targets + "  word:\n    format: docx\n")
+    whole = build()
+    word = os.path.join(work, "output", "word", "ch2.docx")
+    whole_text = ""
+    if os.path.isfile(word):
+        with zipfile.ZipFile(word) as archive:
+            whole_text = archive.read("word/document.xml").decode("utf-8")
+    project(borrowed % "ch2-*")
+    write("conversion.yaml", targets)
+    warned = build()
+    warning = ("WARNING: licenses' first entry (ch2-*) covers some of the pages cut from ch2, "
+               "and not ch2 and renamed, which have the book's license. Name ch2 to cover them "
+               "all.")
+    return [
+        ("the run succeeds, a page with no opening page of its own named by its name",
+         lambda: done.returncode == 0 and "ch3" not in pages or fail(said[-1500:])),
+        ("each piece's head links its page's license, the opening page's and a renamed "
+         "piece's too, and a piece with a license of its own that alone",
+         lambda: {name: deeds(text) for name, text in pages.items() if name in wanted} == wanted
+         or fail(repr({name: deeds(text) for name, text in pages.items()}))),
+        ("the credit on the last piece the entry holds for, the piece's own on it, and a "
+         "statement alone beside its page's license",
+         lambda: {name: [c.split(",")[0] for c in credits(text)] for name, text
+                  in pages.items() if credits(text)}
+         == {"ch3--two": ["Adapted from Borrowed"], "ch2--third": ["Adapted from Another"],
+             "ch2--first": ["A photo used with permission."]}
+         or fail(repr({name: credits(text) for name, text in pages.items()}))),
+        ("the EPUB's content documents link the same, and the verso of each lists the pieces",
+         lambda: {name: found for name, found in chapters.items() if name in wanted} == wanted
+         and listed(pages.get("verso", "")) == epub_verso == otherwise
+         or fail(repr((chapters, listed(pages.get("verso", "")), epub_verso)))),
+        ("the run says once which piece an entry isn't applied to, and how to have both",
+         lambda: said.count("NOTE: ch2--third has a license of its own, so licenses' first "
+                            "entry (ch2, ch3) isn't applied to it. If it uses that entry's work "
+                            "too, name it in that entry.") == 1 and "covers some" not in said
+         or fail(said[-1500:])),
+        ("a target that cuts nothing, beside two that cut, has the credit on the whole page",
+         lambda: whole.returncode == 0 and "Borrowed" in whole_text
+         or fail((whole.stdout + whole.stderr)[-1500:])),
+        ("a pattern that takes in a page's pieces and leaves some out is warned of, once",
+         lambda: warned.returncode == 0
+         and (warned.stdout + warned.stderr).count(warning) == 1
+         or fail((warned.stdout + warned.stderr)[-1500:])),
+    ]
+
+
 def case_hand_written_license(work):
     """A hand-written page's copy links its licenses' deeds in its head
     as a converted page's does, and nothing else of it changes; one that
@@ -20406,6 +20528,7 @@ CASES = [
      case_word_numbers_unread),
     ("a PDF/A-4f note a part's PDF holds, kept or replaced", case_pdfa4f_notes),
     ("a license page by page", case_page_licenses),
+    ("a page's license on what's cut from it", case_cut_page_licenses),
     ("a colophon, the book's credits and how a copy was made", case_colophon),
     ("a title page and a verso", case_title_page_and_verso),
     ("an organization's own address, linked from its name and escaped", case_organization_url),

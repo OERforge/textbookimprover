@@ -6844,19 +6844,18 @@ def add_license_statements(project, pages, decks=False):
     where the page isn't, since the sentence's fixed form is; a deck's on
     a slide of their own at its end, "Credits", and in a run of decks at
     the end of each deck it names, whatever each_page says, since each
-    deck is a file of its own. An entry
+    deck is a file of its own. The pages pages.split_level cuts from a
+    page are named by that page too (licenses.applied). An entry
     that names none of the pages stops the run, a page left without the
     credit its license asks for being worse than no build. Returns the
-    pages given one."""
+    pages given one, and what to say of the pieces an entry doesn't hold
+    for (pieces_said)."""
     import licenses
     entries = project.get("licenses") or []
     if not entries:
-        return []
+        return [], []
     stems = [os.path.basename(p)[:-len(INTERMEDIATE)] for p in pages]
-    # A deck's pages, where pages.split_level cuts its page, are named by
-    # the deck too, its credits at the end of its last.
-    sources = {os.path.basename(p)[:-len(INTERMEDIATE)]: deck_of(p) for p in pages} \
-        if decks else {}
+    sources = page_sources(pages)
     missing = licenses.unmatched(entries, stems, sources)
     if missing:
         import people
@@ -6864,9 +6863,8 @@ def add_license_statements(project, pages, decks=False):
             f"{people.entry('licenses', index)} names no page of this part "
             f"({', '.join(entries[index - 1]['pages'])})" for index in missing)
             + ". A page is named as the run names it (its file's name without "
-            "the extension, or a piece of a split page's, ch03--intro), or by a "
-            "pattern (ch03-*)" + ("; a deck by its file's name, its pages with it"
-                                  if decks else "") + ".")
+            "the extension, what's cut from it with it, or a piece's own, ch03--intro), "
+            "or by a pattern (ch03-*).")
     known = set(stems)
     order = [stem for stem in flatten_pages(unsaid_tree(project, pages)[0]) if stem in known]
     order += sorted(known - set(order))
@@ -6894,19 +6892,52 @@ def add_license_statements(project, pages, decks=False):
         doc["blocks"] = doc.get("blocks", []) + credits
         with open(by_stem[stem], "w", encoding="utf-8") as fh:
             json.dump(doc, fh, ensure_ascii=False)
-    return sorted(placed)
+    return sorted(placed), pieces_said(project, order, sources)
 
 
-def deck_of(page):
-    """The deck a page of a deck's was cut from (split-pages.py's
-    source-page), or its own name where it's the deck whole."""
-    stem = os.path.basename(page)[:-len(INTERMEDIATE)]
-    try:
-        with open(page, encoding="utf-8") as fh:
-            source = meta_text(json.load(fh).get("meta", {}), "source-page")
-    except (OSError, ValueError):
-        return stem
-    return source or stem
+def pieces_said(project, order, sources):
+    """What the run says of the pages cut from a page (sources,
+    page_sources) that an entry of project.licenses doesn't hold for: a
+    note of each an entry names the page of, which another entry gives a
+    license of its own (licenses.set_aside), and a warning of those a
+    pattern leaves out, which get the part's (licenses.partly_named)."""
+    import licenses
+    import people
+    entries = project.get("licenses") or []
+
+    def called(index):
+        return f"{people.entry('licenses', index)} ({', '.join(entries[index - 1]['pages'])})"
+    said = []
+    for index, pieces in licenses.set_aside(entries, order, sources):
+        one = len(pieces) == 1
+        said.append(f"NOTE: {licenses.names_joined(pieces)} "
+                    f"{'has a license of its own' if one else 'have licenses of their own'}, so "
+                    f"{called(index)} isn't applied to {'it' if one else 'them'}. If "
+                    f"{'it' if one else 'one'} uses that entry's work too, name it in that "
+                    "entry.")
+    for index, page, left in licenses.partly_named(entries, order, project.get("license"),
+                                                   sources):
+        said.append(f"WARNING: {called(index)} covers some of the pages cut from {page}, and "
+                    f"not {licenses.names_joined(left)}, which "
+                    f"{'has' if len(left) == 1 else 'have'} the book's license. Name {page} "
+                    "to cover them all.")
+    return said
+
+
+def page_sources(pages):
+    """{page: the page it was cut from} for each of the pages (their
+    intermediates) that split-pages.py cut from another, or left as that
+    page's opening one (its source-page)."""
+    out = {}
+    for page in pages:
+        try:
+            with open(page, encoding="utf-8") as fh:
+                source = meta_text(json.load(fh).get("meta", {}), "source-page")
+        except (OSError, ValueError):
+            continue
+        if source:
+            out[os.path.basename(page)[:-len(INTERMEDIATE)]] = source
+    return out
 
 
 def deck_license(project, stem):
@@ -6923,7 +6954,7 @@ def deck_license(project, stem):
 def license_links(project, stem, source=None):
     """A page's <link rel="license"> elements, one for each of its
     licenses that has a deed (licenses.page_licenses), for its head: a
-    deck's page cut from it (source) by the deck's too."""
+    page cut from another (source) by that page's too."""
     import licenses
     own = licenses.page_licenses(project.get("licenses"), [stem], project.get("license"),
                                  {stem: source} if source else None).get(stem, [])
@@ -9490,7 +9521,8 @@ def colophon_documents(target, pages, work, project, withheld=()):
                         "lang": {"t": "MetaString", "c": project["language"]}},
                "blocks": colophon.page(entry.generate, project, *made, placed=placed,
                                        edition=editions.shown(getattr(target, "edition", None)),
-                                       pages=titled_pages(tree, titles), review=review)}
+                                       pages=titled_pages(tree, titles), review=review,
+                                       sources=page_sources(pages))}
         source = os.path.join(work, f"{target.name}-generated-{name}.json")
         with open(source, "w", encoding="utf-8") as fh:
             json.dump(doc, fh)
@@ -9925,7 +9957,10 @@ def render_html(target, pages, base, fragments, language, env, project=None):
             text = fh.read()
         headed = notes_lib.titled(text, " ".join(str(target["notes.title"] or "").split()))
         headed = headercells.empty_as_data(headed, marked=True)[0]
-        links = license_links(project or {}, stem, deck_of(page) if DECK_RUN else None)
+        # Each page is read for what it was cut from only where an entry
+        # of project.licenses could name that.
+        cut = page_sources([page]) if (project or {}).get("licenses") else {}
+        links = license_links(project or {}, stem, cut.get(stem))
         if links and "</head>" in headed:
             headed = headed.replace("</head>", links + "\n</head>", 1)
         if headed != text:
@@ -10467,7 +10502,8 @@ def generated_pages(tree):
 
 
 def write_generated(target, tree, titles, api, base, work, fragments,
-                    language, env, others=None, project=None, withheld=()):
+                    language, env, others=None, project=None, withheld=(),
+                    sources=None):
     """The pages contents asks the run to write: a contents page, as a
     nested list of links, numbered when the book is, an entry's link in
     the language of its title where others (other_languages) gives one
@@ -10476,7 +10512,7 @@ def write_generated(target, tree, titles, api, base, work, fragments,
     leave to it (lib/colophon.py). A title page's heading is the book's
     title; its entry in the menu and the contents is its own. withheld:
     the kinds the target leaves out (its colophon: off), whose parts stay
-    theirs."""
+    theirs. sources: {page: the page it was cut from} (page_sources)."""
     import colophon
     written = []
     placed = (generated_kinds(tree) & set(colophon.KINDS)) | set(withheld)
@@ -10489,7 +10525,7 @@ def write_generated(target, tree, titles, api, base, work, fragments,
         elif entry.generate in colophon.KINDS:
             body = colophon.page(entry.generate, project or {}, *made, placed=placed,
                                  edition=editions.shown(getattr(target, "edition", None)),
-                                 pages=titled_pages(tree, titles),
+                                 pages=titled_pages(tree, titles), sources=sources,
                                  review=list(REVIEW_COUNTS) if getattr(entry, "review", False)
                                  else None)
             heading = colophon.heading(entry.generate, project or {}, title)
@@ -12097,9 +12133,13 @@ def main():
             # A colophon a deck holds, from a target's output made the
             # deck, goes before its credits are added (strip_deck_colophon).
             strip_deck_colophons(pages_by_dir)
-        credited = set()
+        credited, pieces = set(), []
         for pages in pages_by_dir.values():
-            credited.update(add_license_statements(project, pages, decks=DECK_RUN))
+            given, said = add_license_statements(project, pages, decks=DECK_RUN)
+            credited.update(given)
+            pieces += [line for line in said if line not in pieces]
+        for line in pieces:
+            say(line)
         if credited:
             say(f"{len(credited)} page(s) given the sentence their licenses entry "
                 "asks for: " + ", ".join(sorted(credited)))
@@ -12183,7 +12223,9 @@ def main():
                 others = other_languages(pages_by_dir[target.pages_dir], language)
                 written[target.name] += write_generated(
                     target, tree, titles, api, base, work,
-                    fragments[target.name], language, tenv, others, project, withheld)
+                    fragments[target.name], language, tenv, others, project, withheld,
+                    page_sources(pages_by_dir[target.pages_dir])
+                    if project.get("licenses") else {})
                 for path in arrange_notes(target, rendered, base, work,
                                           fragments[target.name], language,
                                           tenv, tree, titles, others):

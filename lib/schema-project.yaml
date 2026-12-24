@@ -365,7 +365,9 @@ keys:
     description: >
       Pages with a license of their own, or adapted from another work,
       one entry for each work: pages, the pages' names as the run names
-      them or patterns (ch03-*), and either the work's parts, title,
+      them (a page pages.split_level cuts standing for every piece of it,
+      but one another entry names itself and gives a license) or patterns
+      (ch0[1-3]), and either the work's parts, title,
       author (a name or a list), source (its address, checked), license
       (its SPDX identifier or its name), and changes (what you changed),
       or a statement in your own words, with a license or not; and

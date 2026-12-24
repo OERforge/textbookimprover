@@ -394,6 +394,9 @@ class Assembly:
         # with fill_generated, it knowing the project and the run; a kind
         # without one places no page.
         self.generated = {}
+        # {page: the page it was cut from} (plan_book's), which the builder
+        # sets, for the licenses a page's name gives what's cut from it.
+        self.sources = {}
         # The generated pages contents places that this target leaves out
         # (its colophon: off), which still keep what they hold from the
         # others: a verso doesn't take the production statement a colophon
@@ -489,7 +492,7 @@ class Assembly:
         for kind in kinds:
             self.generated[kind] = (project, colophon.page(
                 kind, project, *run, latex=latex, placed=self.placed, edition=edition,
-                pages=titled_pages(self.tree, self.titles),
+                pages=titled_pages(self.tree, self.titles), sources=self.sources,
                 review=(review or []) if kind in asked and review is not None else None))
 
     def add_generated(self, entry, depth):
@@ -670,8 +673,9 @@ def targets_of(schema, project_schema, documents, requested, allow_unknown,
 def plan_book(pages_dir, resolved, output):
     """The book's tree, its pages' titles, and which pages it places.
 
-    Returns (tree, titles, placed, numbered). output names the file
-    being built in the message about pages contents leaves out. numbered
+    Returns (tree, titles, placed, numbered, sources), sources {page: the
+    page it was cut from}. output names the file being built in the
+    message about pages contents leaves out. numbered
     is the book's numbering setting as this target resolves it; whether
     titles carry the numbers or the writer adds them is the caller's
     choice.
@@ -733,7 +737,7 @@ def plan_book(pages_dir, resolved, output):
     numbered = choice in ("on", "True") if choice in ("on", "off", "True",
                                                         "False") \
         else bool(project["numbering"])
-    return tree, titles, placed, numbered
+    return tree, titles, placed, numbered, {stem: part[0] for stem, part in parts.items()}
 
 
 def cut_edition(pages_dir, tree, titles, resolved, name, placed):

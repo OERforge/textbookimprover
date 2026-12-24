@@ -19,8 +19,10 @@ author, source, and license, the TASL a reuser is asked to give, with
 the changes made) or a statement in the author's own words. From the
 parts a run writes one sentence in a fixed form at the end of the set's
 last page, or of each page (tasl_sentence); a page's license is its
-entries' and otherwise the part's (page_licenses), and the book's rights
-say "except where otherwise noted" when any page's differs (exceptions).
+entries' and otherwise the part's (page_licenses), a page cut from
+another having that page's where no entry gives it one (applied), and the
+book's rights say "except where otherwise noted" when any page's differs
+(exceptions).
 
 Copyright 2026 Robert Szarka
 
@@ -361,27 +363,43 @@ def check_entries(value, where):
     return out, problems
 
 
-def covers(entry, stem, source=None):
-    """Whether the entry names the page, by its name or a pattern, or
-    names source, the deck a page of a deck's was cut from
-    (pages.split_level), where one is given."""
-    names = [stem] + ([source] if source and source != stem else [])
-    return any(fnmatch.fnmatchcase(name, pattern)
-               for pattern in entry.get("pages") or [] for name in names)
+def names(entry, page):
+    """Whether the entry names the page, by its name or a pattern."""
+    return any(fnmatch.fnmatchcase(page, pattern) for pattern in entry.get("pages") or [])
+
+
+def applied(entries, stem, source=None):
+    """The entries that hold for the page, in order: those that name it,
+    and, where it's a piece cut from another page (source;
+    pages.split_level), those that name that page, since a page's name
+    stands for what's cut from it. A piece an entry names itself, and
+    not its page, with a license, is the exception to its page's
+    license, so there an entry with a license that names only the page
+    isn't applied; one that gives no license, a statement alone, still
+    is. A pattern that names the page and the piece both is about no
+    piece in particular, and sets nothing aside."""
+    entries = list(entries or [])
+    own = [names(entry, stem) for entry in entries]
+    if not source or source == stem:
+        return [entry for entry, named in zip(entries, own) if named]
+    whole = [names(entry, source) for entry in entries]
+    apart = any(named and not page and entry.get("license")
+                for entry, named, page in zip(entries, own, whole))
+    return [entry for entry, named, page in zip(entries, own, whole)
+            if named or page and not (apart and entry.get("license"))]
 
 
 def page_licenses(entries, stems, default, sources=None):
-    """{page: [its licenses]}: each license the entries naming it give,
-    in order, and the part's (default) where none does; a page with none
-    at all is left out. sources: {page: the deck it was cut from}, for a
-    part of decks, whose entries name a deck's pages by the deck too."""
+    """{page: [its licenses]}: each license the entries that hold for it
+    (applied) give, in order, and the part's (default) where none does; a
+    page with none at all is left out. sources: {page: the page it was
+    cut from}, for the pages cut from another."""
     out = {}
     for stem in stems:
         own = []
-        for entry in entries or []:
+        for entry in applied(entries, stem, (sources or {}).get(stem)):
             license_id = entry.get("license")
-            if license_id and covers(entry, stem, (sources or {}).get(stem)) \
-                    and license_id not in own:
+            if license_id and license_id not in own:
                 own.append(license_id)
         if own or one_line(default):
             out[stem] = own or [one_line(default)]
@@ -397,24 +415,28 @@ def exceptions(entries, default):
 
 
 def unmatched(entries, stems, sources=None):
-    """The entries that name no page among stems, each by its place (1 is
-    the first). sources as page_licenses takes it."""
-    sources = sources or {}
+    """The entries that name no page among stems, nor a page any of them
+    was cut from, each by its place (1 is the first). sources as
+    page_licenses takes it."""
+    pages = set(stems) | {(sources or {}).get(stem) or stem for stem in stems}
     return [index for index, entry in enumerate(entries or [], 1)
-            if not any(covers(entry, stem, sources.get(stem)) for stem in stems)]
+            if not any(names(entry, page) for page in pages)]
 
 
 def statement_pages(entries, ordered, each=False, sources=None):
-    """{page: [the entries whose sentence goes at its end]}: an entry's
-    last page in the book's order, or each of its pages with each_page,
-    or with each, as a part of decks has it: a deck is handed out alone,
-    as its own file, so each one an entry names carries the credit, at
-    the end of its last page where it's cut into pages (sources, as
-    page_licenses takes it)."""
+    """{page: [the entries whose sentence goes at its end]}: the last, in
+    the book's order, of the pages an entry holds for (applied), or each
+    of them with each_page, or with each, as a part of decks has it: a
+    deck is handed out alone, as its own file, so each one an entry names
+    carries the credit, at the end of its last page where it's cut into
+    pages (sources, as page_licenses takes it)."""
     sources = sources or {}
+    entries = list(entries or [])
+    held = {stem: {id(entry) for entry in applied(entries, stem, sources.get(stem))}
+            for stem in ordered}
     out = {}
-    for entry in entries or []:
-        pages = [stem for stem in ordered if covers(entry, stem, sources.get(stem))]
+    for entry in entries:
+        pages = [stem for stem in ordered if id(entry) in held[stem]]
         if entry.get("each_page"):
             chosen = pages
         elif each:
@@ -426,6 +448,46 @@ def statement_pages(entries, ordered, each=False, sources=None):
             chosen = pages[-1:]
         for stem in chosen:
             out.setdefault(stem, []).append(entry)
+    return out
+
+
+def set_aside(entries, ordered, sources):
+    """[(the entry's place, pieces)]: for each entry with a license, the
+    pieces of a page it names that it isn't applied to, since another
+    entry gives each a license of its own (applied)."""
+    out = []
+    for index, entry in enumerate(entries or [], 1):
+        pieces = [stem for stem in ordered if sources.get(stem) and names(entry, sources[stem])
+                  and not any(held is entry for held in applied(entries, stem, sources[stem]))]
+        if pieces:
+            out.append((index, pieces))
+    return out
+
+
+def partly_named(entries, ordered, default, sources):
+    """[(the entry's place, a page, pieces)]: for each entry whose
+    license isn't the part's (default), and whose pattern takes in
+    whatever is named after a page (ch03-*, for ch03) and not the page
+    itself, the pages cut from that page, its opening page among them,
+    that the entry doesn't name and no other gives a license, which so
+    get the part's. A pattern for some pieces alone (ch03--ex*,
+    *--exercises) says which it means, and so does a piece's own name."""
+    groups = {}
+    for stem in ordered:
+        if sources.get(stem):
+            groups.setdefault(sources[stem], []).append(stem)
+    out = []
+    for index, entry in enumerate(entries or [], 1):
+        if not entry.get("license") \
+                or one_line(entry["license"]).upper() == one_line(default).upper():
+            continue
+        for page, pieces in groups.items():
+            if names(entry, page) or not names(entry, page + "--"):
+                continue
+            left = [stem for stem in pieces if not names(entry, stem)
+                    and stem not in page_licenses(entries, [stem], "", sources)]
+            if left and len(left) < len(pieces):
+                out.append((index, page, left))
     return out
 
 

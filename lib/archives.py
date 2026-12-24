@@ -136,6 +136,7 @@ import unicodedata
 import zipfile
 
 import bags
+import bookcontents
 import buildrecord
 import crate
 import fetchsettings
@@ -974,7 +975,8 @@ def page_licenses(paths, project, outputs):
     project's, naming it, or else its part's license, or the project's).
     A page the run generates (a title page, the verso, the colophon, the
     contents) isn't one, and a file in a folder under the target's isn't.
-    A page's licenses are only the settings' word; a source split into
+    A page's licenses are the settings' word, and a page cut from another
+    names that one in its head (bookcontents.page_provenance); a source split into
     pages is under its part's license alone, since which pages it holds
     is known only once it's converted."""
     declared = oerconfig.declared_targets(paths.config_file()) or {"html": {"format": "html"}}
@@ -1004,7 +1006,10 @@ def page_licenses(paths, project, outputs):
             else project.get("licenses")
         entries = licenses.check_entries(entries, "licenses")[0] if entries else []
         default = own.get("license") or project.get("license")
-        found = licenses.page_licenses(entries, [stem], default).get(stem)
+        # A regular file, its hash the build record's (_outputs_to_pack).
+        cut = bookcontents.page_provenance(paths.top(*path.split("/")))
+        found = licenses.page_licenses(entries, [stem], default,
+                                       {stem: cut[0]} if cut else None).get(stem)
         if found:
             out[path] = found
     return out

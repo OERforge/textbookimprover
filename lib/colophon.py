@@ -196,12 +196,14 @@ def license_runs(license_id, noted=False):
     return said
 
 
-def licensed_otherwise(project, pages):
+def licensed_otherwise(project, pages, sources=None):
     """[(licenses, titles)]: the pages ([(stem, title)], in the book's
     order) whose licenses differ from the part's (licenses.page_licenses),
-    grouped by those licenses, each group where its first page is."""
+    grouped by those licenses, each group where its first page is.
+    sources: {page: the page it was cut from}."""
     default = licenses.one_line(project.get("license"))
-    own = licenses.page_licenses(project.get("licenses"), [stem for stem, _ in pages], default)
+    own = licenses.page_licenses(project.get("licenses"), [stem for stem, _ in pages], default,
+                                 sources)
     groups = {}
     for stem, title in pages:
         found = own.get(stem) or []
@@ -210,10 +212,10 @@ def licensed_otherwise(project, pages):
     return list(groups.items())
 
 
-def otherwise_para(project, pages):
+def otherwise_para(project, pages, sources=None):
     """The verso's list of the pages licensed otherwise (licensed_otherwise),
     each license by its short name linked to its deed, or None."""
-    groups = licensed_otherwise(project, pages)
+    groups = licensed_otherwise(project, pages, sources)
     if not groups:
         return None
     runs = words("Licensed otherwise:")
@@ -337,12 +339,13 @@ def edition_line(edition):
     return para("This edition is for", sentence(who))
 
 
-def rights_lines(project, title, edition=None, pages=()):
+def rights_lines(project, title, edition=None, pages=(), sources=None):
     """What a verso holds besides the title page's lines, as blocks: the
     edition, the copyright line and the license, the pages licensed
     otherwise among pages ([(stem, title)], the book's own as the target
-    builds them), the ISBNs, the DOI, the address, where to report a
-    mistake, the funders, and the credit to give."""
+    builds them, sources the page each was cut from), the ISBNs, the DOI,
+    the address, where to report a mistake, the funders, and the credit
+    to give."""
     out = []
     said = edition_line(edition)
     if said:
@@ -353,7 +356,7 @@ def rights_lines(project, title, edition=None, pages=()):
     if line or rights:
         out.append(para(*([line if line.endswith(".") else line + "."] if line else []),
                         sentence(rights) if rights else []))
-    otherwise = otherwise_para(project, pages)
+    otherwise = otherwise_para(project, pages, sources)
     if otherwise:
         out.append(otherwise)
     # What the book is adapted from or based on, each original credited
@@ -655,15 +658,16 @@ def production(software, pandoc, moment, latex=False, review=None):
 
 
 def page(kind, project, software, pandoc, moment, latex=False, placed=(), edition=None,
-         pages=(), review=None):
+         pages=(), review=None, sources=None):
     """A generated page's body, after its heading: a title page's (kind
     title), whose heading is the book's title, a verso's, or a colophon's,
     holding what parts gives it by what else contents places (placed, the
     kinds there); edition is editions.shown's, for the edition the target
     builds, and pages the book's own pages it holds, [(stem, title)]
     (bookcontents.titled_pages), for the rights to list those licensed
-    otherwise; review, where the page's entry asks (review: true) and it
-    holds the production statement, reviewcounts' found for its counts.
+    otherwise, sources {page: the page it was cut from}; review, where
+    the page's entry asks (review: true) and it holds the production
+    statement, reviewcounts' found for its counts.
     In a div marked English where the book's language is another."""
     holds = parts(kind, placed)
     body = []
@@ -672,7 +676,7 @@ def page(kind, project, software, pandoc, moment, latex=False, placed=(), editio
     if "rights" in holds:
         drafted = None if "production" in holds else draft_para(software)
         body += ([drafted] if drafted else []) + rights_lines(
-            project, licenses.one_line(project.get("title")), edition, pages)
+            project, licenses.one_line(project.get("title")), edition, pages, sources)
     if "production" in holds:
         body.append(production(software, pandoc, moment, latex, review))
     if kind == "title":
