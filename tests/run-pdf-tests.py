@@ -9572,7 +9572,10 @@ def main():
         print("\nall PDF checks skipped")
         return 0
 
-    work = tempfile.mkdtemp(prefix="pdf-tests-")
+    # A letter after the name's random part, whose underscores at its ends
+    # would make it emphasis in the metadata a book names its faces in by
+    # this folder's path (Markdown, to Pandoc).
+    work = tempfile.mkdtemp(prefix="pdf-tests-", suffix="x")
     failed = 0
     try:
         try:

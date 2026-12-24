@@ -20492,7 +20492,10 @@ SLOW = {"where the book is named", "an HTML source", "two files, one page",
 
 def run_cases(cases):
     """The cases one after another, here: how many checks failed."""
-    work = tempfile.mkdtemp(prefix="convert-tests-")
+    # The random part of the name can begin and end with an underscore,
+    # which makes it emphasis where a case writes this folder's path in
+    # metadata, Markdown to Pandoc: a letter after it keeps it a name.
+    work = tempfile.mkdtemp(prefix="convert-tests-", suffix="x")
     failed = 0
     try:
         for label, case in cases:
