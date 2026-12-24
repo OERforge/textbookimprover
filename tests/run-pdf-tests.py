@@ -8048,7 +8048,9 @@ def build_stopped(work):
     book whose LuaLaTeX stops as one refused memory does, the first
     saying so on the terminal alone, as LuaTeX's own allocator does, the
     second as an error in its log, as Lua's does, with `refused-runs` and
-    `lua-runs` how many each got."""
+    `lua-runs` how many each got. `own` stops LaTeX with an error message
+    of the page's own making, whose second line is words a run might say
+    (dummy ones)."""
     pages = {
         "package": "A sound page.\n",
         "command": "Before it. `\\oernosuchcommand`{=latex} After it.\n",
@@ -8057,6 +8059,8 @@ def build_stopped(work):
         "killed": "A sound page.\n",
         "refused": "A sound page.\n",
         "lua": "A sound page.\n",
+        "own": "Before it.\n\n```{=latex}\n\\errmessage{dummy stop^^JERROR: DUMMY-OWN-LINE run "
+               "nothing}\n```\n\nAfter it.\n",
     }
     built = {}
 
@@ -8306,6 +8310,16 @@ def stopped_checks(built):
              and "kept as output/work/staging/targets/pdf/book.log" in
              said("command").replace(os.sep, "/")
              and at_line(), why("command"))),
+        ("what's quoted of LaTeX's log is two spaces in, so a line a page's own error "
+         "message puts there begins no line of what the run says",
+         lambda: explained(
+             "LaTeX stopped on its first run" in said("own")
+             and "\n  ! dummy stop\n  ERROR: DUMMY-OWN-LINE run nothing.\n" in said("own")
+             and not any(line.startswith(("ERROR: DUMMY", "! ", "l."))
+                         for line in said("own").splitlines())
+             and "\n  ! Undefined control sequence.\n" in said("command")
+             and not any(line.startswith(("! ", "l.")) for line in said("command").splitlines()),
+             why("own"))),
         ("built by Pandoc's own route, the same book is reported as Pandoc reports it, and "
          "no log is kept",
          lambda: explained(

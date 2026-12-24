@@ -755,6 +755,20 @@ def pandoc_said(text):
     return _Lines("\n".join(as_shown(line) for line in text.split("\n")))
 
 
+def log_lines(said):
+    """A program's log as a run quotes it in a message: its lines, given
+    as a text or a list, each two spaces in, so that none begins a line
+    of what the run says and none can be taken for the run's own words.
+    A book's LaTeX can write any line to LaTeX's log (an error message of
+    its own making, a typeout), and a run that quoted the log's lines as
+    they came began a line with a book's words (measured, 2026-12-24). A
+    list, for lines(), or for passed_on once joined; an empty line stays
+    empty."""
+    if isinstance(said, str):
+        said = said.split("\n")
+    return ["  " + line if line.strip() else "" for line in said]
+
+
 # What Python before 3.11 writes at once between two exceptions of a
 # traceback, itself and not through the traceback module.
 _BETWEEN = ("\nThe above exception was the direct cause of the following exception:\n\n",

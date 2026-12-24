@@ -8888,13 +8888,13 @@ def deck_pdfs(target, stems, names, base, language):
             if result["timeout"]:
                 say(f"LuaLaTeX ran on {stem}'s PDF for {decklib.LATEX_TIMEOUT // 60} minutes "
                     "without finishing, and was stopped; its log ends:")
-                for line in result["log"].strip().splitlines()[-5:]:
+                for line in projectpaths.log_lines(result["log"].strip().splitlines()[-5:]):
                     say(line)
                 continue
             say(f"LaTeX stopped on {stem}'s PDF:" if result["log"] else
                 f"Pandoc couldn't write {stem}'s LaTeX:")
             for line in (latexbuild.first_errors(result["log"]) or
-                         result["log"].strip().splitlines()[-5:]):
+                         projectpaths.log_lines(result["log"].strip().splitlines()[-5:])):
                 say(line)
             for advice in latexbuild.failure_advice(result["log"]):
                 say(advice)
@@ -9152,7 +9152,7 @@ def deck_pptxs(target, stems, names, base, language, work):
                                 for src, why in result["svg_failed"]) + ".")
             else:
                 say(f"Pandoc couldn't write {stem}'s PowerPoint file:")
-                for line in result["log"].strip().splitlines()[-5:]:
+                for line in projectpaths.log_lines(result["log"].strip().splitlines()[-5:]):
                     say(line)
             continue
         written.append(result["pptx"])
@@ -9426,7 +9426,7 @@ def deck_presentations(target, stems, base, language):
                     "reveal.js presentation).")
                 continue
             say(f"Pandoc couldn't write {stem}'s presentation:")
-            for line in result["log"].strip().splitlines()[-5:]:
+            for line in projectpaths.log_lines(result["log"].strip().splitlines()[-5:]):
                 say(line)
             continue
         written.append(result["html"])

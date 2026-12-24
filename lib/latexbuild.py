@@ -5322,7 +5322,9 @@ def first_errors(log, limit=3):
     """The first errors in a LaTeX log, each with the lines that follow it
     up to the one naming where it was (l.123). With -file-line-error an
     error opens with its file and line, and a file's name can have spaces
-    (FINC 308's "Topic 03 Financial Statements and Net Worth.tex:45: ")."""
+    (FINC 308's "Topic 03 Financial Statements and Net Worth.tex:45: ").
+    Each line is two spaces in, as a run quotes a log
+    (projectpaths.log_lines)."""
     lines = log.splitlines()
     found = []
     for i, line in enumerate(lines):
@@ -5334,7 +5336,7 @@ def first_errors(log, limit=3):
                 piece.append(follow)
                 if re.match(r"^l\.\d+", follow):
                     break
-            found.append(projectpaths.passed_on("\n".join(piece)))
+            found.append(projectpaths.passed_on("\n".join(projectpaths.log_lines(piece))))
             if len(found) == limit:
                 break
     return found

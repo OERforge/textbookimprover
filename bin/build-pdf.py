@@ -2032,7 +2032,7 @@ def measure_page(document, filters, environment, base, trust="yes"):
         except OSError:
             errors = latexbuild.first_errors(done.stdout, 1)
             return None, (f"{ENGINE} stopped on a document of the book's metadata and "
-                          "preamble: " + (errors[0].splitlines()[0] if errors
+                          "preamble: " + (errors[0].splitlines()[0].strip() if errors
                                           else "it said nothing of why"))
         problem = measures_problem(said, len(formulas))
         if problem:
@@ -2391,16 +2391,22 @@ WRITTEN_FILES = (("toc", "the contents it wrote on an earlier run, from the book
                  ("out", "the bookmarks it wrote on an earlier run, from the book's headings"))
 
 
+# How many lines error_block gives of a log at most. An error of LaTeX's
+# with its help is under a dozen; a log that names no line after its
+# first error was quoted to its end, however long.
+ERROR_LINES = 20
+
+
 def error_block(log):
     """LaTeX's first error in a log, as Pandoc gives one: from the first
     line that opens with ! to the line that says where it was (l.123), or
-    None."""
+    None. ERROR_LINES at most, where no such line comes sooner."""
     lines = log.split("\n")
     start = next((i for i, line in enumerate(lines) if line.startswith("!")), None)
     if start is None:
         return None
-    end = next((i for i in range(start, len(lines)) if lines[i].startswith("l.")),
-               len(lines) - 1)
+    most = min(len(lines), start + ERROR_LINES)
+    end = next((i for i in range(start, most) if lines[i].startswith("l.")), most - 1)
     return lines[start:end + 1]
 
 
@@ -2481,7 +2487,8 @@ def latex_stopped(code, run, log, said, source, tex_dir, pages):
     """What to say of a LaTeX run that failed, as lines: that LaTeX was
     killed, where it was, and how many pages it had set; or its first
     error and where that was; or, where it names no error, that it was
-    refused memory, if it said so, or the last of what it said."""
+    refused memory, if it said so, or the last of what it said. What's
+    quoted of the log is two spaces in (projectpaths.log_lines)."""
     which = ORDINALS[run - 1] if run <= len(ORDINALS) else f"{run}th"
     stopped = -code if code < 0 else code - 128 if code > 128 else 0
     if stopped:
@@ -2505,7 +2512,8 @@ def latex_stopped(code, run, log, said, source, tex_dir, pages):
         refused = None if block else memory_refused(log, said)
     if block and not refused:
         place = error_place(block, source, tex_dir, pages)
-        return [f"LaTeX stopped on its {which} run" + (", " + place if place else "") + ":"] + block
+        return [f"LaTeX stopped on its {which} run" + (", " + place if place else "") + ":"] \
+            + projectpaths.log_lines(block)
     if refused:
         return [f"LuaLaTeX stopped on its {which} run (exit status {code}) because it was "
                 f"refused memory: it said \"{refused}\". That's a limit on what the program may "
@@ -2513,7 +2521,7 @@ def latex_stopped(code, run, log, said, source, tex_dir, pages):
                 + pages_then(log, said)]
     last = [line for line in (log or said).split("\n") if line.strip()][-12:]
     return [f"LaTeX stopped on its {which} run (exit status {code}) without naming an error; "
-            "the last of what it said:"] + last
+            "the last of what it said:"] + projectpaths.log_lines(last)
 
 
 # The faces a metadata file names, each with the field of its options, as
@@ -2697,8 +2705,8 @@ def pdf_via_latex(book_json, filters, searched, out_path, base, work, environmen
     if code or not os.path.exists(made):
         lines = latex_stopped(code or 43, run, log, said, source, tex_dir, pages or {}) if code \
             else [f"LaTeX finished its {ORDINALS[run - 1]} run and made no PDF; the last of "
-                  "what it said:"] + [line for line in (log or said).split("\n")
-                                      if line.strip()][-12:]
+                  "what it said:"] + projectpaths.log_lines([
+                      line for line in (log or said).split("\n") if line.strip()][-12:])
         if kept:
             os.makedirs(kept, exist_ok=True)
             with open(os.path.join(kept, "book.log"), "w", encoding="utf-8") as fh:

@@ -17587,6 +17587,68 @@ def check_messages_one_line():
     ]
 
 
+def check_log_lines_quoted():
+    """What a run quotes of a LaTeX log begins no line of what the run
+    says (projectpaths.log_lines): the helper itself, the two readers of
+    a log's errors (build-pdf.py's latex_stopped, latexbuild.first_errors),
+    and how much of a log an error's block is (error_block). The log is
+    dummy lines, one of them words a run might say."""
+    import projectpaths
+    latexbuild = load(os.path.join(ROOT, "lib", "latexbuild.py"), "latexbuild_log_lines")
+    build_pdf = load(os.path.join(ROOT, "bin", "build-pdf.py"), "build_pdf_log_lines")
+    mark = "ERROR: DUMMY-OWN-LINE run nothing."
+    log = "\n".join(["This is a dummy log", "! dummy stop", mark, "", "l.12 dummy text",
+                     "more of the log", "! a second error", mark, "l.14 dummy"])
+    quoted = (projectpaths.log_lines("a\n\n  b\n" + mark), projectpaths.log_lines(["a", mark]))
+    stopped = build_pdf.latex_stopped(1, 1, log, "", "", "", {})
+    nameless = build_pdf.latex_stopped(1, 1, "\n".join([mark] * 30), "", "", "", {})
+    errors = [str(error) for error in latexbuild.first_errors(log)]
+    long_log = "\n".join(["before", "! dummy stop"] + [mark] * 500)
+    sources = {}
+    for name in ("bin/convert.py", "bin/build-pdf.py", "lib/latexsource.py"):
+        with open(os.path.join(ROOT, *name.split("/")), encoding="utf-8") as fh:
+            sources[name] = fh.read()
+    blocks = (build_pdf.error_block(log), build_pdf.error_block(long_log),
+              build_pdf.error_block("\n".join(["! stop"] + ["x"] * 19 + ["l.3 dummy"])),
+              build_pdf.error_block("\n".join(["! stop"] + ["x"] * 18 + ["l.3 dummy", "after"])),
+              build_pdf.error_block("no error here"))
+    return [
+        ("a log's lines are each two spaces in, given as a text or as a list, an empty line "
+         "left empty",
+         lambda: quoted == (["  a", "", "    b", "  " + mark], ["  a", "  " + mark])
+         or fail(repr(quoted))),
+        ("what a stopped LaTeX build says of its log's first error, and of a log that names "
+         "none, begins no line with the log's words",
+         lambda: stopped[0].startswith("LaTeX stopped on its first run")
+         and stopped[1:] == ["  ! dummy stop", "  " + mark, "", "  l.12 dummy text"]
+         and nameless[0].endswith("the last of what it said:")
+         and nameless[1:] == ["  " + mark] * 12
+         or fail(repr((stopped, nameless))[:600])),
+        ("each error read from a log for a LaTeX book or a deck's PDF is quoted so too",
+         lambda: errors == ["  ! dummy stop\n  " + mark + "\n\n  l.12 dummy text",
+                            "  ! a second error\n  " + mark + "\n  l.14 dummy"]
+         or fail(repr(errors))),
+        ("an error's block ends at the line that says where it was, and at twenty lines where "
+         "none does, however long the log",
+         lambda: blocks[0] == ["! dummy stop", mark, "", "l.12 dummy text"]
+         and blocks[1] == ["! dummy stop"] + [mark] * 19
+         and len(blocks[2]) == 20 and blocks[2][-1] == "x"
+         and len(blocks[3]) == 20 and blocks[3][-1] == "l.3 dummy" and blocks[4] is None
+         or fail(repr([len(b) if b else b for b in blocks]) + repr(blocks[0]))),
+        ("the places that quote the last lines a program said give them through the helper: "
+         "a deck's PDF's two, its PowerPoint file's, and its presentation's, a PDF target's "
+         "that made no PDF, and a drawing's",
+         lambda: sources["bin/convert.py"].count('result["log"].strip().splitlines()[-5:]')
+         == sources["bin/convert.py"].count(
+             'projectpaths.log_lines(result["log"].strip().splitlines()[-5:])') == 4
+         and '"what it said:"] + projectpaths.log_lines([' in sources["bin/build-pdf.py"]
+         and 'projectpaths.passed_on("\\n".join(projectpaths.log_lines(log)))'
+         in sources["lib/latexsource.py"]
+         and "projectpaths.passed_on(log)" not in sources["lib/latexsource.py"]
+         or fail("a log's lines said as they came")),
+    ]
+
+
 def check_message_lines_given():
     """Every program follows the rule check_messages_one_line checks: a
     message with a line break of its own gives its lines to
@@ -34425,6 +34487,7 @@ GROUPS = [
     ("a project's files named from its folder in what a tool says", check_named_from_project),
     ("a message is one line, whatever a name in it holds", check_messages_one_line),
     ("each message of several lines gives them one by one", check_message_lines_given),
+    ("a log's lines are quoted two spaces in", check_log_lines_quoted),
     ("what a filter says, shown as what a program says is", check_filter_messages),
     ("a PDF's lines too wide, and its fitted blanks", check_fitted_blanks),
     ("the pages of the PDF LaTeX wrote, as it says", check_pages_written),

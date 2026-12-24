@@ -7153,7 +7153,8 @@ def render(base, work, preamble, items, say, counter=None):
                 f"WARNING: {engine} couldn't render {len(failed)} of the "
                 f"book's {len(items)} drawing(s) with its own preamble, so {fate}: "
                 + ", ".join(failed[:5]) + (", ..." if len(failed) > 5 else "")
-                + ". The end of its output for the last:", projectpaths.passed_on(log)))
+                + ". The end of its output for the last:",
+                projectpaths.passed_on("\n".join(projectpaths.log_lines(log)))))
     keep_svgs()
     write_text(record_path, json.dumps(record, indent=1, sort_keys=True))
     return finish()
