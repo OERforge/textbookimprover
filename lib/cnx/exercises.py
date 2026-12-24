@@ -170,6 +170,21 @@ def _items(data):
     return [item for item in items or [] if isinstance(item, dict)]
 
 
+def answer(text):
+    """The bank's answer in a reply's or a cached file's bytes: JSON, an
+    object holding a list of exercises, or ValueError, among FETCH_ERRORS.
+    A reply of another shape, or a file a crash or a disk left cut short,
+    is no answer, and one nested past what Python reads isn't either."""
+    try:
+        data = json.loads(text.decode("utf-8"))
+    except RecursionError:
+        raise ValueError("JSON nested too deep") from None
+    if not isinstance(data, dict) or not isinstance(data.get("items") or [], list) \
+            or not all(isinstance(item, dict) for item in data.get("items") or []):
+        raise ValueError("an answer that isn't the exercise bank's")
+    return data
+
+
 def _why(exc):
     """What an error says, or its kind where it says nothing."""
     return str(exc) or type(exc).__name__
@@ -210,6 +225,7 @@ class Bank:
         # The pictures offline found none of in the cache, by their
         # addresses: each once, however many exercises and pages show it.
         self.pictures_lacking = set()
+        self.damaged = set()    # (kind, code) the cache's file of which can't be read
         # With update: each (kind, code) a book embeds, asked again or, not
         # in the cache, fetched as on a first unpacking; those whose copy in
         # the cache the bank's replaced, as (the cache's uids, the bank's);
@@ -232,11 +248,17 @@ class Bank:
         return os.path.join(self.root, kind, name)
 
     def cached(self, kind, code):
-        path = self.path(kind, code)
-        if not os.path.exists(path):
+        """The cache's copy of the bank's answer, or None where it has none,
+        or a file that isn't one (damaged): then as if it had none, so it's
+        fetched again and written over."""
+        try:
+            with open(self.path(kind, code), "rb") as fh:
+                return answer(fh.read())
+        except FileNotFoundError:
             return None
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
+        except ValueError:
+            self.damaged.add((kind, code))
+            return None
 
     def get(self, kind, code):
         """The API's answer for one exercise, from the cache or fetched,
@@ -248,11 +270,12 @@ class Bank:
         if data is not None:
             return data
         if self.offline:
-            self.failures[(kind, code)] = "not in the cache, and offline"
+            self.failures[(kind, code)] = (
+                "its file in the cache can't be read, and offline"
+                if (kind, code) in self.damaged else "not in the cache, and offline")
             return None
         try:
-            data = json.loads(self._fetch(self.url(kind, code)).decode(
-                "utf-8"))
+            data = answer(self._fetch(self.url(kind, code)))
         except FETCH_ERRORS as exc:
             self.failures[(kind, code)] = f"couldn't be fetched: {_why(exc)}"
             return None
@@ -275,7 +298,7 @@ class Bank:
         if old is None:
             return
         try:
-            new = json.loads(self._fetch(self.url(kind, code)).decode("utf-8"))
+            new = answer(self._fetch(self.url(kind, code)))
         except FETCH_ERRORS as exc:
             self.not_updated[(kind, code)] = f"the bank couldn't be asked: {_why(exc)}"
             self.unreachable.add((kind, code))
@@ -307,7 +330,7 @@ class Bank:
         """Fetch every (kind, code) not yet cached, or with update every
         one, several at once."""
         todo = [w for w in dict.fromkeys(wanted)
-                if self.update or not os.path.exists(self.path(*w))]
+                if self.update or self.cached(*w) is None]
         if not todo or self.offline:
             return 0
         with concurrent.futures.ThreadPoolExecutor(workers) as pool:
@@ -654,6 +677,19 @@ def missing(kind, code, why):
     return p
 
 
+def missing_picture(img):
+    """What stands where an exercise's picture couldn't be put: words in
+    the picture's place that say so, with its description where it has one.
+    Not the picture's address, which a run would stop at, as a picture
+    named by URL."""
+    alt = " ".join((img.get("alt") or "").split())
+    span = E("span", {"data-type": "missing-picture", "id": img.get("id")})
+    span.text = ("[A picture kept with this exercise in OpenStax's exercise bank couldn't be "
+                 "put in here" + (f": {alt}" if alt else "") + "]")
+    span.tail = img.tail
+    return span
+
+
 def embed_links(body):
     """The links an assembled book embeds an exercise with, in order."""
     return [a for a in body.iter("a")
@@ -853,10 +889,11 @@ def _as_code(pre):
 
 def _pictures(asm, exercise, bank, code, page_key="", decorative=None):
     """Each picture an exercise shows, fetched into the cache and copied
-    to media/exercises/. One the bank marks decorative, its alt empty,
+    to media/exercises/, or, where it can't be had, words in its place
+    (missing_picture). One the bank marks decorative, its alt empty,
     goes in decorative, {path: [(img, exercise)]}, for
     report_decorative."""
-    for img in exercise.iter("img"):
+    for img in list(exercise.iter("img")):
         src = img.get("src") or ""
         if not src.startswith(("http://", "https://")):
             continue
@@ -864,6 +901,7 @@ def _pictures(asm, exercise, bank, code, page_key="", decorative=None):
         if path is None:
             asm.report(page_key, "exercise-image-missing",
                        f"{code}: {src} couldn't be fetched")
+            img.getparent().replace(img, missing_picture(img))
             continue
         rel = posixpath.join("media", "exercises", _named_for_bytes(path))
         asm.media[rel] = path

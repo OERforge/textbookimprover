@@ -227,7 +227,7 @@ def main():
 
     if args.zip:
         files = [bank.path(kind, code) for kind, code in exercises
-                 if os.path.exists(bank.path(kind, code))]
+                 if bank.cached(kind, code) is not None]
         lost = 0
         for url in urls:
             path = bank.image(url)

@@ -1623,6 +1623,7 @@ url="#exercise/TEST_R2"/></para></problem></exercise></section>""")
                   ignore_errors=True)
     empty()
     pictureless = run()
+    no_picture = page()
     return [
         ("a run that unpacks a book says how many of its exercises aren't in the cache, a "
          "sentence standing in each one's place",
@@ -1646,8 +1647,10 @@ url="#exercise/TEST_R2"/></para></problem></exercise></section>""")
          lambda: after.returncode == 0 and not said(after)
          and "Which shop?" in put_in and "Which day?" in put_in
          and "couldn't be put in here" not in put_in),
-        ("a picture alone missing from the cache is said too",
-         lambda: len(said(pictureless)) == 1
+        ("a picture alone missing from the cache is said too, words in its place, and the run "
+         "goes on",
+         lambda: pictureless.returncode == 0 and len(said(pictureless)) == 1
+         and "couldn't be put in here: A shop]" in no_picture and "https://" not in no_picture
          and "1 of the pictures its exercises show" in said(pictureless)[0]
          and "of the book's exercises" not in said(pictureless)[0]),
         ("and where the part is unpacked again only to record what its upstream held, a run "
@@ -1667,8 +1670,9 @@ def case_not_cached_by_hand(work):
     name than book, the folder to empty is that part's and the repository
     is named from the project's folder; the default cache is named by the
     words that find it and TextbookImprover's folder as $T, neither by
-    its whole path; and with the bank asked and not reached, where the
-    cache isn't why, nothing is said of it."""
+    its whole path; with the bank asked and not reached, where the cache
+    isn't why, nothing is said of it; and a damaged file in the cache is
+    one it lacks."""
     def fail(message):
         raise AssertionError(message)
 
@@ -1734,6 +1738,28 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
     asked = unpacked(os.path.join(work, "runner.py"), os.path.join(ROOT, "lib"), script,
                      os.path.join(work, "bank.json"), asked_file, repo,
                      "-o", os.path.join(work, "asked"), "--exercises-cache", cache)
+    # Two of the three exercises' files spoiled, the bank not asked, and then
+    # asked and giving all three.
+    spoiled = os.path.join(work, "spoiled")
+    write(os.path.join(spoiled, "public", "nickname", "TEST_H1.json"), '{"items": [{"nick')
+    write(os.path.join(spoiled, "public", "nickname", "TEST_H2.json"), '{"items": 5}')
+    damaged = unpacked(script, repo, "-o", os.path.join(work, "damaged"), "--offline",
+                       "--exercises-cache", spoiled)
+    damaged_report = read(place(os.path.join(work, "damaged"), "unpack-report.csv")) \
+        if damaged.returncode == 0 else ""
+    with open(os.path.join(work, "bank.json"), "w", encoding="utf-8") as fh:
+        json.dump({"https://exercises.openstax.org/api/exercises?q=nickname:" + code:
+                   bank_item(code, "Which shop?", ["This", "That"], 0, "This.")
+                   for code in ("TEST_H1", "TEST_H2", "TEST_H3")}, fh)
+    respoiled = os.path.join(work, "respoiled")
+    shutil.copytree(spoiled, respoiled)
+    refetched = unpacked(os.path.join(work, "runner.py"), os.path.join(ROOT, "lib"),
+                         os.path.join(ROOT, "util", "fetch-exercises.py"),
+                         os.path.join(work, "bank.json"), asked_file, repo,
+                         "--exercises-cache", respoiled)
+    mended = unpacked(os.path.join(work, "runner.py"), os.path.join(ROOT, "lib"), script,
+                      os.path.join(work, "bank.json"), asked_file, repo,
+                      "-o", os.path.join(work, "mended"), "--exercises-cache", spoiled)
     # By hand with no cache named and no XDG_CACHE_HOME: the home folder's.
     home = os.path.join(work, "a home")
     os.makedirs(home)
@@ -1813,6 +1839,17 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
          lambda: asked.returncode == 0 and not warned(asked)
          and "couldn't be had" in asked.stdout
          or fail(asked.stdout[-500:] + asked.stderr[-500:])),
+        ("a file in the cache that isn't the bank's answer, cut short or JSON of another "
+         "shape, is one the cache lacks, said so in its row, and the pages written; with the "
+         "bank asked, by the unpacker or util/fetch-exercises.py, it's fetched and written over",
+         lambda: damaged.returncode == 0 and len(warned(damaged)) == 1
+         and "3 of the book's exercises" in warned(damaged)[0]
+         and damaged_report.count("its file in the cache can't be read, and offline") == 4
+         and mended.returncode == 0 and "couldn't be had" not in mended.stdout
+         and refetched.returncode == 0 and "3 of 3 exercise(s)" in refetched.stdout
+         and all("Which shop?" in read(os.path.join(folder, "public", "nickname", name))
+                 for folder in (spoiled, respoiled) for name in ("TEST_H1.json", "TEST_H2.json"))
+         or fail(damaged.stderr[-900:] + mended.stdout[-500:] + mended.stderr[-500:])),
     ]
 
 
