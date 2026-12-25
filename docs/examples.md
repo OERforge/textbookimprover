@@ -1138,7 +1138,7 @@ The part book's repository, at cc5a81d59c7d: 300 file(s) in output/work/fetched/
 Then it finds which exercises the book embeds, and fetches those the cache lacks:
 
 ```
-Fetching 136 exercise(s) of the part book, and the pictures they show, from OpenStax's exercise bank (exercises.openstax.org) and wherever it keeps its pictures, into the cache (/home/you/.cache/textbookimprover/cnx-exercises).
+Fetching 136 exercise(s) of the part book, and the pictures they show, from OpenStax's exercise bank (exercises.openstax.org) and wherever it keeps its pictures, into the cache (~/.cache/textbookimprover/cnx-exercises).
 The part book's exercises: 136 of 136 in the cache now, with 9 new picture(s).
 Fetched and checked: 0 file(s) laid out, 1 part's repository.
 ```

@@ -184,7 +184,7 @@ It does so for a repository fetched by its address and for one kept in `upstream
 A run that unpacks a book without its exercises warns of it, with the command that fetches them:
 
 ```
-WARNING: not in the cache of OpenStax's exercise bank (~/.cache/textbookimprover/cnx-exercises), and so left out of the pages: 136 of the book's exercises, each a sentence saying so on its page. A run asks nothing of the network. To put them in, from the project's folder, with $T for the folder TextbookImprover is in: python3 $T/bin/fetch-project.py; then empty src/book/, keeping the folder itself, and run again. A change made to a page there goes with it.
+WARNING: not in the cache of OpenStax's exercise bank (~/.cache/textbookimprover/cnx-exercises), and so left out of the pages: 136 of the book's exercises, each a sentence saying so on its page. A run asks nothing of the network. bin/fetch-project.py, run from the project's folder, fetches them; then empty src/book/, keeping the folder itself, and run again. A change made to a page there goes with it.
 ```
 
 A run unpacks a part only into an empty folder, so a book unpacked without its exercises stays so, however full the cache is later, until `src/book/` is emptied. Do that before correcting any page there. The later runs, and a project archive that holds the part's sources, need neither the cache nor the network, the exercises being in the pages.

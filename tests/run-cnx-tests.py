@@ -1674,15 +1674,14 @@ url="#exercise/TEST_R2"/></para></problem></exercise></section>""")
     recorded = run()
     # The command as the run gave it, the bank's stand-in in its place.
     line = (said(first) or [""])[0]
-    given = re.search(r"from the project's folder, with \$T for the folder TextbookImprover "
-                      r"is in: (.*?); then empty src/book/", line)
-    command = shlex.split(given.group(1)) if given else []
-    # $T is this tree, as a shell with T set to it would read the line.
+    # The step the run names, from TextbookImprover's folder: this tree's.
+    step = (" bin/fetch-project.py, run from the project's folder, fetches them; then empty "
+            "src/book/, keeping the folder itself, and run again. ")
     fetched = subprocess.run(
         ["python3", "-c", FETCH_DRIVER, ROOT, stand_in, "any",
-         os.path.join(BIN, "fetch-project.py"), *command[2:]],
+         os.path.join(BIN, "fetch-project.py")],
         cwd=project, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env) \
-        if command else None
+        if step in line else None
     empty()
     after = run()
     put_in = page()
@@ -1701,14 +1700,16 @@ url="#exercise/TEST_R2"/></para></problem></exercise></section>""")
          "repository's two that the part's from names, and their picture, into the cache the "
          "run reads",
          lambda: fetched is not None and fetched.returncode == 0
-         and command == ["python3", "$T/bin/fetch-project.py"]
+         and "into the cache ($XDG_CACHE_HOME/textbookimprover/cnx-exercises)." in fetched.stdout
          and "Fetching 2 exercise(s) of the part book" in fetched.stdout
          and "2 of 2 in the cache now, with 1 new picture(s)" in fetched.stdout),
-        ("its words naming the cache as a shell finds it and the fetch step from $T, a shell "
-         "to read both, and neither TextbookImprover's folder nor the cache's by its whole path",
+        ("its words, and the fetch step's, naming the cache as a shell finds it and the step "
+         "by its path from TextbookImprover's folder, with no variable for that folder and "
+         "neither it nor the cache's by its whole path",
          lambda: "($XDG_CACHE_HOME/textbookimprover/cnx-exercises), and so" in line
-         and ": python3 $T/bin/fetch-project.py; then empty " in line
-         and not any(whole in said(done)[0] for done in (first, pictureless)
+         and step in line and "$T" not in line
+         and not any(whole in told for told in (said(first)[0], said(pictureless)[0],
+                                                fetched.stdout + fetched.stderr)
                      for whole in (ROOT, os.path.realpath(ROOT), work, os.path.realpath(work)))),
         ("after which the part, emptied and unpacked again, has them, and nothing is said",
          lambda: after.returncode == 0 and not said(after)
@@ -1736,10 +1737,10 @@ def case_not_cached_by_hand(work):
     part's folder; as a run starts the unpacker, for a part of another
     name than book, the folder to empty is that part's and the command
     bin/fetch-project.py's; the default cache is named by the words that
-    find it and TextbookImprover's folder as $T, neither by its whole
-    path; with the bank asked and not reached, where the cache isn't why,
-    nothing is said of it; and a damaged file in the cache is one it
-    lacks."""
+    find it and TextbookImprover's programs by their paths from its
+    folder, neither by its whole path; with the bank asked and not
+    reached, where the cache isn't why, nothing is said of it; and a
+    damaged file in the cache is one it lacks."""
     def fail(message):
         raise AssertionError(message)
 
@@ -1835,10 +1836,11 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
     at_home = unpacked(script, repo, "-o", os.path.join(work, "at home"), "--offline")
     hand_line, run_line = (warned(by_hand) or [""])[0], (warned(as_run) or [""])[0]
     home_line = (warned(at_home) or [""])[0]
-    own = "with $T for the folder TextbookImprover is in: "
-    given = re.search(r"from the project's folder, " + re.escape(own) + "(.*?); then empty "
-                      "src/reader/, keeping the folder itself, and run again[.]", run_line)
-    fetch = "$T/util/fetch-exercises.py"
+    step = (" bin/fetch-project.py, run from the project's folder, fetches them; then empty "
+            "src/reader/, keeping the folder itself, and run again. ")
+    by = ("unpack the book into a new folder without --offline, or fetch them first with "
+          "util/fetch-exercises.py, given: ")
+    import bankfetch
     from cnx import exercises
 
     def found(**variables):
@@ -1851,7 +1853,8 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
             os.environ.update(variables)
             named = exercises.cache_named()
             return named, (os.path.expandvars(os.path.expanduser(named))
-                           == exercises.default_cache())
+                           == exercises.default_cache() == bankfetch.cache()
+                           and bankfetch.cache_named() == named)
         finally:
             for name, value in kept.items():
                 os.environ.pop(name, None)
@@ -1871,10 +1874,8 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
          or fail(by_hand.stderr[-900:])),
         ("and the fetch it gives names the cache and the repository as they were named, "
          "with nothing of a run or of emptying a part's folder",
-         lambda: ("unpack the book into a new folder without --offline, or after, " + own
-                  + "python3 $T/util/fetch-exercises.py ") in hand_line
-         and shlex.split(hand_line.partition(own)[2])
-         == ["python3", fetch, "--exercises-cache=" + cache, repo]
+         lambda: by in hand_line
+         and shlex.split(hand_line.partition(by)[2]) == ["--exercises-cache=" + cache, repo]
          and "empty src/" not in hand_line and "A run asks" not in hand_line
          or fail(hand_line)),
         ("as a run starts the unpacker, for a part named reader, the folder to empty is "
@@ -1882,14 +1883,14 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
          "settings",
          lambda: as_run.returncode == 0 and len(warned(as_run)) == 1
          and "3 of the book's exercises" in run_line and "pictures" not in run_line
-         and given is not None
-         and shlex.split(given.group(1)) == ["python3", "$T/bin/fetch-project.py"]
+         and step in run_line
          or fail(as_run.stderr[-900:])),
         ("the default cache is named by the words that find it, $XDG_CACHE_HOME's where "
          "that's set and ~/.cache's where it isn't, each read by a shell as the folder the "
-         "unpacker reads, and a cache that was given as it was given; the fetch is from $T, "
-         "unquoted for a shell to read; and neither line has TextbookImprover's folder, the "
-         "home folder, or the cache's by its whole path",
+         "unpacker and the fetch step read, and a cache that was given as it was given; "
+         "TextbookImprover's programs are named by their paths from its folder, with no "
+         "variable for it; and neither line has that folder, the home folder, or the cache's "
+         "by its whole path",
          lambda: "($XDG_CACHE_HOME/textbookimprover/cnx-exercises), and so" in run_line
          and "(~/.cache/textbookimprover/cnx-exercises), and so" in home_line
          and "3 of the book's exercises" in home_line
@@ -1897,8 +1898,8 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
          and found(HOME=home, XDG_CACHE_HOME=os.path.join(work, "x d g"))
          == ("$XDG_CACHE_HOME/textbookimprover/cnx-exercises", True)
          and exercises.cache_named("my cache") == "my cache"
-         and own + "python3 $T/bin/fetch-project.py; " in run_line
-         and (own + "python3 $T/util/fetch-exercises.py ") in home_line
+         and step in run_line and by in home_line
+         and "$T" not in run_line + home_line + hand_line
          and not any(whole in line for line in (run_line, home_line.replace(repo, ""))
                      for whole in wholes)
          or fail(as_run.stderr[-900:] + at_home.stderr[-900:])),

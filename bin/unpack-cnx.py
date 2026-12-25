@@ -102,9 +102,11 @@ def not_cached(args, repo, book, bank):
     so this is one line, and where a run learns it at all. Each is counted
     once, as util/fetch-exercises.py counts what it fetches: an exercise
     or a picture shown in two places is one to fetch. TextbookImprover's
-    folder is $T in the command and the default cache is named by the
-    words that find it, neither by its whole path, which a run's reader
-    has no call to learn (projectpaths.own_command, cache_named)."""
+    own programs are named by their paths from its folder, as other
+    messages name a tool, and the default cache by the words that find
+    it (cache_named): neither by its whole path, which a run's reader has
+    no call to learn, and no variable is assumed that a person may not
+    have set."""
     exercises = len(bank.failures)
     pictures = len(bank.pictures_lacking)
     if not bank.offline or not (exercises or pictures):
@@ -121,26 +123,21 @@ def not_cached(args, repo, book, bank):
     if pictures:
         left.append(f"{pictures} of the pictures its exercises show")
     if args.from_run:
-        command = projectpaths.own_command("bin", "fetch-project.py")
+        how = ("A run asks nothing of the network. bin/fetch-project.py, run from the project's "
+               f"folder, fetches them; then empty src/{args.part}/, keeping the folder itself, "
+               "and run again. A change made to a page there goes with it.")
     else:
-        fetch = []
+        given = []
         if len(repo.books) > 1:
-            fetch.append(f"--book={book.slug}")
+            given.append(f"--book={book.slug}")
         if args.exercises_cache:
-            fetch.append(f"--exercises-cache={args.exercises_cache}")
-        fetch.append(args.repository)
-        command = (projectpaths.own_command("util", "fetch-exercises.py") + " "
-                   + shlex.join(fetch))
-    command = f"{projectpaths.OWN_FOLDER_SAID}: " + command
+            given.append(f"--exercises-cache={args.exercises_cache}")
+        given.append(args.repository)
+        how = ("To put them in, unpack the book into a new folder without --offline, or fetch "
+               "them first with util/fetch-exercises.py, given: " + shlex.join(given))
     return ("WARNING: not in the cache of OpenStax's exercise bank "
             f"({cache_named(args.exercises_cache)}), and so left "
-            "out of the pages: " + ", and ".join(left) + ". "
-            + ("A run asks nothing of the network. To put them in, from the project's folder, "
-               f"{command}; then empty src/{args.part}/, keeping the folder itself, "
-               "and run again. A change made to a page there goes with it."
-               if args.from_run else
-               "To put them in, unpack the book into a new folder without --offline, or after, "
-               + command))
+            "out of the pages: " + ", and ".join(left) + ". " + how)
 
 
 def main():

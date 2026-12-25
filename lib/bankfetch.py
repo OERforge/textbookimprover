@@ -81,6 +81,15 @@ def cache():
     return os.path.join(caches, "textbookimprover", "cnx-exercises")
 
 
+def cache_named():
+    """How a message names the cache's folder, by the words cache finds it
+    by and not its whole path, which would tell whoever reads the fetch
+    step's lines where a person's files are kept
+    (cnx.exercises.cache_named, which needs lxml)."""
+    caches = "$XDG_CACHE_HOME" if os.environ.get("XDG_CACHE_HOME") else "~/.cache"
+    return caches + "/textbookimprover/cnx-exercises"
+
+
 def _root():
     return "with-token" if os.environ.get(TOKEN_VARIABLE) else "public"
 
@@ -180,7 +189,7 @@ def said(part, wanted):
     """What a fetch of wanted asks, and whom."""
     return (f"Fetching {len(wanted)} exercise(s) of the part {part.name}, and the pictures they "
             f"show, from OpenStax's exercise bank ({HOST}) and wherever it keeps its pictures, "
-            f"into the cache ({cache()}).")
+            f"into the cache ({cache_named()}).")
 
 
 def _copy(source, dest):
