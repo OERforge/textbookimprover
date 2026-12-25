@@ -244,6 +244,10 @@ Anything else is passed to build-cartridge.py: --zip, --toc FILE, --check, --inc
 
   A copy of the International ISBN Agency's range message to read in place of the cached one.
 
+- `TEXTBOOKIMPROVER_VENV`
+
+  The virtual environment Playwright is in, for `--wcag`, when it is not `~/venv`. Set to nothing, none is looked for.
+
 # FILES
 
 - `project.yaml`, `conversion.yaml`, `packaging.yaml`

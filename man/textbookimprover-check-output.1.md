@@ -108,6 +108,10 @@ Its own checks need only Python: a link or a fragment that resolves to nothing, 
 
   DAISY's Ace, when it is not a command on the path.
 
+- `TEXTBOOKIMPROVER_VENV`
+
+  The virtual environment Playwright is in, for `--wcag`, when it is not `~/venv`. Set to nothing, none is looked for.
+
 # EXAMPLES
 
 In these commands, `$T` is the folder TextbookImprover is in.

@@ -49,6 +49,7 @@ import os
 import csv
 import json
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -30667,10 +30668,12 @@ def check_run_all():
         return [("run-all.sh runs the suites side by side",
                  lambda: print("  skip  no bash to run run-all.sh with") or True)]
     work = scratch()
-    for folder in ("tests", "util", "bin"):
+    for folder in ("tests", "util", "bin", "lib"):
         os.makedirs(os.path.join(work, folder))
     for name in ("run-all.sh", "parallel.py", "progress.py"):
         shutil.copy(os.path.join(HERE, name), os.path.join(work, "tests"))
+    shutil.copy(os.path.join(os.path.dirname(HERE), "lib", "playwrightenv.py"),
+                os.path.join(work, "lib"))
     with open(os.path.join(HERE, "run-all.sh"), encoding="utf-8") as fh:
         listed = re.findall(r"^ *suite (\S+\.py)( cases)?$", fh.read(), re.M)
     names = [name for name, _ in listed]
@@ -30724,7 +30727,7 @@ def check_run_all():
     def run_all(shell, *options, **env):
         log = os.path.join(work, f"log-{len(os.listdir(work))}.jsonl")
         open(log, "w").close()
-        environ = dict(os.environ, STAND_IN_LOG=log,
+        environ = dict(os.environ, STAND_IN_LOG=log, TEXTBOOKIMPROVER_VENV="",
                        PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"], **env)
         environ.pop("OER_TEST_SLOTS", None)
         done = subprocess.run([shell, os.path.join(work, "tests", "run-all.sh"), *options],
@@ -35150,6 +35153,211 @@ def check_agents_file():
     ]
 
 
+def check_playwright_env():
+    """The virtual environment Playwright is in, found where the Python a
+    program runs under has none (lib/playwrightenv.py): by run-all.sh, for
+    its run, and by --wcag's programs, which start again under it. On
+    environments in a home folder of the check's own, each python3 a
+    script that says a release and what it has."""
+    if shutil.which("bash") is None:
+        return [("Playwright's virtual environment is found",
+                 lambda: print("  skip  no bash to run run-all.sh with") or True)]
+    work = os.path.realpath(scratch())
+    home = os.path.join(work, "a home")
+    log = os.path.join(work, "log")
+    lib = os.path.join(os.path.dirname(HERE), "lib")
+    release = "%d.%d" % sys.version_info[:2]
+    both, plain = f"{release} playwright yaml", f"{release} yaml"
+    documented = os.path.join(home, "venv")
+    playbooks = os.path.join(home, ".local", "opt", "textbookimprover-venv")
+    named = os.path.join(work, "named")
+
+    def script(path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(path, 0o755)
+
+    def environment(folder, said):
+        """An environment whose python3 answers what it's asked with said,
+        and writes down whatever else it's started with."""
+        script(os.path.join(folder, "bin", "python3"),
+               "#!/bin/sh\nif [ \"$1\" = -c ]; then echo '" + said + "'; exit; fi\n"
+               "line=\"env python3|\"\nfor a in \"$@\" \"venv=${VIRTUAL_ENV-none}\" "
+               "\"home=${PYTHONHOME-unset}\" \"off=${TEXTBOOKIMPROVER_VENV-unset}\"; do "
+               "line=\"$line$a|\"; done\n"
+               # In one write, since a suite and what reads it run at once.
+               "printf '%s\\n' \"$line\" >> " + shlex.quote(log) + "\n")
+
+    # A Python that has no Playwright, or has it, whatever this one has.
+    hides = os.path.join(work, "hides.py")
+    with open(hides, "w", encoding="utf-8") as fh:
+        fh.write("import importlib.util, os, runpy, sys\n"
+                 "real = importlib.util.find_spec\n"
+                 "importlib.util.find_spec = lambda name, *rest: (\n"
+                 "    (sys if os.environ.get('HAS_PLAYWRIGHT') else None)\n"
+                 "    if name == 'playwright' else real(name, *rest))\n"
+                 "os.environ['PYTHONHOME'] = '/nowhere'\n"
+                 "del sys.argv[0]\n"
+                 "if hasattr(sys, 'orig_argv'):\n"
+                 "    sys.orig_argv = [sys.executable] + sys.argv\n"
+                 "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+    program = os.path.join(work, "program.py")
+    with open(program, "w", encoding="utf-8") as fh:
+        fh.write(f"import sys\nsys.path.insert(0, {lib!r})\nimport playwrightenv\n"
+                 "playwrightenv.restart(__file__, project=sys.argv[1])\n"
+                 "print('went on', playwrightenv.os.environ.get(playwrightenv.VARIABLE))\n")
+
+    def started(command, **env):
+        """command with the environments as they stand, its exit, what it
+        said, and what an environment's python3 was started with."""
+        open(log, "w").close()
+        given = {name: value for name, value in os.environ.items()
+                 if name not in ("TEXTBOOKIMPROVER_VENV", "VIRTUAL_ENV", "PYTHONHOME",
+                                 "HAS_PLAYWRIGHT", "OER_TEST_SLOTS")}
+        done = subprocess.run(command, capture_output=True, text=True, cwd=work,
+                              stdin=subprocess.DEVNULL, env=dict(given, HOME=home, **env))
+        with open(log, encoding="utf-8") as fh:
+            return done.returncode, done.stdout + done.stderr, fh.read().splitlines()
+
+    def homes(**held):
+        """The home folder with an environment at each place named."""
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        for place, said in held.items():
+            environment({"documented": documented, "playbooks": playbooks}[place], said)
+
+    def found(**env):
+        """What run-all.sh is told: the exit, and the folder or why not."""
+        code, said, _ = started([sys.executable, hides,
+                                 os.path.join(lib, "playwrightenv.py")], **env)
+        return code, said.strip()
+
+    def restarted(book="/a book", **env):
+        return started([sys.executable, hides, program, book, "--wcag", "b c"], **env)
+
+    def finds():
+        homes(documented=both, playbooks=both)
+        first = found(), found(HAS_PLAYWRIGHT="1"), found(TEXTBOOKIMPROVER_VENV="")
+        homes(documented=plain, playbooks=both)
+        got = (*first, found())
+        return got == ((0, documented), (0, ""), (0, ""), (0, playbooks)) or fail(repr(got))
+
+    def passes_over():
+        got = []
+        for said in (plain, f"{release} playwright", "3.1 playwright yaml", ""):
+            homes(documented=said)
+            got.append(found())
+        homes(documented=both)
+        os.chmod(documented, 0o777)
+        got.append(found())
+        homes()
+        got.append(found())
+        return set(got) == {(0, "")} or fail(repr(got))
+
+    def names():
+        homes(documented=both)
+        environment(named, "3.1 playwright yaml")
+        used = found(TEXTBOOKIMPROVER_VENV=named)
+        environment(named, plain)
+        lacking = found(TEXTBOOKIMPROVER_VENV=named)
+        gone = found(TEXTBOOKIMPROVER_VENV=os.path.join(work, "gone"))
+        return (used == (0, named) and lacking[0] == gone[0] == 1
+                and "names has no playwright." in lacking[1]
+                and "no Python that runs" in gone[1]) or fail(repr((used, lacking, gone)))
+
+    def starts_again():
+        homes(documented=both)
+        code, said, ran = restarted()
+        return ((code, said) == (0, "--wcag: running under the virtual environment at ~/venv, "
+                                 "which has Playwright.\n")
+                and ran == [f"env python3|{program}|/a book|--wcag|b c|venv=none|home=unset|off=|"]
+                or fail(repr((code, said, ran))))
+
+    def programs():
+        """convert.py, check-output.py, and audit.py, each on a folder that
+        isn't there, so that one not started again stops at once."""
+        homes(documented=both)
+        got = {}
+        for name, options in (("convert.py", ["-d", "/a book"]), ("check-output.py", ["/a page"]),
+                              ("audit.py", ["/a page"])):
+            path = os.path.join(os.path.dirname(HERE), "bin", name)
+            for wcag in (["--wcag"], ["--wcag", "--quick"], []):
+                ran = started([sys.executable, hides, path, *options, *wcag])[2]
+                got[(name, *wcag)] = ran
+                if (len(ran) == 1 and ran[0].startswith(
+                        "|".join(["env python3", path, *options, *wcag, "venv="]))) != (
+                        wcag == ["--wcag"]) or len(ran) > 1:
+                    return fail(repr(got))
+        return True
+
+    def goes_on():
+        homes(documented=both)
+        off = restarted(TEXTBOOKIMPROVER_VENV="")
+        quiet = [restarted(HAS_PLAYWRIGHT="1"), restarted(os.path.join(documented, "book")), restarted(documented)]
+        gone = restarted(TEXTBOOKIMPROVER_VENV=os.path.join(work, "gone"))
+        return (all(got == (0, "went on None\n", []) for got in quiet)
+                and off == (0, "went on \n", [])
+                and gone[0] == 0 and gone[2] == [] and gone[1].startswith("WARNING: ")
+                and gone[1].endswith("runs without Playwright.\nwent on \n")
+                or fail(repr((off, quiet, gone))))
+
+    def run_all():
+        """run-all.sh, on a python3 with no Playwright that writes down
+        what it's started with, beside the environment's."""
+        homes(documented=both)
+        machine = os.path.join(work, "machine")
+        script(os.path.join(machine, "python3"),
+               "#!/bin/sh\nunset PYTHONHOME\ncase \"$1\" in *playwrightenv.py) exec "
+               + " ".join(map(shlex.quote, (sys.executable, hides))) + " \"$@\";; esac\n"
+               "echo \"machine python3 $*\" >> " + shlex.quote(log) + "\n")
+        runner = ["bash", os.path.join(HERE, "run-all.sh"), "-j", "1"]
+        path = machine + os.pathsep + os.environ["PATH"]
+        _, said, ran = started(runner, PATH=path, PYTHONHOME="/nowhere")
+        _, off, own = started(runner, PATH=path, TEXTBOOKIMPROVER_VENV="")
+        stopped = started(runner, PATH=path, TEXTBOOKIMPROVER_VENV=os.path.join(work, "gone"))
+        return (said.startswith(f"Using the virtual environment at {documented}, which has "
+                                "Playwright.\n")
+                and len(ran) > 5 and all(line.startswith("env python3|")
+                                         and f"|venv={documented}|home=unset|" in line
+                                         for line in ran)
+                and "Using the" not in off and len(own) > 5
+                and all(line.startswith("machine python3 ") for line in own)
+                and stopped[0] == 2 and stopped[2] == []
+                or fail(repr((said[:200], ran[:3], off[:200], own[:3], stopped))))
+
+    # A folder named playwright in the current one is no package of a
+    # Python's: one shown none of its packages (-S, -E) says its release.
+    aside = scratch()
+    os.makedirs(os.path.join(aside, "playwright"))
+    script(os.path.join(aside, "bin", "python3"),
+           f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -S -E \"$@\"\n")
+
+    def asks():
+        done = subprocess.run(
+            [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+             "import playwrightenv; print(playwrightenv.ask(sys.argv[2]))", lib, aside],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=aside)
+        return done.stdout.strip() == repr([release]) or fail(done.stdout + done.stderr)
+    return [
+        ("~/venv is found where Python has no Playwright, then the one textbookimprover-ansible "
+         "makes, and none where it has it or TEXTBOOKIMPROVER_VENV is set to nothing", finds),
+        ("a ~/venv without Playwright or PyYAML, of another release, or open for anyone to "
+         "write in isn't used", passes_over),
+        ("TEXTBOOKIMPROVER_VENV names one of any release, and one it names that can't be used "
+         "is said", names),
+        ("what an environment has is read from its Python, not the current folder", asks),
+        ("a program starts itself again under it, with its arguments, and once", starts_again),
+        ("convert.py, check-output.py, and audit.py do with --wcag, but not with --quick beside "
+         "it or without it", programs),
+        ("a program goes on under its own Python where that has Playwright, where the "
+         "environment holds the book, and, with a warning, where the one named can't be used",
+         goes_on),
+        ("run-all.sh runs every suite under it, as when it's active, says so, and stops at one "
+         "named that can't be used", run_all),
+    ]
+
+
 def check_pikepdf_missing():
     """A suite's own import of pikepdf where it isn't installed is a skip
     that says it's required (tests/pdftext.py); one that stops a program
@@ -35764,6 +35972,7 @@ GROUPS = [
     ("the manual pages' sources and the pages built from them", check_man_pages),
     ("the filled-in samples of project.yaml and conversion.yaml", check_filled_in_samples),
     ("run-all.sh, on stand-ins for its suites", check_run_all),
+    ("Playwright's virtual environment, for run-all.sh and --wcag", check_playwright_env),
     ("the portability test's scan of f-strings", check_portability_scan),
     ("a deprecated setting, packaging.yaml's source_dir", check_deprecated_settings),
     ("a <base> and a refresh, found by both of the active-content check's readings",

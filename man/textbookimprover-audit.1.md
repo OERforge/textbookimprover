@@ -114,6 +114,10 @@ The options `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processe
 
   Where epubcheck, the Nu HTML checker, veraPDF, veraPDF's WCAG modules, and Ace are, when they are not commands on the path.
 
+- `TEXTBOOKIMPROVER_VENV`
+
+  The virtual environment Playwright is in, for `--wcag`, when it is not `~/venv`. Set to nothing, none is looked for.
+
 # EXAMPLES
 
 In these commands, `$T` is the folder TextbookImprover is in.

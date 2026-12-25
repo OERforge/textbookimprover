@@ -73,6 +73,7 @@ import findings as fl  # noqa: E402
 import limits  # noqa: E402
 import outputcheck  # noqa: E402
 import pdfcheck  # noqa: E402
+import playwrightenv  # noqa: E402
 import pptxcheck  # noqa: E402
 import pptxparse  # noqa: E402
 import projectpaths  # noqa: E402
@@ -384,6 +385,9 @@ def main():
                         help="how many more processes and threads than you have now its "
                              "programs may start (0 for no limit); by default 2048")
     args = parser.parse_args()
+    # --wcag's browser is in a virtual environment (lib/playwrightenv.py).
+    if args.wcag and not args.quick:
+        playwrightenv.restart(__file__)
     # The limits first, so that reading files from anyone, here and in
     # every program the audit starts (Pandoc, the validators, a browser),
     # is held to them, as a run's is (lib/limits.py).

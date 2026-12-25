@@ -8,6 +8,11 @@
 #     PATH="$PWD/tests/pandoc39:$PATH" bash tests/run-all.sh
 #                                    # as Pandoc 3.9 would (tests/pandoc39/pandoc)
 #
+# There's no virtual environment to activate: where python3 has no
+# Playwright, the one docs/installation.md makes, ~/venv, is used, and a
+# line says so. TEXTBOOKIMPROVER_VENV names another, and set to nothing
+# has none used (lib/playwrightenv.py).
+#
 # Exits non-zero if anything failed, so it works as a pre-commit hook or a
 # CI step. Each suite is independent and runs even if another failed,
 # because knowing everything that broke is more useful than knowing the
@@ -160,6 +165,19 @@ case "$jobs" in
 esac
 
 here="$(cd "$(dirname "$0")" && pwd)"
+
+# Where the python3 on the PATH has no Playwright, the virtual environment
+# it's in goes first there, as its activate script would put it
+# (lib/playwrightenv.py finds it).
+venv="$(python3 "$here/../lib/playwrightenv.py")" || exit 2
+if [ -n "$venv" ]; then
+  PATH="$venv/bin:$PATH"
+  VIRTUAL_ENV="$venv"
+  export PATH VIRTUAL_ENV
+  unset PYTHONHOME
+  hash -r
+  echo "Using the virtual environment at $venv, which has Playwright."
+fi
 
 # Without -j, the suites' own default: half the processors.
 if [ -z "$jobs" ]; then
