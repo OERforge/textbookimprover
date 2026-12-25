@@ -1647,19 +1647,48 @@ class Cuts:
         return not _wild(pattern) and pattern not in self.pages.pages \
             and self.owner(pattern) is None and pattern not in self.given
 
+    def unmet(self, pattern):
+        """Whether the pattern takes in no page of the part, nor any piece
+        that can be told of the pages read, nor begins with a page's name."""
+        return _wild(pattern) and self.owner(re.split(r"[*?\[]", pattern)[0]) is None \
+            and not any(fnmatch.fnmatchcase(stem, pattern) for stem in self.pages.pages) \
+            and not any(self.named(pattern, stem) for stem in self.made)
 
-def _headings(node):
+
+# A heading's tags, in HTML written as itself in a page.
+HEADING_TAG = re.compile(r"<(/?)h([1-6])\b[^<>]*>", re.I)
+
+
+def _headings(node, tagged=None):
     """(level, text) of each heading of a document's, in order, in a
-    division or not."""
+    division or not, those written as HTML among them (<h2>Photos</h2> in
+    a Markdown page), which a run makes headings and cuts at. tagged: the
+    level and the words so far of one whose tag is open."""
+    tagged = [] if tagged is None else tagged
     if isinstance(node, dict):
         if node.get("t") == "Header":
             yield node["c"][0], "".join(_heading_words(node["c"][2]))
+        elif raw_html(node):
+            text, at = str(node["c"][1]), 0
+            for tag in HEADING_TAG.finditer(text):
+                if tagged:
+                    tagged.append(html.unescape(re.sub(r"<[^<>]*>", "", text[at:tag.start()])))
+                    yield tagged[0], " ".join("".join(tagged[1:]).split())
+                    tagged.clear()
+                if not tag.group(1):
+                    tagged.append(int(tag.group(2)))
+                at = tag.end()
+            if tagged:
+                tagged.append(html.unescape(re.sub(r"<[^<>]*>", "", text[at:])))
+        elif tagged and node.get("t") in ("Str", "Space", "SoftBreak", "LineBreak", "Code",
+                                          "Math", "Note"):
+            tagged.extend(_heading_words(node))
         else:
             for value in node.values():
-                yield from _headings(value)
+                yield from _headings(value, tagged)
     elif isinstance(node, list):
         for value in node:
-            yield from _headings(value)
+            yield from _headings(value, tagged)
 
 
 def _heading_words(node):
@@ -1759,7 +1788,8 @@ def _entry_rights(out, entry, license_id, dest_project, page, what):
 def piece_rights(out, source, dest_project, ctx):
     """rights, for a page an entry names a piece of (Cuts) and not the
     page: the import takes the page whole, and the piece in it. An entry
-    whose name can't be told for a page's or a piece's is said, since the
+    whose name can't be told for a page's or a piece's is said, and a
+    pattern of a NoDerivatives entry's that takes in neither, since the
     pages imported may hold what it covers."""
     unknown = collections.OrderedDict()
     for entry in source.project.get("licenses") or []:
@@ -1769,6 +1799,7 @@ def piece_rights(out, source, dest_project, ctx):
         unknown.update((p, None) for p in patterns if ctx.cuts.unknown(p))
         if not lineage.no_derivatives(entry.get("license")):
             continue
+        unknown.update((p, None) for p in patterns if ctx.cuts.unmet(p))
         for stem in ctx.pages.pages:
             if stem not in ctx.chosen or any(fnmatch.fnmatchcase(stem, p) for p in patterns):
                 continue

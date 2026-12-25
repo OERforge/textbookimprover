@@ -8232,6 +8232,32 @@ def check_import_cuts():
     with open(os.path.join(ROOT, "bin", "split-pages.py"), encoding="utf-8") as fh:
         split = fh.read()
     long_name = "a" + "-" * 200000 + "b"
+
+    def words(*said):
+        out = []
+        for word in said:
+            out += [{"t": "Str", "c": word}, {"t": "Space"}]
+        return out[:-1]
+
+    def raw(text, kind="RawBlock", form="html"):
+        return {"t": kind, "c": [form, text]}
+    tagged = [
+        {"t": "Header", "c": [1, ["", [], []], words("Three")]},
+        raw("<h2>"), {"t": "Plain", "c": words("Photos")}, raw("</h2>"),
+        {"t": "Div", "c": [["", [], []], [
+            raw('<H3 class="x">'),
+            {"t": "Plain", "c": words("The") + [{"t": "Space"}, {"t": "Emph", "c": words("big")},
+                                                raw(" &amp; ", "RawInline")] + words("day")},
+            raw("</H3>\n<p>")]]},
+        {"t": "Para", "c": words("Not", "a", "heading.")},
+        raw("<section><h2>Whole</h2><h2>Second <b>one</b></h2></section>"),
+        raw("\\section{No}<h2>No</h2>", form="latex")]
+    headings = list(ip._headings(tagged))
+    with open(os.path.join(top, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html: {format: html, pages: {split_level: 2}}\n")
+    read = ip.Cuts(top, "book", types.SimpleNamespace(pages={"ch3": None, "ch5": None}),
+                   {"ch3": [{"blocks": tagged}]})
+    unclosed = [raw("<h2>")] + [{"t": "Para", "c": words("w")}, raw("<h2")] * 100000
     with open(os.path.join(top, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html: {format: html, pages: {split_level: many}}\n")
 
@@ -8261,6 +8287,20 @@ def check_import_cuts():
          lambda: timed(lambda: (cuts.owner(long_name), cuts.unknown(long_name),
                                 cuts.unknown("scarcity"), cuts.unknown("ch3--a")), 2)
          == (None, True, False, False)),
+        ("a heading written as HTML in a page is one, as a run makes it, its words without "
+         "their tags, and one in a block of LaTeX isn't",
+         lambda: headings == [(1, "Three"), (2, "Photos"), (3, "The big & day"), (2, "Whole"),
+                              (2, "Second one")]
+         and read.named("*--photos", "ch3") and read.named("*--second-one", "ch3")
+         and not read.named("*--no", "ch3") or fail(repr(headings))),
+        ("one whose tag is never closed, read once",
+         lambda: timed(lambda: list(ip._headings(unclosed)), 4) == []),
+        ("a pattern that takes in no page, no piece that can be told, and begins with no "
+         "page's name is said to be met by nothing; a name isn't a pattern",
+         lambda: [read.unmet(p) for p in ("*--nowhere", "ch9*", "*--photos", "ch*", "ch5--p*",
+                                          "nowhere")]
+         == [True, True, False, False, False, False]
+         or fail(repr([read.unmet(p) for p in ("*--nowhere", "ch9*", "*--photos")]))),
         ("targets that can't be read: no levels, or with must the settings' own words",
          lambda: unread(False) == set() and "split_level" in str(unread(True))
          and isinstance(unread(True), str) or fail(repr((unread(False), unread(True))))),
@@ -35078,6 +35118,33 @@ def check_fetched_commit():
     ]
 
 
+def check_no_derivatives():
+    """Whether a license is a NoDerivatives one (lineage.no_derivatives),
+    which an import, an adaptation, and a new version ask: by its SPDX
+    identifier, and as people write one, since a license is given as
+    either."""
+    import lineage
+    taken = ["CC-BY-ND-4.0", "cc-by-nc-nd-3.0-us", "CC BY-ND 4.0", "CC BY-NC-ND 3.0 US",
+             "Creative Commons Attribution-NoDerivatives 4.0 International",
+             "Attribution-NoDerivs 3.0 Unported", "Attribution-No Derivative Works 2.0",
+             "https://creativecommons.org/licenses/by-nd/4.0/",
+             "http://creativecommons.org/licenses/by-nd-nc/1.0/", "CC BY NC ND", " CC BY-ND\n4.0"]
+    others = ["CC-BY-4.0", "CC BY-NC-SA 4.0", "CC0-1.0", "All rights reserved", "MIT", "", None,
+              "GFDL-1.3-no-invariants-only", "by ND Press, with permission", "Nobody's"]
+    long = ["BY " * 200000, "No " * 200000, "BY-NC-" * 100000, "CC BY " * 100000]
+    return [
+        ("a NoDerivatives license by its identifier, its short name, its name in words, old or "
+         "new, or its deed's address",
+         lambda: all(map(lineage.no_derivatives, taken))
+         or fail(repr([t for t in taken if not lineage.no_derivatives(t)]))),
+        ("no other license, nor other words",
+         lambda: not any(map(lineage.no_derivatives, others))
+         or fail(repr([t for t in others if lineage.no_derivatives(t)]))),
+        ("read in time however long",
+         lambda: timed(lambda: [lineage.no_derivatives(t) for t in long], 2) == [False] * 4),
+    ]
+
+
 def check_browser_skip():
     """What a suite's skip adds where Playwright's Chromium doesn't start
     (tests/browserwhy.py): the variable that says where Playwright looked."""
@@ -35585,6 +35652,7 @@ GROUPS = [
     ("a check that needs pikepdf, where it isn't installed", check_pikepdf_missing),
     ("a skip for a browser that doesn't start, where a variable says where it's looked for",
      check_browser_skip),
+    ("a NoDerivatives license, by its identifier or in words", check_no_derivatives),
     ("the commit a fetch's record gives the record of an unpacking", check_fetched_commit),
     ("a command a message gives, by the program's path from TextbookImprover's folder",
      check_commands_named),

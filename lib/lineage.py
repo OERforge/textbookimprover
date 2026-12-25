@@ -261,11 +261,21 @@ def shares_alike(license_id):
     return bool(found) and found.group(1).upper().endswith("-SA")
 
 
+# A NoDerivatives license in words: as Creative Commons writes one ("CC
+# BY-ND 4.0"), by its name ("Attribution-NoDerivatives", "NoDerivs" before
+# 4.0, "No Derivative Works" before 3.0), or by its deed's address.
+NO_DERIVATIVES = re.compile(r"\bBY-(?:NC-)?ND\b|\bCC[- ]BY (?:NC )?ND\b|"
+                            r"\bNo[- ]?Deriv(?:ative|s\b)", re.I)
+
+
 def no_derivatives(license_id):
     """Whether a Creative Commons license allows no adaptation to be
-    shared (NoDerivatives)."""
-    found = licenses.CC.match(str(license_id or "").strip())
-    return bool(found) and "-ND" in found.group(1).upper()
+    shared (NoDerivatives), by its SPDX identifier or in words: a license
+    is given as either, and one read past here is one a book is adapted
+    against."""
+    text = licenses.one_line(license_id)
+    found = licenses.CC.match(text)
+    return "-ND" in found.group(1).upper() if found else bool(NO_DERIVATIVES.search(text))
 
 
 def license_problems(project):

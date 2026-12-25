@@ -1761,7 +1761,8 @@ def case_import_piece_licenses(work):
     would take that name (a pattern there isn't one), and the run of
     the proposal giving it that license; for the whole page, said, where
     this book cuts them otherwise or has a page of that name; refused
-    under NoDerivatives, or the holder's own recorded; stopped where the
+    under NoDerivatives, a piece cut at a heading written as HTML among
+    them, or the holder's own recorded; stopped where the
     other book's targets can't be read, so its pieces aren't known; and a
     part's own license and licenses read, and written, in place of the
     project's."""
@@ -1782,7 +1783,8 @@ def case_import_piece_licenses(work):
     def other(name, more, names, theirs):
         folder = os.path.join(work, "from-" + name)
         settings(folder, "Other", more, theirs, {
-            "ch3": "# Three\n\nOpening.\n\n## First\n\nx\n\n## Second\n\nx\n\n## Photos\n\nx\n",
+            "ch3": "# Three\n\nOpening.\n\n## First\n\nx\n\n## Second\n\nx\n\n## Photos\n\nx\n\n"
+                   "<h2>Pen <em>drawings</em></h2>\n\nx\n",
             "ch4": "# Four\n\nOpening.\n\n## Notes\n\nx\n"})
         write(os.path.join(folder, "sidecars", "book", "page-names.csv"),
               "source,parents,heading,position,name\n" + names)
@@ -1818,7 +1820,10 @@ def case_import_piece_licenses(work):
     uncut = taken("uncut", one("ch3--first"), [("html", "html", 2), ("word", "docx", 0)])
     clash = taken("clash", one("scarcity"), pages=["scarcity"])
     refused = [taken(f"nd{n}", one(p, "CC-BY-ND-4.0")) for n, p in enumerate(
-        ("ch3--first", "scarcity", "'*--photos'", "'ch3--*'"))]
+        ("ch3--first", "scarcity", "'*--photos'", "'ch3--*'", "'*--pen-drawings'"))]
+    worded = taken("worded", one("ch3--first", "CC BY-ND 4.0"))
+    unmet = taken("unmet", one("'*--nowhere'", "CC-BY-ND-4.0"))
+    unmet_by = taken("unmet-by", one("'*--nowhere'"))
     own = taken("own", one("ch3--first", "CC-BY-ND-4.0").replace("Dee Third", "\"Lee, Ann\""))
     unknown = taken("unknown", one("nowhere"))
     star = taken("star", one("'[*]', ch3--second", "CC0-1.0"), names="ch3,,Second,,*\n")
@@ -1881,8 +1886,16 @@ def case_import_piece_licenses(work):
          "refused, naming the piece and the holder, nothing written",
          lambda: all(kept_out(r, "ch3.md", f"what's cut from it ({p})", "Dee Third")
                      for r, p in zip(refused, ("ch3--first", "scarcity", "*--photos",
-                                               "ch3--*")))
+                                               "ch3--*", "*--pen-drawings")))
          or fail("".join(said(r) for r in refused))),
+        ("a NoDerivatives license written as Creative Commons writes it, refused so too",
+         lambda: kept_out(worded, "what's cut from it (ch3--first) under CC BY-ND 4.0")
+         or fail(said(worded))),
+        ("a NoDerivatives entry's pattern that takes in no page or piece that can be told: "
+         "said; another license's isn't",
+         lambda: unmet[1].returncode == unmet_by[1].returncode == 0
+         and "entries name *--nowhere, no page" in said(unmet)
+         and "*--nowhere" not in said(unmet_by) or fail(said(unmet) + said(unmet_by))),
         ("the same where its holder is this book's: imported, the holder's adaptation "
          "recorded on the piece's entry",
          lambda: own[1].returncode == 0 and [
