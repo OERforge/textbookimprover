@@ -296,7 +296,7 @@ What a real book needs, as measured: a whole book's LuaLaTeX run took up to 3.2 
 
 The memory limit is the kernel's `RLIMIT_DATA`, which counts what a program writes, not the address space it reserves, which Pandoc's runtime, Java, and Chromium reserve far beyond what they use. The file size is `RLIMIT_FSIZE`, and the processes `RLIMIT_NPROC`, counted once before the sandbox, whose own count of processes is its own; the run in the sandbox inherits both. The time limit is `RLIMIT_CPU`, processor time, not the clock: a program that waits uses none, and none of the programs a run starts waits on anything but the others. It's set on each program as it starts (`prlimit`), so a program the started one starts in its first moment, before the limit is set, isn't held to it (a moment that a busy machine can make milliseconds: a shell that read its limit at once read none in three of six runs beside the suites); on a system other than Linux the run limits itself and its own scripts too.
 
-The programs you run by hand on files that may come from elsewhere hold themselves to these limits too: `audit.py` ([Auditing without converting](auditing.md)) and the archives' programs ([Project archives](archives.md)) take the same four options, and `read-conversion-config.py`, `validate-manifest.py`, and the tools in `util/` apply the defaults.
+The programs you run by hand on files that may come from elsewhere hold themselves to these limits too: `audit.py` ([Auditing without converting](auditing.md)) and the archives' programs ([Project archives](archives.md)) take the first four of these options, and `read-conversion-config.py`, `validate-manifest.py`, and the tools in `util/` apply the defaults.
 
 ## The manifest
 

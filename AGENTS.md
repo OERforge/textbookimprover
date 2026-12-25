@@ -27,7 +27,7 @@ python3 $T/bin/convert.py
 2. A report's rows are filled in and appended to the sidecar the report is for, in `sidecars/<part>/` ([Sidecars and reports](docs/sidecars.md) says which, and how a sidecar is read).
 3. The next run applies them and reports what's left.
 
-Read what a run prints before the next step: it says what it wrote, what it left out, and why it stopped. A first run in a new project ends with exit code 1 and writes `project-sample.yaml` among the reports, since nothing names the book yet; that's expected ([Exit codes](docs/first-run.md#exit-codes)). `--check-only` writes the reports and builds nothing. [Worked examples](docs/examples.md) takes four real books from start to finish, and [Troubleshooting and known limits](docs/troubleshooting.md) has the common failures.
+Read what a run prints before the next step: it says what it wrote, what it left out, and why it stopped. A first run in a new project ends with exit code 1 and writes `project-sample.yaml` among the reports, since nothing names the book yet; that's expected ([Exit codes](docs/first-run.md#exit-codes)). `--check-only` writes the reports and builds nothing. [Worked examples](docs/examples.md) takes five real books from start to finish, and [Troubleshooting and known limits](docs/troubleshooting.md) has the common failures.
 
 ## What to change, and what to leave alone
 

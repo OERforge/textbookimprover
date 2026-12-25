@@ -557,8 +557,9 @@ HELP = ("how far LaTeX the book supplies is trusted: no, TeX never runs (a PDF, 
         "to what math uses and other LaTeX refused; onlysafe, onlymath and the raw LaTeX "
         "the layout list takes (lib/latex-layout-commands.txt); yes, the book's LaTeX runs "
         "(the default). Below yes, LaTeX runs without shell escape, never in or from the "
-        "book's folders, and a pdf.metadata file, a pdf.template, front matter's LaTeX, "
-        "and a LaTeX book are refused")
+        "book's folders, and a pdf.template, front matter's LaTeX, and a LaTeX book are "
+        "refused, and so is a pdf.metadata file, but for one at onlysafe whose every "
+        "field is on the page list (docs/configuration.md)")
 
 # Every LaTeX run below yes: TeX Live's default lets LaTeX run the
 # programs shell_escape_commands lists (shell_escape = p), each of which
