@@ -28403,6 +28403,13 @@ def check_cover_smaller():
     turned[0x0112] = 6
     side = made(picture("side.jpg", (2560, 1600), quality=97, exif=turned), "screen")
     low = made(picture("low.jpg", (600, 960), quality=60), "small")
+    worn = made(picture("worn.jpg", (1600, 2560), quality=60), "small")
+    even = made(picture("even.jpg", (600, 960), quality=75), "small")
+    # No settings: a LaTeX book's PDF from its own LaTeX (add_to_master).
+    plain_out, plain_said = coverpage.prepare(
+        coverpage.Cover(whole, "", "jpeg", "cover.image"), scratch())
+    with open(plain_out, "rb") as fh:
+        plain = fh.read()
     cut = os.path.join(folder, "cut.jpg")
     with open(cut, "wb") as fh:
         fh.write(before[:len(before) // 3])
@@ -28445,6 +28452,14 @@ def check_cover_smaller():
         ("and one whose copy comes out larger", lambda: left(flat, "small", "larger")),
         ("the picture itself isn't touched",
          lambda: open(whole, "rb").read() == before),
+        ("one scaled keeps its own quality where that's lower than the level's",
+         lambda: worn[:2] == ((660, 1056), 60) or print(worn)),
+        ("a JPEG at the level's own quality is left too",
+         lambda: even[:2] == ((600, 960), 75) and "needs nothing done" in even[2]
+         or print(even)),
+        ("given no settings, as for a LaTeX book's PDF from its own LaTeX, the copy is the "
+         "picture whole, and nothing is said",
+         lambda: plain == before and plain_said == "" or print(repr(plain_said))),
     ]
 
 
