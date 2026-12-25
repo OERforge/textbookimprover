@@ -5725,6 +5725,98 @@ def case_book_pdf_cover(work):
     ]
 
 
+def case_named_characters(work):
+    """A character LaTeX has a command for, in a LaTeX book's tagged copy
+    and its PDF: every printable ASCII character of a description from the
+    sidecar, on an image and on a call of the book's own macro, the book's
+    own commands in a description, and those in a heading, each the
+    character in the figure's /Alt and the title, where LaTeX's tagging had
+    the command's name ("x\\textasciicircum 2"). The copy's text keeps the
+    commands; what makes them plain is in it once, a copy of the copy too,
+    and not in a book with none or a copy not made to build with tagging."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import texremediate
+    block = texremediate.NAMED_CHARACTERS
+    why = why_no_tex("no lualatex or latexmk for the PDF target", "lualatex", "latexmk")
+    typed = "x" + "".join(map(chr, range(33, 127))) + " -- `` ''"
+    called = "n^3 ~ C:\\x, y"
+    before = ("\\documentclass{article}\n\\usepackage{graphicx}\n"
+              "\\newcommand{\\fig}[2]{\\includegraphics[width=#2]{#1}}\n\\begin{document}\n")
+    after = "\n\\end{document}\n"
+
+    def made(name, text):
+        """(The run, the copy made to build with tagging, the other copy) of
+        a book of this text, a PDF among the first's targets."""
+        book = place(work, name)
+        project(book)
+        for image in ("a.png", "b.png", "c.png"):
+            png(place(book, image), (30, 60, 90))
+        with open(place(book, "book.tex"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        with open(place(book, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
+            csv.writer(fh).writerows([("Image", "Alt"), ("a.png", typed), ("b.png", called)])
+        with open(place(book, "conversion.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("targets:\n  copy:\n    format: source\n    tagging: \"on\"\n"
+                     "  plain:\n    format: source\n"
+                     + ("  pdf:\n    format: pdf\n" if name == "book" and not why else ""))
+        done = convert(book)
+        return (done, *(read(book, target, "book.tex")
+                        if os.path.exists(place(book, target, "book.tex")) else ""
+                        for target in ("copy", "plain")))
+
+    done, copy, plain = made(
+        "book", before + "\\section{C:\\textbackslash dir, a\\textasciicircum b, "
+        "\\textless c\\textgreater}\n"
+        "\\includegraphics[width=1cm]{a.png} \\fig{b.png}{1cm}\n"
+        "\\includegraphics[width=1cm,alt={\\textless 5 \\textasciitilde 3 \\textbar{} "
+        "it\\textquotesingle s}]{c.png}" + after)
+    _, none, _ = made("none", before + "Words." + after)
+    _, again, _ = made("again", copy or before + after)
+    said = done.stdout + done.stderr
+
+    def built(found):
+        """What found gives of the PDF, or the reason there's none to read."""
+        if why:
+            return skip(why)
+        path = place(work, "book", "pdf", "book.pdf")
+        if not os.path.exists(path):
+            raise AssertionError(said[-3000:])
+        try:
+            import pikepdf
+        except ImportError:
+            return skip(pdftext.no_pikepdf("the tagged PDF's structure"))
+        with pikepdf.open(path) as pdf:
+            return found([o for o in pdf.objects
+                          if isinstance(o, pikepdf.Dictionary) and "/S" in o])
+
+    def described(nodes):
+        alts = sorted(str(o["/Alt"]) for o in nodes if o["/S"] == "/Figure")
+        wanted = sorted([typed, called, "<5 ~3 | it's"])
+        if alts != wanted:
+            raise AssertionError(repr(alts))
+        return True
+
+    def titled(nodes):
+        titles = [str(o["/T"]) for o in nodes if "/T" in o and "dir" in str(o["/T"])]
+        if set(titles) != {"C:\\dir, a^b, <c>"}:
+            raise AssertionError(repr(titles))
+        return True
+    return [
+        ("a tagged copy makes a character's command plain as the character, once, its text "
+         "keeping the command, and the run says so",
+         lambda: copy.count(block) == 1 and "alt={n\\textasciicircum{}3" in copy
+         and "a character written as a command" in said),
+        ("a copy of that copy does once too; a copy not made to build with tagging, and a "
+         "book with no such command, don't",
+         lambda: again.count(block) == 1 and plain and "\\textasciicircum{}3" in plain
+         and block not in plain and none and block not in none),
+        ("each ASCII character of a picture's description is itself in a LaTeX book's PDF, "
+         "on an image and on a call of the book's macro, as the book's own commands are",
+         lambda: built(described)),
+        ("and in its heading's title in the PDF's structure", lambda: built(titled)),
+    ]
+
+
 def case_book_pdf(work):
     """A LaTeX book's PDF, built from the book's own LaTeX (pdf.from: book):
     its index, which the pages don't have, its figure's alt text from the
@@ -11793,6 +11885,8 @@ CASES = [("a LaTeX book", case_book),
          ("a face with a STAT table that isn't a variable font", case_static_face),
          ("a LaTeX book's PDF, from its own LaTeX", case_book_pdf),
          ("a cover on a LaTeX book's own PDF", case_book_pdf_cover),
+         ("a character LaTeX has a command for, in a description and a title",
+          case_named_characters),
          ("a font fontconfig passes over, in a LaTeX book's PDF from its own LaTeX",
           case_passed_over_font),
          ("a LaTeX book's PDF from its own LaTeX, built twice", case_book_pdf_seeded),

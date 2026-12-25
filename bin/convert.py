@@ -7947,6 +7947,9 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
                   "PDF's structure and its contents entry's, where LaTeX's tagging put the "
                   "language's name before them (\"Le frenchtitre\"), "
                   if counts.get("tag_foreign_titles") else "")
+               + ("a character written as a command (\\textasciicircum for ^) that character "
+                  "in a description or a title, where LaTeX's tagging put the command's name, "
+                  if counts.get("tag_named_characters") else "")
                + ("its line breaks (\\\\, \\newline, \\linebreak, and \\break) told to leave "
                   "a space between their lines in the text a screen reader gets, where "
                   "LaTeX's tagging ran the words on either side together, "
@@ -8724,6 +8727,8 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
                if counts.get("tag_code_lines") else "")
             + ("a heading's \\foreignlanguage titled by its words alone, "
                if counts.get("tag_foreign_titles") else "")
+            + ("a character written as a command that character in a description or a title, "
+               if counts.get("tag_named_characters") else "")
             + ("a space between a line break's two lines in the text a screen reader "
                "gets, " if counts.get("tag_line_breaks") else "")
             + ("a space between a part's or a chapter's number and its title in the text "

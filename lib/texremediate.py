@@ -2442,6 +2442,28 @@ FOREIGN_TITLES = r"""% In a title LaTeX's tagging makes plain, \foreignlanguage'
 \text_declare_purify_equivalent:Nn \foreignlanguage { \__tiq_purify_foreign:w }
 \ExplSyntaxOff
 """
+# A character LaTeX has a command for, as a description from the sidecar
+# has ^, ~, and \ (escape), and a book's own may have the others. LaTeX's
+# tagging makes the alt key's text plain, and a title's (\pdf_purify:nN),
+# and keeps the name of a command it has no equivalent for: "x^2" was
+# "x\textasciicircum 2" in the figure's /Alt (2026-12-24). Each is its
+# character, as latexbuild.PDF_MACROS makes them where Pandoc writes the
+# LaTeX. The commands stay in the copy's text, which builds without
+# tagging, and as another book's source, as it did.
+NAMED_CHARACTER = re.compile(
+    r"\\text(?:asciicircum|asciitilde|backslash|bar|greater|less|quotesingle)(?![A-Za-z@])")
+NAMED_CHARACTERS = r"""% In text LaTeX's tagging makes plain, a picture's description or a
+% title, the character each of these commands stands for.
+\ExplSyntaxOn
+\text_declare_purify_equivalent:Nn \textasciicircum { \c_circumflex_str }
+\text_declare_purify_equivalent:Nn \textasciitilde { \c_tilde_str }
+\text_declare_purify_equivalent:Nn \textbackslash { \c_backslash_str }
+\text_declare_purify_equivalent:Nn \textbar { | }
+\text_declare_purify_equivalent:Nn \textgreater { > }
+\text_declare_purify_equivalent:Nn \textless { < }
+\text_declare_purify_equivalent:Nn \textquotesingle { ' }
+\ExplSyntaxOff
+"""
 # A line break in a paragraph: \\, \newline, \linebreak, or \break (and
 # so \hfill\break), which leaves no space between its lines in a tagged
 # PDF's text without latexbuild.LINE_BREAK_SPACE.
@@ -2651,8 +2673,10 @@ def tag(texts, master, language, mathml=True, standard=("ua-2",), base=None,
     PDF's title and author from a class's own \\title and \\author, which
     don't give them to LaTeX's tagging (OWN_TITLE), memoir given LaTeX's
     own \\title and \\author to change and its footnote mark kept
-    (MEMOIR_COMMANDS), and, unless mathml is false, unicode-math
-    for the formulas' MathML (math_block). Returns counts."""
+    (MEMOIR_COMMANDS), a character's command in a description or a title
+    made plain as the character (NAMED_CHARACTERS), and, unless mathml is
+    false, unicode-math for the formulas' MathML (math_block). Returns
+    counts."""
     counts = {"metadata": 0, "pdftex_options": 0, "pdftex_settings": 0,
               "theorems": 0, "centerline": 0, "formulas": 0, "floats": 0}
     if mathml:
@@ -2807,6 +2831,13 @@ def tag(texts, master, language, mathml=True, standard=("ua-2",), base=None,
         block += TITLE_NOTE + "\\title{%s}\n" % title
         counts["title"] = 1
         counts["title_visual"] = int(bool(found))
+    # A character's command in a description or a title made plain as the
+    # character (NAMED_CHARACTERS), where the copy has one; not again in a
+    # copy made from a copy.
+    if any(latexsource.code_matches(NAMED_CHARACTER, t) for t in texts.values()) \
+            and not any(NAMED_CHARACTERS in piece for piece in pieces):
+        block += NAMED_CHARACTERS
+        counts["named_characters"] = 1
     # The PDF's title and author from \title and \author, after the
     # copy's \title, in a class whose own commands don't give them to
     # LaTeX's tagging (OWN_TITLE_CLASSES), where nothing takes them at
