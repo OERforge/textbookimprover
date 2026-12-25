@@ -4963,6 +4963,7 @@ def case_book_of_a_fetched_repository(work):
          and stops["none"][0][0] == 0 and "holds 2 books" in stops["none"][1][1]
          and stops["wrong"][0][0] != 0 and "a book called tiny-third" in stops["wrong"][0][1]
          and "Traceback" not in stops["wrong"][0][1]
+         and "names a repository's books. None was fetched." in stops["wrong"][0][1]
          and "no book 'tiny-third'" in stops["wrong"][1][1] or fail(stops)),
         ("an option the unpacker doesn't take there, or a value given apart from its option, "
          "stops the fetch and the run, naming it, with nothing fetched",

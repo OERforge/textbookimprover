@@ -173,7 +173,7 @@ def lacking(part, environ=None, sandboxed=True):
         if code != 0 or os.path.islink(listing) or not os.path.isfile(listing):
             raise fetching.Stop(
                 f"Which exercises the part {part.name} keeps in OpenStax's exercise bank "
-                f"couldn't be told: {_last(err)}. None was fetched.")
+                f"couldn't be told: {_last(err).rstrip('.')}. None was fetched.")
         found = []
         with open(listing, encoding="utf-8") as fh:
             for line in fh:
