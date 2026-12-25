@@ -2230,7 +2230,8 @@ def case_unpacked_otherwise(work):
                    env=epoch_env())
     settings(at(commits[1]))
     # A record made again beside pages that differ, one that names no
-    # commit, one that's a link, one that's a folder, and none.
+    # commit, one that's a link, one that's a folder, one past the size
+    # that's read (64 MB, a hole in the file but for the record), and none.
     silent = {}
     write(record, kept.replace("# from: ", "# made again: beside others\n# from: "))
     silent["made again"] = pack()
@@ -2244,6 +2245,10 @@ def case_unpacked_otherwise(work):
     os.makedirs(record)
     silent["a folder"] = pack()
     shutil.rmtree(record)
+    write(record, kept)
+    os.truncate(record, (1 << 26) + 1)
+    silent["too large"] = pack()
+    os.remove(record)
     silent["none"] = pack()
     # Unpacked again from the commit named.
     shutil.rmtree(os.path.join(folder, "src", "book"))
@@ -2284,7 +2289,8 @@ def case_unpacked_otherwise(work):
          and released.returncode != 0 and "Give it a new version" in released.stderr
          or fail(again.stdout + released.stderr)),
         ("it says nothing on the word of a record made again beside pages that differ, one "
-         "that names no commit, a link, or a folder, nor without one",
+         "that names no commit, a link, a folder, or one past the size that's read, nor "
+         "without one",
          lambda: all(done.returncode == 0 and not warned for done, warned, _ in silent.values())
          or fail({name: done.stdout + done.stderr for name, (done, _, _) in silent.items()})),
         ("nor of a part whose folder has been emptied, nor once it's unpacked from the commit "
