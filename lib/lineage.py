@@ -263,9 +263,21 @@ def shares_alike(license_id):
 
 # A NoDerivatives license in words: as Creative Commons writes one ("CC
 # BY-ND 4.0"), by its name ("Attribution-NoDerivatives", "NoDerivs" before
-# 4.0, "No Derivative Works" before 3.0), or by its deed's address.
-NO_DERIVATIVES = re.compile(r"\bBY-(?:NC-)?ND\b|\bCC[- ]BY (?:NC )?ND\b|"
-                            r"\bNo[- ]?Deriv(?:ative|s\b)", re.I)
+# 4.0, "No Derivative Works" before 3.0), or by its deed's address. A
+# hyphen is one as typed or as typeset: text copied from a page or a
+# PDF has U+2010 to U+2015 for it (a hyphen, a non-breaking one, the
+# dashes) or the minus sign, and "CC BY-ND" so written was read as a
+# license that allows adaptation. After "CC" or "Creative Commons" the
+# parts may stand apart by a space, an underscore, or a stroke as well,
+# or by a hyphen with spaces about it; without it only by a hyphen,
+# since "by ND Press" names no license.
+_HYPHEN = r"[-\u2010-\u2015\u2212]"
+_BETWEEN = r"(?:\s?" + _HYPHEN + r"\s?|[\s_/])"
+NO_DERIVATIVES = re.compile(
+    r"\bBY" + _HYPHEN + "(?:NC" + _BETWEEN + r")?ND\b"
+    r"|\b(?:CC|Creative Commons)" + _BETWEEN + "BY" + _BETWEEN + "(?:NC" + _BETWEEN
+    + r")?ND\b"
+    r"|\bNo(?:" + _HYPHEN + r"|\s)?Deriv(?:ative|s\b)", re.I)
 
 
 def no_derivatives(license_id):

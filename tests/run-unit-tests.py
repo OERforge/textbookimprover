@@ -35628,9 +35628,17 @@ def check_no_derivatives():
              "Attribution-NoDerivs 3.0 Unported", "Attribution-No Derivative Works 2.0",
              "https://creativecommons.org/licenses/by-nd/4.0/",
              "http://creativecommons.org/licenses/by-nd-nc/1.0/", "CC BY NC ND", " CC BY-ND\n4.0"]
+    # A hyphen as typeset (U+2010, a non-breaking one, a dash, a minus),
+    # and the parts otherwise apart after "CC".
+    typeset = ["CC BY\u2011ND 4.0", "CC BY\u2013ND", "cc by\u2010nc\u2010nd 4.0", "CC BY\u2212ND",
+               "BY\u2011NC\u2011ND", "CC BY-NC\u2013ND 4.0", "CC BY \u2013 ND", "CC BY - ND 4.0",
+               "CC BY NC-ND 4.0", "CC_BY_ND", "CC BY/ND", "Creative Commons BY ND",
+               "Attribution\u2013No\u2011Derivatives 4.0"]
     others = ["CC-BY-4.0", "CC BY-NC-SA 4.0", "CC0-1.0", "All rights reserved", "MIT", "", None,
-              "GFDL-1.3-no-invariants-only", "by ND Press, with permission", "Nobody's"]
-    long = ["BY " * 200000, "No " * 200000, "BY-NC-" * 100000, "CC BY " * 100000]
+              "GFDL-1.3-no-invariants-only", "by ND Press, with permission", "Nobody's",
+              "by \u2013 ND Press", "CC BY\u2011SA 4.0", "CC BY\u2013NC 4.0", "standby\u2011nd"]
+    long = ["BY " * 200000, "No " * 200000, "BY-NC-" * 100000, "CC BY " * 100000,
+            "CC \u2013 BY \u2013 NC " * 50000, "BY\u2011NC\u2011" * 100000, "No\u2011" * 200000]
     return [
         ("a NoDerivatives license by its identifier, its short name, its name in words, old or "
          "new, or its deed's address",
@@ -35640,7 +35648,11 @@ def check_no_derivatives():
          lambda: not any(map(lineage.no_derivatives, others))
          or fail(repr([t for t in others if lineage.no_derivatives(t)]))),
         ("read in time however long",
-         lambda: timed(lambda: [lineage.no_derivatives(t) for t in long], 2) == [False] * 4),
+         lambda: timed(lambda: [lineage.no_derivatives(t) for t in long], 2) == [False] * 7),
+        ("nor is one whose hyphen is typeset, or whose parts stand apart after CC, taken "
+         "for a license that allows adaptation",
+         lambda: all(map(lineage.no_derivatives, typeset))
+         or fail(ascii([t for t in typeset if not lineage.no_derivatives(t)]))),
     ]
 
 
