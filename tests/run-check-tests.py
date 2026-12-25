@@ -48,6 +48,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
+import browserwhy  # noqa: E402
 import pdftext  # noqa: E402
 import fakeverapdf  # noqa: E402
 import findings as findings_lib  # noqa: E402
@@ -868,7 +869,7 @@ def browser_problem():
         lines = str(exc).strip().splitlines()
         return (f"Playwright's Chromium doesn't start ({lines[0][:200] if lines else exc}); "
                 "`python3 -m playwright install --with-deps --only-shell chromium` installs "
-                "it (see docs/installation.md)")
+                "it (see docs/installation.md)." + browserwhy.looked_in())
     return None
 
 

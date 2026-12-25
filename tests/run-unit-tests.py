@@ -70,7 +70,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import bookcontents  # noqa: E402
-import pdftext  # noqa: E402  (beside this file)
+# The suites' own modules, beside this file, however the suite was started.
+sys.path.insert(0, HERE)
+import browserwhy  # noqa: E402
+import pdftext  # noqa: E402
 from pdftext import skip_pikepdf  # noqa: E402
 
 try:
@@ -34785,6 +34788,32 @@ def check_pikepdf_missing():
     ]
 
 
+def check_browser_skip():
+    """What a suite's skip adds where Playwright's Chromium doesn't start
+    (tests/browserwhy.py): the variable that says where Playwright looked."""
+    both = browserwhy.looked_in({"PLAYWRIGHT_BROWSERS_PATH": "/a/place",
+                                 "XDG_CACHE_HOME": "/a/cache"})
+    cache = browserwhy.looked_in({"XDG_CACHE_HOME": "/a/cache", "PLAYWRIGHT_BROWSERS_PATH": ""})
+    used = {}
+    for name in ("run-decks-tests.py", "run-check-tests.py"):
+        with open(os.path.join(HERE, name), encoding="utf-8") as fh:
+            used[name] = len(re.findall(r"doesn't start.{0,300}?browserwhy\.looked_in\(\)",
+                                        fh.read(), re.S))
+    return [
+        ("with neither variable set, nothing is added",
+         lambda: browserwhy.looked_in({}) == "" and browserwhy.looked_in({"HOME": "/h"}) == ""),
+        ("PLAYWRIGHT_BROWSERS_PATH is named with its value, before XDG_CACHE_HOME, which it "
+         "comes before",
+         lambda: "PLAYWRIGHT_BROWSERS_PATH is set, to /a/place," in both
+         and "XDG_CACHE_HOME" not in both),
+        ("XDG_CACHE_HOME alone is named with its value and the folder under it",
+         lambda: "XDG_CACHE_HOME is set, to /a/cache," in cache and "ms-playwright/" in cache
+         and "PLAYWRIGHT_BROWSERS_PATH" not in cache),
+        ("the decks and check suites' skips for a Chromium that doesn't start both add it",
+         lambda: used == {"run-decks-tests.py": 1, "run-check-tests.py": 1} or fail(repr(used))),
+    ]
+
+
 GROUPS = [
     ("the rule for a name that becomes a folder or a file", check_naming_rule),
     ("a target's stamp, the five digests of what it's built from", check_stamps),
@@ -35261,6 +35290,8 @@ GROUPS = [
     ("plain names for what an unpacker writes", check_unpacked_names_plain),
     ("names TextbookImprover makes, and names a file system folds", check_names_made_here),
     ("a check that needs pikepdf, where it isn't installed", check_pikepdf_missing),
+    ("a skip for a browser that doesn't start, where a variable says where it's looked for",
+     check_browser_skip),
 ]
 
 

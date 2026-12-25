@@ -1,0 +1,43 @@
+"""What a suite's skip adds where Playwright's Chromium doesn't start: where
+Playwright looked for it, when a variable says so.
+
+Playwright keeps its browsers in ms-playwright/ under ~/.cache, or under
+XDG_CACHE_HOME where that's set, or in the folder PLAYWRIGHT_BROWSERS_PATH
+names, which comes first (read in Playwright 1.63's driver, 2026-12-24:
+computeDefaultCacheDirectory and registryDirectory). A Chromium installed
+with neither set isn't found once one is, by a suite run from a shell that
+sets it, and the skip then read as if nothing were installed.
+
+Copyright 2026 Robert Szarka
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import os
+
+
+def looked_in(environ=None):
+    """A sentence for the skip's line naming the variable that decides
+    where Playwright looks, and its value, or "" where neither is set."""
+    environ = os.environ if environ is None else environ
+    named = environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if named:
+        return (f" PLAYWRIGHT_BROWSERS_PATH is set, to {named}, and Playwright looks for its "
+                "browsers there alone: one installed without it set isn't found.")
+    under = environ.get("XDG_CACHE_HOME")
+    if under:
+        return (f" XDG_CACHE_HOME is set, to {under}, so Playwright looks for its browsers in "
+                "ms-playwright/ under it and not under ~/.cache: one installed without it set "
+                "isn't found.")
+    return ""

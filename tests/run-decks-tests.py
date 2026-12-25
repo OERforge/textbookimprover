@@ -70,6 +70,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import laidout  # noqa: E402
 import parallel  # noqa: E402
+import browserwhy  # noqa: E402
 import pdftext  # noqa: E402
 import decks  # noqa: E402
 import highlighting  # noqa: E402
@@ -6112,7 +6113,8 @@ def browser_problem():
         lines = str(exc).strip().splitlines()
         reason = lines[0][:200] if lines else type(exc).__name__
         return (f"Playwright's Chromium doesn't start ({reason}); `python3 -m playwright install "
-                "--with-deps --only-shell chromium` installs it (see docs/installation.md)")
+                "--with-deps --only-shell chromium` installs it (see docs/installation.md)."
+                + browserwhy.looked_in())
     return None
 
 
