@@ -287,7 +287,7 @@ def main():
     if result.notes:
         print(f"Details in {P(out).report('unpack-report.csv')}.")
     placed.finish()
-    print(f"Next: cd {out} && python3 {os.path.join(HERE, 'convert.py')}")
+    print(f"Next: python3 bin/convert.py -d {shlex.quote(out)} builds it.")
     return 0
 
 

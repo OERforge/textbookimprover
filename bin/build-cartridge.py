@@ -684,13 +684,15 @@ def inline_sample_block(inline, contents, hint, contents_declared, toc):
 
 def sample_commands(base, pages_dir):
     """The commands that write the packaging and conversion samples, for a
-    run that wrote only the project's."""
-    here = os.path.dirname(os.path.abspath(__file__))
+    run that wrote only the project's: each program by its path from
+    TextbookImprover's folder, as other messages name a tool, and not by
+    its whole path, which tells whoever reads a run's output where
+    TextbookImprover is installed."""
     where = os.path.relpath(P(base).top())
     return [
-        f"  python3 {os.path.join(here, 'build-cartridge.py')} -d {where} --init"
+        f"  python3 bin/build-cartridge.py -d {where} --init"
         f"    writes {SAMPLE_NAME}",
-        f"  python3 {os.path.join(here, 'read-conversion-config.py')} -d {where} --init"
+        f"  python3 bin/read-conversion-config.py -d {where} --init"
         "    writes conversion-sample.yaml",
     ]
 

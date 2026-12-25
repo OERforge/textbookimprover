@@ -2258,7 +2258,7 @@ def load_targets(base, allow_unknown, decks_only=False, pptx_decks=False,
         die(projectpaths.lines(
             f"{LEGACY_NAME} is the v0.1 configuration and is no longer read.",
             "  Split it into project.yaml, conversion.yaml and packaging.yaml:",
-            f"    python3 {os.path.dirname(HERE)}/util/migrate-config.py -d .",
+            "    python3 util/migrate-config.py -d .",
             "  It reports what it will do first with --dry-run, and never",
             "  changes the original."))
 
@@ -12527,8 +12527,7 @@ def package_book(base, every, built, project, passthrough, args, pages_by_dir=No
                                    f"{BOOK_HINT.get('source')}" if used else "")
                 + f". Edit it, {use_project_sample()}, and run again. The "
                 "conversion settings have a sample of their own: python3 "
-                f"{os.path.join(HERE, 'read-conversion-config.py')} -d . --init "
-                "writes conversion-sample.yaml.")
+                "bin/read-conversion-config.py -d . --init writes conversion-sample.yaml.")
         return unnamed
     # A book named in conversion.yaml alone, with nothing configuring
     # packaging, uses conversion alone: the manifest isn't asked for, so it

@@ -34788,6 +34788,34 @@ def check_pikepdf_missing():
     ]
 
 
+def check_commands_named():
+    """A message that gives a command names TextbookImprover's own program
+    by its path from TextbookImprover's folder (python3 bin/convert.py),
+    as other messages name a tool: none builds the command from the folder
+    the program is in, whose whole path differs on every computer and
+    tells whoever reads a run's output where TextbookImprover is
+    installed. Read in the sources of bin/, lib/, and util/."""
+    built = re.compile(r"""python3 ["']?\s*\+?\s*f?["']?\{?\s*(?:os\.path\.|HERE|here|ROOT|OWN)""")
+    found = []
+    for folder in ("bin", "lib", os.path.join("lib", "cnx"), "util"):
+        for name in sorted(os.listdir(os.path.join(ROOT, folder))):
+            if name.endswith(".py"):
+                with open(os.path.join(ROOT, folder, name), encoding="utf-8") as fh:
+                    found += [f"{folder}/{name}: {m.group(0)}" for m in built.finditer(fh.read())]
+    return [
+        ("the pattern finds a command built from the program's folder, in one string or two",
+         lambda: all(built.search(text) for text in (
+             'f"  python3 {os.path.join(here, \'x.py\')} -d ."',
+             '"own: python3 "\n    f"{os.path.join(HERE, \'x.py\')} -d . --init "',
+             'f"    python3 {os.path.dirname(HERE)}/util/x.py -d ."',
+             '"python3 " + os.path.join(ROOT, "x.py")'))
+         and not built.search('f"  python3 bin/x.py -d {where} --init"')),
+        ("no message in bin/, lib/, or util/ gives a command by the whole path of "
+         "TextbookImprover's folder",
+         lambda: not found or fail("; ".join(found[:5]))),
+    ]
+
+
 def check_browser_skip():
     """What a suite's skip adds where Playwright's Chromium doesn't start
     (tests/browserwhy.py): the variable that says where Playwright looked."""
@@ -35292,6 +35320,8 @@ GROUPS = [
     ("a check that needs pikepdf, where it isn't installed", check_pikepdf_missing),
     ("a skip for a browser that doesn't start, where a variable says where it's looked for",
      check_browser_skip),
+    ("a command a message gives, by the program's path from TextbookImprover's folder",
+     check_commands_named),
 ]
 
 

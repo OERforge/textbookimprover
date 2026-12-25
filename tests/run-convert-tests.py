@@ -283,8 +283,11 @@ def case_bare(work):
          lambda: result.returncode != 0
          and exists(work, "project-sample.yaml")
          and not exists(work, "packaging-sample.yaml")
-         and "--init    writes packaging-sample.yaml" in result.stderr
-         and "--init    writes conversion-sample.yaml" in result.stderr),
+         and "  python3 bin/build-cartridge.py -d . --init    writes packaging-sample.yaml"
+         in result.stderr
+         and "  python3 bin/read-conversion-config.py -d . --init    writes "
+             "conversion-sample.yaml" in result.stderr
+         and ROOT not in result.stderr and os.path.realpath(ROOT) not in result.stderr),
         ("the intermediates and the reports sit beside the sources",
          lambda: exists(work, "tables.filtered.json")
          and exists(work, "image-alt-missing.csv")
