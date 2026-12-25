@@ -1232,7 +1232,7 @@ def check(path):
         if kind == "markup":
             return markup(path)
     except Exception as exc:  # a file that can't be read is said, never a traceback
-        return [("", f"not read ({type(exc).__name__})", 1, "")]
+        return [("", unread(exc), 1, "")]
     return []
 
 
@@ -2161,6 +2161,26 @@ def _kind_of(name, kind):
     return kind or ("markup" if name.lower().endswith(".svg") else "pdf")
 
 
+# What's said of a file in place of what it holds, where the check can't
+# read it (unread).
+NO_PIKEPDF = "pikepdf, which reads a PDF, isn't installed"
+ENCRYPTED = "encrypted, which the check can't read"
+
+
+def unread(error):
+    """What's said of a file the check couldn't read for error: a PDF
+    without pikepdf, one that opens with a password alone, or any other."""
+    if isinstance(error, ImportError):
+        return NO_PIKEPDF
+    name = type(error).__name__
+    return ENCRYPTED if name == "PasswordError" else f"not read ({name})"
+
+
+def is_unread(what):
+    """Whether a finding is that a file wasn't read, and not what it holds."""
+    return what in (NO_PIKEPDF, ENCRYPTED) or what.startswith("not read (")
+
+
 def _left_in(name, data, kind=None):
     """What check still finds in a stripped file's bytes, or a PDF's path,
     [(what, count, example)], a link to another PDF beside it kept; kind,
@@ -2186,11 +2206,8 @@ def _found_in(name, data, kind=None):
     can't be read is a finding."""
     try:
         return _left_in(name, data, kind)
-    except ImportError:
-        return [("pikepdf, which reads a PDF, isn't installed", 1, "")]
     except Exception as exc:
-        return [("encrypted, which the check can't read" if type(exc).__name__
-                 == "PasswordError" else f"not read ({type(exc).__name__})", 1, "")]
+        return [(unread(exc), 1, "")]
 
 
 def check_folder(folder):

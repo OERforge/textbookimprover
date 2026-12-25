@@ -800,6 +800,42 @@ def kind_of(name, data):
     return None
 
 
+class Left(str):
+    """Said of a file, or of a part of one, that keeps what it came with,
+    among what went from others: its text, and why, in a few words, for a
+    line about several. By its class and not its words, since what went is
+    named by what the file calls it (a PNG's keyword, a PDF's key)."""
+
+    def __new__(cls, text, why):
+        self = super().__new__(cls, text)
+        self.why = why
+        return self
+
+
+def not_read(why):
+    return Left(f"not read ({why}); left as it is", f"not read: {why}")
+
+
+# Why a PDF keeps what it came with where pikepdf isn't installed.
+NO_PIKEPDF = "pikepdf isn't installed"
+
+
+def sort_rows(rows):
+    """strip_folder's rows as (the files something was taken out of, {why:
+    [each file, or part of one, that keeps what it came with]}), a file
+    with some of both in each."""
+    taken, left = set(), {}
+    for where, member, said in rows:
+        for what in said:
+            if not isinstance(what, Left):
+                taken.add(where)
+                continue
+            name = (f"{member} in " if member else "") + where
+            if name not in left.setdefault(what.why, []):
+                left[what.why].append(name)
+    return taken, left
+
+
 def strip(name, data, level="private", keep=()):
     """(the bytes the level leaves, what private or bare takes out) for a
     picture named name; at report the bytes are data and the list what
@@ -812,12 +848,12 @@ def strip(name, data, level="private", keep=()):
     try:
         if kind == "tiff":
             said = tiff_said(data)
-            return data, ([f"TIFF, not stripped: {', '.join(said)} left as it is"]
-                          if said else [])
+            return data, ([Left(f"TIFF, not stripped: {', '.join(said)} left as it is",
+                                "a TIFF, which isn't stripped")] if said else [])
         new, removed = {"jpeg": strip_jpeg, "png": strip_png, "gif": strip_gif,
                         "webp": strip_webp}[kind](data, working, keep)
     except (ValueError, struct.error, IndexError) as exc:
-        return data, [f"not read ({exc}); left as it is"]
+        return data, [not_read(exc)]
     return (data if level == "report" else new), removed
 
 
@@ -866,9 +902,11 @@ def strip_office_properties(name, data, level, keep):
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        return data, ["Office properties (not UTF-8); left as it is"]
+        return data, [Left("Office properties (not UTF-8); left as it is",
+                           "Office properties that aren't UTF-8")]
     if "<!DOCTYPE" in text or "<!ENTITY" in text:
-        return data, ["Office properties (with a document type); left as it is"]
+        return data, [Left("Office properties (with a document type); left as it is",
+                           "Office properties with a document type")]
     words = [str(k).lower() for k in keep or []]
     wanted = [entry for entry in OFFICE_REMOVED if not entry[2] or entry[2] not in words]
     if level == "bare":
@@ -930,9 +968,11 @@ def strip_odf_properties(name, data, level, keep):
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        return data, ["OpenDocument properties (not UTF-8); left as it is"]
+        return data, [Left("OpenDocument properties (not UTF-8); left as it is",
+                           "OpenDocument properties that aren't UTF-8")]
     if "<!DOCTYPE" in text or "<!ENTITY" in text:
-        return data, ["OpenDocument properties (with a document type); left as it is"]
+        return data, [Left("OpenDocument properties (with a document type); left as it is",
+                           "OpenDocument properties with a document type")]
     if name == "settings.xml":
         removed, changed = [], False
         for prefix in _prefixes(text, ODF_CONFIG):
@@ -1015,7 +1055,7 @@ def strip_zip(path, level, keep, own_dates=False):
     with zipfile.ZipFile(path) as archive:
         problem = zip_problem(archive.infolist())
         if problem:
-            return [("", [f"not read ({problem}); left as it is"])]
+            return [("", [not_read(problem)])]
         for info in archive.infolist():
             properties = (office and info.filename in OFFICE_PARTS) or (
                 odf and info.filename in ODF_PARTS)
@@ -1023,15 +1063,14 @@ def strip_zip(path, level, keep, own_dates=False):
             if info.is_dir() or not reads_member(path, info.filename):
                 continue
             if info.file_size > ZIP_MEMBER_MOST:
-                rows.append((info.filename, [f"not read (larger than {ZIP_MEMBER_MOST >> 30} "
-                                             "GB); left as it is"]))
+                rows.append((info.filename, [not_read(f"larger than {ZIP_MEMBER_MOST >> 30} GB")]))
                 continue
             data = bags.read_member(archive, info)
             if pdf:
                 try:
                     new, found = strip_pdf_bytes(data, level, keep)
                 except Exception as exc:  # a PDF that can't be read is left, and said
-                    new, found = data, [("", [f"not read ({type(exc).__name__}); left as it is"])]
+                    new, found = data, [("", [not_read(type(exc).__name__)])]
                 rows += [(info.filename + (f", {where}" if where else ""), removed)
                          for where, removed in found]
                 if new != data:
@@ -1200,15 +1239,15 @@ def _pdf_left(pdf):
     """Why a PDF is left as it is, or None: one that's encrypted, or
     signed, whose signature a rewrite would break."""
     if pdf.is_encrypted:
-        return "encrypted; left as it is"
+        return "encrypted"
     acroform = pdf.Root.get("/AcroForm")
     try:
         if acroform is not None and int(acroform.get("/SigFlags", 0)) & 1:
-            return "signed; left as it is"
+            return "signed"
     except (TypeError, ValueError):
         pass
     if "/Perms" in pdf.Root:
-        return "signed; left as it is"
+        return "signed"
     return None
 
 
@@ -1279,19 +1318,24 @@ def strip_pdf_bytes(data, level, keep, own=False):
     try:
         import pikepdf
     except ImportError:
-        return data, [("", ["not read (pikepdf isn't installed); left as it is"])]
+        return data, [("", [not_read(NO_PIKEPDF)])]
     working = "private" if level == "report" else level
-    with pikepdf.open(io.BytesIO(data)) as pdf:
+    try:
+        opened = pikepdf.open(io.BytesIO(data))
+    except pikepdf.PasswordError:
+        return data, [("", [not_read("encrypted, and opened with a password alone")])]
+    with opened as pdf:
         earlier = earlier_revisions(data, pdf.is_linearized)
         left = _pdf_left(pdf)
         if left:
+            why, left = left, f"{left}; left as it is"
             if earlier:
                 # A signature covers the bytes signed, and a later one is
                 # itself a revision: the file stays whole, and is said.
                 left += f"; it holds {_revisions_said(earlier)}, which a rewrite would drop"
             elif earlier is None:
                 left += f"; {UNCOUNTED}"
-            return data, [("", [left])]
+            return data, [("", [Left(left, why)])]
         rows, changed = strip_pdf_document(pdf, working, keep, own)
         if earlier:
             rows.append(("", [_revisions_said(earlier)]))
@@ -1340,7 +1384,7 @@ def strip_file(path, level="private", keep=(), own_dates=False, own_pdfs=False):
         if lower.endswith(".pdf"):
             return strip_pdf(path, level, keep, own_pdfs)
     except Exception as exc:  # a file that can't be read is left, and said
-        return [("", [f"not read ({type(exc).__name__}); left as it is"])]
+        return [("", [not_read(type(exc).__name__)])]
     return []
 
 

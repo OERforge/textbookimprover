@@ -1846,6 +1846,7 @@ def check_sourcestrip():
     import tempfile
     import zipfile
     import hashlib
+    import metastrip
     import sourcestrip
     try:
         from PIL import Image
@@ -1930,6 +1931,28 @@ def check_sourcestrip():
                                   "changes": {"../x": "y", "a" * 64: "b" * 64}}}, fh)
     planted_done = sourcestrip.apply(listed, marks, planted_work, os.path.join(planted, "orig"),
                                      os.path.join(planted, "sidecars"))
+    # A deck holding a photograph and a TIFF, one stripped and one left,
+    # and a PNG whose own keyword is the words said of a file that's left.
+    mixed = os.path.join(top, "mixed")
+    os.makedirs(os.path.join(mixed, "src"))
+    tiff = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(tiff, "TIFF", tiffinfo={271: "Canon"})
+    with zipfile.ZipFile(os.path.join(mixed, "src", "deck.pptx"), "w") as z:
+        z.writestr("ppt/media/image1.jpg", second)
+        z.writestr("ppt/media/image2.tiff", tiff.getvalue())
+    from PIL import PngImagePlugin
+    text = PngImagePlugin.PngInfo()
+    text.add_text("left as it is", "x")
+    Image.new("RGB", (8, 8)).save(os.path.join(mixed, "src", "named.png"), pnginfo=text)
+    mixed_done = sourcestrip.strip_sources(
+        os.path.join(mixed, "src"), os.path.join(mixed, "orig"), os.path.join(mixed, "sidecars"),
+        os.path.join(mixed, "work"), "private", [])
+    with open(os.path.join(mixed, "again.pptx"), "wb") as fh, \
+            open(os.path.join(mixed, "orig", "deck.pptx"), "rb") as original:
+        fh.write(original.read())
+    os.replace(os.path.join(mixed, "again.pptx"), os.path.join(mixed, "src", "deck.pptx"))
+    os.replace(os.path.join(mixed, "orig", "named.png"), os.path.join(mixed, "src", "named.png"))
+    sorted_rows = metastrip.sort_rows(metastrip.strip_folder(os.path.join(mixed, "src")))
     return [
         ("a photograph's serial number and position taken out, its pixels and rights kept",
          lambda: b"SN98765" not in stripped and b"CC BY 4.0 Ana" in stripped
@@ -1970,6 +1993,15 @@ def check_sourcestrip():
         ("a copy the sandboxed part made a link never read back, the source left",
          lambda: read(planted, "src", "photo.jpg") == first and planted_done["files"] == []
          and planted_done["left"] and not os.path.exists(os.path.join(planted, "orig"))),
+        ("a file with one part stripped and another left is said to be both, and a file isn't "
+         "taken for one left by a keyword of its own",
+         lambda: [f for f, _ in mixed_done["files"]] == ["deck.pptx", "named.png"]
+         and [f for f, _ in mixed_done["left"]] == ["deck.pptx"]
+         and mixed_done["left"][0][1].startswith("ppt/media/image2.tiff: TIFF, not stripped: ")),
+        ("and so in an output's folder, the part named",
+         lambda: sorted_rows == ({"deck.pptx", "named.png"}, {
+             "a TIFF, which isn't stripped": ["ppt/media/image2.tiff in deck.pptx"]})
+         or print("   ", sorted_rows)),
         ("an original kept already, the same, kept once, and a different one beside it",
          lambda: same == os.path.join(originals, "img", "photo.jpg")
          and beside == os.path.join(originals, "img", "photo.jpg") + ".2"),

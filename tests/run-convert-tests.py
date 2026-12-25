@@ -3322,6 +3322,101 @@ def case_active_content_kinds(work):
          or fail(archive_stopped.stderr[-800:])),
     ]
 
+def case_metadata_left(work):
+    """A file whose metadata the run can't take out isn't counted with
+    those it was taken out of, but named in a warning with why
+    (metastrip.Left): a signed PDF, one that's encrypted, one that opens
+    with a password alone, and a TIFF; and, where pikepdf can't be
+    imported, every PDF, with how to install it. A run that strips the
+    sources says the same of them. What a PDF can do besides be read is
+    then said to be unread, not found, by a run at allow, and by one that
+    stops at refuse or strip."""
+    try:
+        import pikepdf
+        from PIL import Image
+    except ImportError:
+        return [("metadata left where it was", lambda: pdftext.skip_pikepdf(
+            "a run's word on a PDF it can't strip") if pdftext.pikepdf is None
+            else print("  skip  no Pillow (python3-pil)") or True)]
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+    names = ["plain", "signed", "locked", "secret"]
+    for name in names:
+        pdf = pikepdf.new()
+        pdf.add_blank_page()
+        pdf.docinfo["/Creator"] = "An Editor 1.0"
+        if name == "signed":
+            pdf.Root["/AcroForm"] = pikepdf.Dictionary(SigFlags=3, Fields=pikepdf.Array())
+        locked = {"locked": "", "secret": "user"}.get(name)
+        pdf.save(os.path.join(sources, name + ".pdf"), **({} if locked is None else {
+            "encryption": pikepdf.Encryption(owner="owner", user=locked)}))
+    Image.new("RGB", (8, 8)).save(os.path.join(sources, "scan.tif"), tiffinfo={271: "Canon"})
+    with open(os.path.join(sources, "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\n" + " ".join(f"[{n}]({n}.pdf)" for n in names) + " [s](scan.tif)\n")
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.left\n  version: '1'\n  title: Left\n"
+                 "  license: CC-BY-4.0\n  parts:\n    book: {kind: book}\n")
+    # In place of pikepdf, one that can't be imported.
+    blocked = os.path.join(work, "blocked")
+    os.makedirs(blocked)
+    with open(os.path.join(blocked, "pikepdf.py"), "w", encoding="utf-8") as fh:
+        fh.write("raise ImportError('hidden by the suite')\n")
+
+    def build(*arguments, without=False):
+        env = dict(os.environ, **({"PYTHONPATH": blocked} if without else {}))
+        done = subprocess.run([sys.executable, os.path.join(BIN, "convert.py"), "-d", work,
+                               "--rebuild", *arguments], capture_output=True, text=True, env=env)
+        return done, (done.stdout + done.stderr).splitlines()
+
+    def warned(lines, begins):
+        found = [line for line in lines if line.startswith(begins)]
+        return found[0] if len(found) == 1 else ""
+    report = "output/reports/book/metadata-stripped.csv"
+    left, unread = "WARNING: html: metadata can't be taken out of ", "WARNING: 4 of the part's files"
+    install = "Install pikepdf (sudo apt install python3-pikepdf, or pip install pikepdf)"
+    done, said = build()
+    none, none_said = build(without=True)
+    stripped, stripped_said = build("--strip-sources", without=True)
+    refused, _ = build("--active-content", "refuse", without=True)
+    at_strip, _ = build("--active-content", "strip", without=True)
+    return [
+        ("a run counts only the file it took metadata out of",
+         lambda: done.returncode == 0
+         and f"html: metadata taken out of 1 file(s) ({report})." in said or fail(said)),
+        ("and warns, once, of each it couldn't, with why",
+         lambda: warned(said, left).startswith(left + "4 file(s), so anything in each ")
+         and all(words in warned(said, left) for words in (
+             "locked.pdf (encrypted); ", "scan.tif (a TIFF, which isn't stripped); ",
+             "secret.pdf (not read: encrypted, and opened with a password alone); ",
+             f"signed.pdf (signed). {report} lists them."))
+         and "plain.pdf" not in warned(said, left) and install not in warned(said, left)
+         or fail(said)),
+        ("without pikepdf it says it took metadata out of nothing, and names every PDF and how "
+         "to install it",
+         lambda: none.returncode == 0
+         and not any("metadata taken out of" in line for line in none_said)
+         and left + "5 file(s)" in warned(none_said, left)
+         and "locked.pdf, plain.pdf, secret.pdf, signed.pdf (not read: pikepdf isn't installed)"
+         in warned(none_said, left) and install in warned(none_said, left) or fail(none_said)),
+        ("and that the PDFs weren't read for what they can do, not that they hold any",
+         lambda: "plain.pdf, " in warned(none_said, unread)
+         and "(pikepdf, which reads a PDF, isn't installed)" in warned(none_said, unread)
+         and install in warned(none_said, unread)
+         and not any("hold what a document can do" in line for line in none_said)
+         or fail(none_said)),
+        ("--strip-sources without it says nothing was taken out, and why",
+         lambda: "--strip-sources: nothing was taken out of the part's files at private."
+         in stripped_said and "NOTE: --strip-sources: src/book/plain.pdf: not read (pikepdf "
+         "isn't installed); left as it is." in stripped_said or fail(stripped_said)),
+        ("a run at refuse, and one at strip, stops at the PDFs without it, naming pikepdf",
+         lambda: all(run.returncode != 0 and "ImportError" not in run.stderr and all(
+             words in warned(run.stderr.splitlines(), f"--active-content {level}: 4 of ")
+             for words in ("or can't be read to tell", "plain.pdf", install))
+                     for level, run in (("refuse", refused), ("strip", at_strip)))
+         or fail(refused.stderr + at_strip.stderr)),
+    ]
+
+
 def case_metadata_strip(work):
     """A photograph's metadata taken out of every output, its source left
     alone (project.strip_metadata): the HTML target's copy, the EPUB's,
@@ -20614,6 +20709,7 @@ CASES = [
     ("the book's identifiers in the cartridge", case_identified_cartridge),
     ("the part's files Windows marks as downloaded, listed", case_downloaded_sources),
     ("a picture's metadata taken out of the outputs", case_metadata_strip),
+    ("metadata a run can't take out", case_metadata_left),
     ("a part's own files stripped with --strip-sources", case_strip_sources),
     ("a never-packed project's first run", case_source_metadata_first_run),
     ("a strip's work folder a link into the sources", case_strip_work_links),

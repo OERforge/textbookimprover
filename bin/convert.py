@@ -759,12 +759,13 @@ def refuse_active_target(target, folder):
     for _, _, what, _, _ in rows:
         if what not in kinds:
             kinds.append(what)
-    die(f"{ACTIVE_OPTION['refuse']}: {len(named)} of {target.name}'s files hold what can run as "
-        "they're read (" + ", ".join(kinds[:4]) + "): " + ", ".join(named[:6])
+    die(f"{ACTIVE_OPTION['refuse']}: {len(named)} of {target.name}'s files hold what can run "
+        "as they're read, or can't be read to tell (" + ", ".join(kinds[:4]) + "): " + ", ".join(named[:6])
         + (", ..." if len(named) > 6 else "") + ". A page's raw LaTeX can put it in a PDF the "
         "run makes, and so can a link to a run: or file: address, which LaTeX writes as an "
         "action, and a page's raw Office markup in a Word or PowerPoint file: take it out of "
-        f"the page's source. {target.name} wasn't put in place.")
+        f"the page's source. {target.name} wasn't put in place."
+        + pikepdf_wanted(activecontent.NO_PIKEPDF in kinds))
 
 
 def strip_active_target(target, folder):
@@ -820,9 +821,11 @@ def strip_active_target(target, folder):
         named = [where + (f" ({member})" if member else "") + f": {why}"
                  for where, member, why in left]
         die(f"{ACTIVE_OPTION['strip']}: {len(named)} of {target.name}'s files hold what can run "
-            "as they're read and can't be stripped: " + "; ".join(named[:6])
+            "as they're read, or can't be read to tell, and can't be stripped: "
+            + "; ".join(named[:6])
             + ("; ..." if len(named) > 6 else "") + ". Take it out of each, or leave the file "
-            f"out of the book. {target.name} wasn't put in place.")
+            f"out of the book. {target.name} wasn't put in place."
+            + pikepdf_wanted(any("pikepdf" in why for _where, _member, why in left)))
 
 
 def strip_target(target, folder):
@@ -831,7 +834,7 @@ def strip_target(target, folder):
     files and inside the EPUBs, Office files, cartridges, and PDFs it
     holds, a Word or PowerPoint target's own dates kept; what went is the
     part's metadata-stripped.csv, written again with each target, and said
-    in one line."""
+    in one line, and what couldn't be taken out of, in a warning."""
     import metastrip
     level, keep = STRIP
     # A Word file or a deck's PowerPoint file a writer made here is dated
@@ -851,11 +854,33 @@ def strip_target(target, folder):
         writer = sidecars.csv_writer(fh)
         writer.writerow(["Target", "File", "Inside", "Level", "Taken out"])
         writer.writerows(STRIPPED)
-    if rows:
+    taken, left = metastrip.sort_rows(rows)
+    shown = os.path.relpath(report, target.base)
+    if taken:
         verb = "would be taken out at private" if level == "report" else "taken out"
-        files = len({where for where, _member, _removed in rows})
-        say(f"{target.name}: metadata {verb} of {files} file(s) "
-            f"({os.path.relpath(report, target.base)}).")
+        say(f"{target.name}: metadata {verb} of {len(taken)} file(s) ({shown}).")
+    if left:
+        count = len({where for where, _member, said in rows
+                     if any(isinstance(what, metastrip.Left) for what in said)})
+        say(f"WARNING: {target.name}: metadata can't be taken out of {count} file(s), so anything "
+            f"in each of who made it, when, and with what is still there: {by_reason(left)}. "
+            f"{shown} lists them."
+            + pikepdf_wanted(any(metastrip.NO_PIKEPDF in why for why in left)))
+
+
+def by_reason(files):
+    """{why: [name]} in a message's words, no more than six of either."""
+    said = [", ".join(names[:6]) + (f", and {len(names) - 6} more" if len(names) > 6 else "")
+            + f" ({why})" for why, names in list(files.items())[:6]]
+    return "; ".join(said) + ("; ..." if len(files) > 6 else "")
+
+
+def pikepdf_wanted(wanted=True):
+    """What to do, after a message about PDFs pikepdf would have read, or
+    nothing where it isn't why. The next run builds again what a target
+    built without it, since a stamp holds its version (lib/stamps.py)."""
+    return (" Install pikepdf (sudo apt install python3-pikepdf, or pip install pikepdf) and "
+            "run again." if wanted else "")
 
 
 def record_stop(program, code, why):
@@ -1534,7 +1559,8 @@ def strip_sources(base, part, level, run=None):
         say(f"--strip-sources: metadata taken out of {len(done['files'])} of the part's files at "
             f"{level}, each original kept in originals/{part}/ and what went in {record}.")
     else:
-        say(f"--strip-sources: nothing to take out of the part's files at {level}.")
+        say("--strip-sources: nothing " + ("was taken" if done["left"] else "to take")
+            + f" out of the part's files at {level}.")
     if done["marks"]:
         say(f"--strip-sources: {len(done['marks'])} mark(s) of a download "
             f"(name:Zone.Identifier) moved to originals/{part}/, each in {record}.")
@@ -1617,13 +1643,27 @@ def report_active_content(base, part):
             note_active(row[0] + (f", {row[1]}" if row[1] else ""), [(row[2], row[3], row[4])],
                         stopped=True)
         die(f"{ACTIVE_OPTION[ACTIVE]}: "
-            f"{len(named)} of the part's files hold what can run as they're read ("
+            f"{len(named)} of the part's files hold what can run as they're read, or "
+            "can't be read to tell ("
             + ", ".join(what[:4]) + "): " + ", ".join(named[:6])
             + (", ..." if len(named) > 6 else "") + f" ({os.path.relpath(report, top)}). "
             + ("Take it out of each, or leave the file out of the book. "
                if ACTIVE == "refuse" else "The run copies these as they are and can't take "
                "it out of them: take it out of each, or leave the file out of the book. ")
-            + "Nothing was converted.")
+            + "Nothing was converted."
+            + pikepdf_wanted(activecontent.NO_PIKEPDF in what))
+    left = {}
+    for where, _inside, what, *_ in rows:
+        if activecontent.is_unread(what) and where not in left.setdefault(what, []):
+            left[what].append(where)
+    if left:
+        say(f"WARNING: {len({name for names in left.values() for name in names})} of the part's "
+            "files can't be read to tell whether they hold macros, scripts, actions, or "
+            f"embedded objects: {by_reason(left)}. {os.path.relpath(report, top)} lists them."
+            + pikepdf_wanted(activecontent.NO_PIKEPDF in left))
+    files = len({row[0] for row in rows if not activecontent.is_unread(row[2])})
+    if not files:
+        return
     say(f"NOTE: {files} of the part's files hold what a document can do besides be read: "
         "macros, scripts, actions, or embedded objects"
         + (f", {internet} of them downloaded from the internet" if internet else "")

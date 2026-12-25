@@ -145,7 +145,7 @@ A run removes embedded private metadata from every file it writes, at the level 
 
 The test book contained no other file types. For those, the [configuration page](configuration.md#what-a-pictures-file-says-about-its-people) states the following, which was not tested for this page: a PNG, GIF, or WebP picture is treated as a JPEG is; an OpenDocument file loses its last editor, printer, editing count and time, template, dates, and the program that saved it, and keeps its author; a PDF copied from the sources keeps its title, subject, keywords, and author, and of its XMP its title, language, rights, and PDF/UA and PDF/A identification; and a PDF that the run builds keeps the metadata the run gave it.
 
-Each item removed is recorded as a row of `metadata-stripped.csv` in `output/reports/<part>/`, identified by target and file. At `report`, the rows list what `private` would remove.
+Each item removed is recorded as a row of `metadata-stripped.csv` in `output/reports/<part>/`, identified by target and file. At `report`, the rows list what `private` would remove. A file that keeps its metadata because it can't be stripped (one that's encrypted or signed, a TIFF, or any PDF where pikepdf isn't installed) has a row that says why, and the run names it in a warning.
 
 Two consequences follow:
 

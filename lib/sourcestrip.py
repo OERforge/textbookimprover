@@ -301,6 +301,9 @@ def strip_copies(work):
         with open(path, "rb") as fh:
             after = fh.read()
         result[name] = {"said": [[member, list(removed)] for member, removed in said],
+                        "left": [(f"{member}: " if member else "") + what
+                                 for member, removed in said for what in removed
+                                 if isinstance(what, metastrip.Left)],
                         "changes": picture_changes(before, after, name) if after != before
                         else {}}
     with open(os.path.join(work, RESULT), "w", encoding="utf-8") as fh:
@@ -327,12 +330,20 @@ def _said(entry):
     return said, changes
 
 
+def _left(entry):
+    """What the sandboxed program says a copy keeps (metastrip.Left), as
+    text."""
+    left = entry.get("left") if isinstance(entry, dict) else None
+    return [_text(what) for what in left[:50]] if isinstance(left, list) else []
+
+
 def apply(listed, marks, work, originals, sidecar_folder, under=None):
     """Outside the sandbox: each copy the strip changed put in its
     source's place, the original kept in originals first; each mark of a
     download moved there; the sidecars' keys of a changed picture given
     the new one's; each change a row of the record. A dict of what was
-    done: "files" [(path, what went)], "left" [(path, why)], "marks"
+    done: "files" [(path, what went)], "left" [(path, why)], a file in
+    both where a part of it keeps what it came with, "marks"
     [path], "keys" [(sidecar, old, new)], "unkeyed" [sidecar]. work is
     taken away after, held under under (prepare)."""
     if os.path.lexists(originals) and (os.path.islink(originals)
@@ -353,13 +364,13 @@ def apply(listed, marks, work, originals, sidecar_folder, under=None):
         after = read_regular(os.path.join(copies, name), copies, copy_most(path))
         with open(path, "rb") as fh:
             before = fh.read()
-        not_read = [w for _m, removed in said for w in removed if "left as it is" in w]
         if after is None:
             left.append((below, "not stripped: its copy couldn't be read back"))
             continue
+        kept = _left(result.get(name))
+        if kept:
+            left.append((below, kept[0] + (f" (and {len(kept) - 1} more)" if kept[1:] else "")))
         if after == before:
-            if not_read:
-                left.append((below, not_read[0]))
             continue
         keep(path, below, originals)
         put(path, after)
