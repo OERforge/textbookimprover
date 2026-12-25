@@ -1601,6 +1601,30 @@ def outside_links(folder, part=None):
     return found
 
 
+def links_in_copy(folder, copy):
+    """Each link in copy, made of folder with its links kept, that leads
+    back into folder made to lead to the copy's own file, by a relative
+    path. A link written with the folder's whole path, or one that goes
+    out of the folder and in again (../book/figures), leads to the
+    original from the copy, or nowhere: what's then written into the copy
+    was written into the book's own file, or, where the sandbox keeps
+    that from being written, ended the run. One that leads elsewhere is
+    left as it is: outside_links has refused it, or it was asked for."""
+    top, own = os.path.realpath(folder), os.path.realpath(copy)
+    for here, dirs, names in os.walk(own):
+        for name in names + dirs:
+            path = os.path.join(here, name)
+            if not os.path.islink(path):
+                continue
+            real = os.path.realpath(os.path.join(top, os.path.relpath(path, own)))
+            if real != top and not real.startswith(top.rstrip(os.sep) + os.sep):
+                continue
+            wanted = os.path.normpath(os.path.join(own, os.path.relpath(real, top)))
+            if os.path.realpath(path) != wanted:
+                os.unlink(path)
+                os.symlink(os.path.relpath(wanted, here), path)
+
+
 def clean_output(folder, nothing="Nothing was converted."):
     """Empty the project's output/ for --clean, all but its marker and
     the lock this run holds, and say how many things were in it. Only an

@@ -7594,6 +7594,62 @@ def case_pdf_copy(work):
     ]
 
 
+def case_pdf_linked_files(work):
+    """A LaTeX book some of whose files are links to others of its own,
+    written with their whole paths, or by a path out of the folder and in
+    again: its PDF is built, with the target's cover, from the copy's own
+    files, and the book's are as they were. The copy's links had led to
+    the originals, so the copy LaTeX builds was written over them, or, in
+    the sandbox, where the sources can't be written, ended the run."""
+    why = why_no_tex("no lualatex or latexmk for the PDF target", "lualatex", "latexmk")
+    if why:
+        return [("a LaTeX book of linked files builds its PDF from the copy's own",
+                 lambda: skip(why))]
+    project(work)
+    os.makedirs(place(work, "kept", "parts"))
+    texts = {("kept", "master.txt"): "\\documentclass{article}\n\\title{Notes}\n"
+             "\\begin{document}\nMasterwords.\n\\input{parts/one}\n\\input{two}\n"
+             "\\end{document}\n",
+             ("kept", "parts", "one.tex"): "Partwords \\\\ broken.\n",
+             ("kept", "two.txt"): "Twowords.\n\n\\begin{tabular}{ll}\nA & B\\\\\n1 & 2\n"
+                                  "\\end{tabular}\n"}
+    for names, text in texts.items():
+        with open(place(work, *names), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    sources = into(work)
+    os.symlink(os.path.join(os.path.realpath(sources), "kept", "master.txt"),
+               place(work, "notes.tex"))
+    os.symlink(os.path.join(os.path.realpath(sources), "kept", "parts"), place(work, "parts"))
+    os.symlink(os.path.join("..", os.path.basename(sources), "kept", "two.txt"),
+               place(work, "two.tex"))
+    png(os.path.join(work, "cover.png"), (0, 0, 128))
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  pdf:\n    format: pdf\n    cover:\n      image: cover.png\n"
+                 "      alt: Coverwords\n")
+    done = convert(work, top=("cover.png",))
+    pdf = place(work, "pdf", "book.pdf")
+
+    def words():
+        if not shutil.which("pdftotext"):
+            return skip("no pdftotext to read the PDF with")
+        text = subprocess.run(["pdftotext", pdf, "-"], capture_output=True, text=True).stdout
+        return all(word in text for word in ("Masterwords", "Partwords", "Twowords"))
+
+    def kept():
+        for names, text in texts.items():
+            with open(place(work, *names), encoding="utf-8") as fh:
+                if fh.read() != text:
+                    return False
+        return sorted(os.listdir(sources)) == ["kept", "notes.tex", "parts", "two.tex"]
+    return [
+        ("a LaTeX book whose master, folder, and chapter are links to its own files, by "
+         "whole paths, builds its PDF",
+         lambda: done.returncode == 0 and os.path.exists(pdf)),
+        ("with the words of each", words),
+        ("and its own files are as they were, none written over and none added", kept),
+    ]
+
+
 def case_other_masters(work):
     """The book's other masters go into the copy too: each with the files
     only it reaches, and, tagged, made to build with LuaLaTeX: luatex85
@@ -11749,6 +11805,7 @@ CASES = [("a LaTeX book", case_book),
           case_caption_notes),
          ("the AAA page's measure of its lines", case_line_measure),
          ("the PDF build's copy of the book", case_pdf_copy),
+         ("the PDF of a book whose files are links to its own", case_pdf_linked_files),
          ("the rc files latexmk reads", case_latexmk_rc_files),
          ("the book's other masters", case_other_masters),
          ("calls of the book's macros for an image, as the review found them",

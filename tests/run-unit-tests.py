@@ -1591,6 +1591,60 @@ def check_reads():
     ]
 
 
+def check_links_in_copy():
+    """A copy of a folder made with its links kept (projectpaths
+    .links_in_copy, for the one LaTeX builds a book's PDF from): each link
+    that leads to a file of the folder's leads to the copy's, however it
+    was written, so that writing into the copy writes nothing of the
+    folder's; a link inside the copy already is left as it was written,
+    and so is one that leads elsewhere."""
+    import projectpaths
+    work = scratch("copied-links-")
+    book, copy = os.path.join(work, "book"), os.path.join(work, "out", "copy")
+    for name in ("real/one.tex", "real/two.tex", "deep/er/three.tex"):
+        os.makedirs(os.path.dirname(os.path.join(book, name)), exist_ok=True)
+        with open(os.path.join(book, name), "w", encoding="utf-8") as fh:
+            fh.write(name)
+    elsewhere = os.path.join(work, "elsewhere.txt")
+    with open(elsewhere, "w", encoding="utf-8") as fh:
+        fh.write("elsewhere")
+    whole = os.path.join(book, "real", "one.tex")
+    links = {"whole.tex": whole, "beside.tex": "./real/one.tex",
+             "deep/er/again.tex": "../../../book/real/two.tex", "chain.tex": "whole.tex",
+             "folder": os.path.join(book, "real"), "deep/up": "..",
+             "top": book, "nowhere.tex": os.path.join(book, "gone.tex"), "away.txt": elsewhere}
+    for name, target in links.items():
+        os.symlink(target, os.path.join(book, name))
+    shutil.copytree(book, copy, symlinks=True)
+    projectpaths.links_in_copy(book, copy)
+    real = os.path.realpath(copy)
+    led = {name: os.path.realpath(os.path.join(copy, name)) for name in links}
+    for name in ("whole.tex", "deep/er/again.tex", "folder/one.tex", "top/deep/er/three.tex"):
+        with open(os.path.join(copy, name), "w", encoding="utf-8") as fh:
+            fh.write("written")
+    kept = {}
+    for name in ("real/one.tex", "real/two.tex", "deep/er/three.tex"):
+        with open(os.path.join(book, name), encoding="utf-8") as fh:
+            kept[name] = fh.read()
+    return [
+        ("a link by the folder's whole path, out of it and in again, to a folder, to the top, "
+         "or to a link leads to the copy's own",
+         lambda: led == {
+             "whole.tex": os.path.join(real, "real", "one.tex"),
+             "beside.tex": os.path.join(real, "real", "one.tex"),
+             "deep/er/again.tex": os.path.join(real, "real", "two.tex"),
+             "chain.tex": os.path.join(real, "real", "one.tex"),
+             "folder": os.path.join(real, "real"), "deep/up": real, "top": real,
+             "nowhere.tex": os.path.join(real, "gone.tex"),
+             "away.txt": os.path.realpath(elsewhere)} or fail(str(led))),
+        ("one that did already is as it was written",
+         lambda: os.readlink(os.path.join(copy, "beside.tex")) == "./real/one.tex"
+         and os.readlink(os.path.join(copy, "deep", "up")) == ".."),
+        ("what's written through them is the copy's, and the folder's files are as they were",
+         lambda: all(text == name for name, text in kept.items()) or fail(str(kept))),
+    ]
+
+
 def check_licenses():
     """lib/licenses.py: a Creative Commons license by its deed's name and
     address, CC0 too, and another license, or a port of 4.0, which has
@@ -34992,6 +35046,7 @@ GROUPS = [
     ("the rule for a name that becomes a folder or a file", check_naming_rule),
     ("a target's stamp, the five digests of what it's built from", check_stamps),
     ("what a part may read, and the links that lead out of it", check_reads),
+    ("the links of a book's copy, led to the copy's files", check_links_in_copy),
     ("the files a run writes outside the sandbox, through no link", check_own_writes),
     ("where an unpacker writes what an archive names", check_unpacker_paths),
     ("a project of its settings alone laid out, or stopped where it can't be",

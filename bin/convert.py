@@ -8420,7 +8420,7 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
     # --trust-latexmkrc says the book's own is wanted; latexmk is given -norc
     # besides, so it reads none of the rc files it would look for. A link
     # among the sources leads inside them, or the run has stopped
-    # (projectpaths.outside_links), so the copy's links find their copies.
+    # (projectpaths.outside_links), and the copy's lead to its own files.
     rc = latexmkrc_files(P(base).sources())
     if rc and not LATEXMKRC:
         say(f"NOTE: src/{PART}/{rc[0]} isn't read: latexmk would run it as a program. "
@@ -8432,6 +8432,7 @@ def latex_book_pdf(target, base, latex_parts, paths, work, language, project, ta
                 or (n in LATEXMKRC_NAMES and not LATEXMKRC) or n == "__MACOSX"
                 or os.path.abspath(os.path.join(directory, n)) in outputs]
     shutil.copytree(P(base).sources(), build, ignore=leave_out, symlinks=True)
+    projectpaths.links_in_copy(P(base).sources(), build)
 
     resolved_html = {}
     html_json = os.path.join(work, "table-headers-html.json")
