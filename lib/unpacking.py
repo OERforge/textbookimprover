@@ -41,6 +41,11 @@ FLAT_SOURCES = (".docx", ".md", ".html", ".adoc", ".asciidoc", ".tex", ".pptx", 
                 ".ppt", ".key")
 
 
+# The head of a record made again, the first one gone, beside sources that
+# aren't what the settings unpack to now.
+MADE_AGAIN = "made again"
+
+
 def record_path(out, part):
     """Where the record of what a part was unpacked to is kept."""
     return P(out).top("output", "work", "unpacked", part + ".txt")
@@ -120,7 +125,10 @@ def part_folders(folder, nothing="Nothing was converted."):
 def write_record(out, part, unpacker, options, source, folder=None):
     """Record what a part's upstream file was unpacked to: each file of
     the part's sources (or of folder, a fresh unpacking elsewhere) and
-    its hash, under the unpacker, its options, and the file it read."""
+    its hash, under the unpacker, its options, the file it read, and,
+    where that's a repository's commit as fetched, the commit. A record
+    of folder that isn't what the part's sources hold says it was made
+    again (MADE_AGAIN): what those were unpacked from isn't known."""
     path = record_path(out, part)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     found = hashes(folder or P(out).sources(part))
@@ -130,6 +138,14 @@ def write_record(out, part, unpacker, options, source, folder=None):
              "# unpacker: " + str(unpacker or ""),
              "# options: " + " ".join(options or ()),
              "# from: " + str(source or "")]
+    if str(source or "").startswith("output/"):
+        import fetchsettings
+        top = P(out).top()
+        if os.path.join(top, *source.split("/")) == fetchsettings.fetched_folder(top, part):
+            commit = fetchsettings.fetched_commit(top, part)
+            lines += ["# commit: " + commit] if commit else []
+    if folder and found != hashes(P(out).sources(part)):
+        lines.append(f"# {MADE_AGAIN}: from the settings, beside sources that differ")
     lines += [f"{digest}  {name}" for name, digest in sorted(found.items())]
     with projectpaths.open_below(P(out).top(), path, encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
@@ -153,6 +169,27 @@ def read_record(out, part):
             digest, name = line.split("  ", 1)
             found[name] = digest
     return head, found
+
+
+def unpacked_otherwise(head, options, commit):
+    """(what a part was unpacked by, what its settings name now), each a
+    list of phrases, where a record's head and the settings differ in the
+    commit or in the options; two empty lists where they don't. A record
+    that gives no commit says nothing of one. The order of the options
+    doesn't count, nor does --update-exercises, which a run leaves out."""
+    was, now = [], []
+    then = head.get("commit") or ""
+    if commit and then != commit and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", then):
+        was.append(f"from the commit {then[:12]}")
+        now.append(f"the commit {commit[:12]}")
+
+    def given(words):
+        return [word for word in words.split() if word != "--update-exercises"]
+    before, asked = given(head.get("options", "")), given(" ".join(options))
+    if sorted(before) != sorted(asked):
+        was.append("with " + (" ".join(before) or "no options"))
+        now.append(" ".join(asked) or "no options")
+    return was, now
 
 
 def changed(recorded, now):

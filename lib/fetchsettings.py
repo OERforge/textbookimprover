@@ -236,6 +236,9 @@ def contents_digest(files):
 # files, fetched by bin/fetch-project.py, and its record.
 FETCHED = ("output", "work", "fetched")
 
+# A commit's full hash.
+COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
 
 def fetched_folder(top, part):
     """Where a part's repository is fetched to: output/work/fetched/<part>/."""
@@ -246,17 +249,31 @@ def fetched_record(top, part):
     return os.path.join(top, *FETCHED, part + ".yaml")
 
 
-def repository_current(top, part, address, commit):
-    """Whether output/work/fetched/<part>/ holds address's commit, as its
-    record says."""
+def _fetched(top, part):
+    """What the record of a part's fetch says, a dict, or None where the
+    fetch isn't there, or can't be read."""
     record = fetched_record(top, part)
     if not os.path.isfile(record) or os.path.islink(record) \
             or not os.path.isdir(fetched_folder(top, part)) \
             or os.path.islink(fetched_folder(top, part)):
-        return False
+        return None
     try:
         said = projectarchive.read_yaml(record, "a fetch's record")
     except projectarchive.Problem:
-        return False
-    return isinstance(said, dict) and said.get("address") == address \
+        return None
+    return said if isinstance(said, dict) else None
+
+
+def fetched_commit(top, part):
+    """The commit output/work/fetched/<part>/ holds, as its record says,
+    or None."""
+    commit = (_fetched(top, part) or {}).get("commit")
+    return commit if isinstance(commit, str) and COMMIT.fullmatch(commit) else None
+
+
+def repository_current(top, part, address, commit):
+    """Whether output/work/fetched/<part>/ holds address's commit, as its
+    record says."""
+    said = _fetched(top, part)
+    return said is not None and said.get("address") == address \
         and said.get("commit") == commit

@@ -4907,6 +4907,7 @@ def case_book_of_a_fetched_repository(work):
     # One option alone, written without a list, is a list of one.
     settings(one, "--book=tiny-first")
     asked = fetch(one)
+    kept, still = run(one), held(one)
     shutil.rmtree(os.path.join(one, "src", "book"))
     os.makedirs(os.path.join(one, "src", "book"))
     other, first = run(one), held(one)
@@ -4938,6 +4939,12 @@ def case_book_of_a_fetched_repository(work):
          lambda: "# options: --book=tiny-second\n" in recorded and again[0] == 0
          and "no longer matches" not in again[1] and recorded_again == recorded
          or fail((recorded, again))),
+        ("with the other book named, a run warns that the part was unpacked with the first, "
+         "which it leaves there and builds",
+         lambda: kept[0] == 0 and still == second
+         and "WARNING: src/book/ was unpacked with --book=tiny-second, and project.yaml now "
+             "names --book=tiny-first (project.parts.book.from)" in kept[1]
+         and "was unpacked with" not in other[1] or fail(kept)),
         ("with the other book named, and the part's folder emptied, the other is unpacked, "
          "from the commit there already",
          lambda: asked[0] == 0 and "Nothing to fetch" in asked[1] and other[0] == 0

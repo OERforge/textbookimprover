@@ -1427,7 +1427,8 @@ def case_from(work):
         ("with the record gone it's made again from the upstream file, and the answer is "
          "the same",
          lambda: "    mine.txt" in relisted[1] and "    a.html" in relisted[1]
-         and record_again == recorded),
+         and re.sub(r"(?m)^# made again: .*\n", "", record_again) == recorded
+         and record_again != recorded),
         ("a from that is a link out of the project, one into output/, and one that isn't "
          "there each stop the run, naming the setting",
          lambda: by_link[0] != 0 and "project.parts.book.from" in by_link[1]
@@ -1453,6 +1454,187 @@ def case_from(work):
          and os.path.exists(os.path.join(zipped, "src", "book", "one.md"))
          and os.path.exists(os.path.join(zipped, "output", "html", "one.html"))
          and "# unpacker: archive" in read(zipped, "output", "work", "unpacked", "book.txt")),
+    ]
+
+
+def case_from_changed(work):
+    """A part whose settings name other options, or another commit, than
+    its sources were unpacked by: nothing is unpacked over them, and each
+    run warns, naming both, until the folder is emptied or the setting is
+    put back. The commit's files are put where fetch-project.py lays them
+    out, with its record; case_from_address fetches some."""
+    os.makedirs(work)
+    unpacked = os.path.join("output", "work", "unpacked", "book.txt")
+
+    def project(name, source):
+        folder = os.path.join(work, name)
+        os.makedirs(os.path.join(folder, "upstream"))
+        with open(os.path.join(folder, "conversion.yaml"), "w") as fh:
+            fh.write("targets:\n  html:\n    format: html\n")
+        settings(folder, source)
+        return folder
+
+    def settings(folder, source):
+        with open(os.path.join(folder, "project.yaml"), "w") as fh:
+            fh.write("project:\n  identifier: a-book\n  title: A Book\n  parts:\n"
+                     "    book:\n      kind: book\n      from:\n"
+                     + "".join(f"        {line}\n" for line in source))
+
+    def convert(folder, *arguments):
+        done = tool("convert.py", "-d", folder, "--quick", "--quiet", *arguments)
+        return done.returncode, done.stdout + done.stderr
+
+    def empty(folder):
+        shutil.rmtree(os.path.join(folder, "src", "book"))
+        os.makedirs(os.path.join(folder, "src", "book"))
+
+    def warned(done):
+        """The warning, or None; more than one is a fault."""
+        found = [line for line in done[1].splitlines()
+                 if line.startswith("WARNING: src/book/ was unpacked ")]
+        return found[0] if len(found) == 1 else fail(found) if found else None
+
+    # Options, of an upstream file.
+    file = ["file: upstream/course.imscc", "unpacker: cartridge"]
+    linked = file + ["options: [--linked-documents]"]
+    course = project("course", file)
+    with zipfile.ZipFile(os.path.join(course, "upstream", "course.imscc"), "w") as z:
+        z.writestr("imsmanifest.xml", SMALL_CARTRIDGE)
+        z.writestr("a.html", "<html><head><title>Page A</title></head>"
+                             "<body><p>A page.</p></body></html>")
+    first = convert(course)
+    recorded = read(course, unpacked)
+    settings(course, linked)
+    pages = listing(os.path.join(course, "src", "book"))
+    options = convert(course)
+    options_left = listing(os.path.join(course, "src", "book")) == pages \
+        and read(course, unpacked) == recorded
+    with open(os.path.join(course, "src", "book", "a.html"), "a") as fh:
+        fh.write("<!-- corrected -->\n")
+    corrected = convert(course, "--check-only")
+    status = convert(course, "--src-status")
+    settings(course, file)
+    put_back = convert(course)
+    # The record gone while the settings name the other options: made
+    # again from them, it says nothing of what the pages came from.
+    settings(course, linked)
+    os.remove(os.path.join(course, unpacked))
+    made_again = convert(course)
+    again_record = read(course, unpacked)
+    settings(course, file)
+    back_after = convert(course)
+    settings(course, linked)
+    empty(course)
+    emptied = convert(course)
+    settled = convert(course)
+
+    # A repository's commit.
+    commits = ["1" * 40, "2" * 40]
+
+    def lay_out(folder, commit):
+        fetched = os.path.join(folder, "output", "work", "fetched")
+        if os.path.isdir(os.path.join(fetched, "book")):
+            shutil.rmtree(os.path.join(fetched, "book"))
+        for name, text in {"_config.yml": "title: S\n",
+                           "one.md": f"---\ntitle: One\n---\n\nAt {commit[:4]}.\n"}.items():
+            os.makedirs(os.path.join(fetched, "book"), exist_ok=True)
+            with open(os.path.join(fetched, "book", name), "w") as fh:
+                fh.write(text)
+        with open(os.path.join(fetched, "book.yaml"), "w") as fh:
+            fh.write(f"address: https://example.org/s.git\ncommit: '{commit}'\n")
+        with open(os.path.join(folder, "output", ".textbookimprover"), "w") as fh:
+            fh.write("Made by a run.\n")
+
+    def at(commit):
+        return ["address: https://example.org/s.git", f'commit: "{commit}"']
+
+    site = project("site", at(commits[0]))
+    lay_out(site, commits[0])
+    site_first = convert(site)
+    site_record = read(site, unpacked)
+    settings(site, at(commits[1]))
+    unfetched = convert(site)
+    lay_out(site, commits[1])
+    moved = convert(site)
+    page = read(site, "src", "book", "one.md")
+    # A record that names no commit, or something that isn't one, says
+    # nothing of it.
+    silent = []
+    for line in ("", "# commit: ERROR: not a commit\n"):
+        with open(os.path.join(site, unpacked), "w") as fh:
+            fh.write(site_record.replace(f"# commit: {commits[0]}\n", line))
+        silent.append(convert(site))
+    # The record gone too, and the commit named not the one there: made
+    # from the wrong one, it would say the pages match the commit named.
+    lay_out(site, commits[0])
+    os.remove(os.path.join(site, unpacked))
+    neither = convert(site)
+    neither_record = os.path.exists(os.path.join(site, unpacked))
+    lay_out(site, commits[1])
+    empty(site)
+    unpacked_later = convert(site)
+
+    import unpacking
+    both = unpacking.unpacked_otherwise(
+        {"options": "--book=one --no-boxes", "commit": commits[0]}, ["--book=two"], commits[1])
+    same = unpacking.unpacked_otherwise(
+        {"options": "--book=one --no-boxes", "commit": commits[0]},
+        ["--no-boxes", "--update-exercises", "--book=one"], commits[0])
+    return [
+        ("options changed since a part was unpacked: a run warns, naming what it was unpacked "
+         "with and what project.yaml names, leaves the folder and the record as they were, "
+         "and builds",
+         lambda: first[0] == 0 and warned(first) is None and options[0] == 0 and options_left
+         and "was unpacked with no options, and project.yaml now names --linked-documents "
+             "(project.parts.book.from)" in warned(options)
+         and "unchanged since" in warned(options)
+         and "empty src/book/, keeping the folder itself, and run again." in warned(options)
+         or fail(first[1] + options[1])),
+        ("and with a page corrected, counts what emptying the folder would lose, a check-only "
+         "run too; --src-status warns and lists it",
+         lambda: "0 file(s) added, 1 changed, 0 removed since" in warned(corrected)
+         and "goes with it" in warned(corrected) and "no longer matches" not in corrected[1]
+         and warned(status) and "against what it was unpacked to:" in status[1]
+         and "    a.html" in status[1] and "file for file" not in status[1]
+         or fail(corrected[1] + status[1])),
+        ("the setting put back, the warning is gone, and the correction is counted as before",
+         lambda: warned(put_back) is None and "no longer matches" in put_back[1]
+         or fail(put_back[1])),
+        ("a record made again beside pages that differ says so, and nothing is said on its "
+         "word of what they were unpacked with",
+         lambda: "# made again: " in again_record and "# options: --linked-documents\n"
+         in again_record and warned(made_again) is None and warned(back_after) is None
+         and "0 file(s) added, 1 changed, 0 removed" in back_after[1]
+         or fail(again_record + made_again[1] + back_after[1])),
+        ("the folder emptied, the part is unpacked with the options named, and nothing is "
+         "said after",
+         lambda: "unpacked into src/book/" in emptied[1] and settled[0] == 0
+         and warned(settled) is None and "no longer matches" not in settled[1]
+         or fail(emptied[1] + settled[1])),
+        ("the record names the commit a repository's files were fetched at, and with another "
+         "named, a run warns, before it's fetched, saying to, and after",
+         lambda: site_first[0] == 0 and f"# commit: {commits[0]}\n" in site_record
+         and all("was unpacked from the commit 111111111111, and project.yaml now names the "
+                 "commit 222222222222" in warned(done) and done[0] == 0
+                 for done in (unfetched, moved))
+         and "fetch the commit with bin/fetch-project.py, then empty" in warned(unfetched)
+         and "fetch-project.py" not in warned(moved) and "At 1111" in page
+         or fail(site_first[1] + unfetched[1] + moved[1])),
+        ("a record that names no commit, or something else for one, is said nothing of",
+         lambda: all(done[0] == 0 and warned(done) is None and "not a commit" not in done[1]
+                     for done in silent) or fail(silent)),
+        ("with the record gone and another commit fetched than the one named, none is made "
+         "from it, and the run says why",
+         lambda: neither[0] == 0 and not neither_record
+         and "doesn't hold the commit project.yaml names" in neither[1] or fail(neither[1])),
+        ("emptied, the part is unpacked from the commit named, which its record names",
+         lambda: unpacked_later[0] == 0 and "At 2222" in read(site, "src", "book", "one.md")
+         and f"# commit: {commits[1]}\n" in read(site, unpacked) or fail(unpacked_later[1])),
+        ("both changed are said together, and options in another order, or "
+         "--update-exercises, which a run leaves out, aren't a change",
+         lambda: both == (["from the commit 111111111111", "with --book=one --no-boxes"],
+                          ["the commit 222222222222", "--book=two"])
+         and same == ([], []) or fail((both, same))),
     ]
 
 
@@ -1734,6 +1916,7 @@ CASES = [
     ("packages and sites that can't be read whole", case_unread),
     ("an unpacker writing a part of a project", case_part),
     ("a run unpacking a part's upstream file", case_from),
+    ("a part's options or commit changed since it was unpacked", case_from_changed),
     ("a part fetched by its repository's address and commit", case_from_address),
 ]
 

@@ -1954,12 +1954,35 @@ def outline_problem(base, passthrough):
     return None
 
 
+def named_commit(base, part):
+    """The commit a part's from names, and whether it's the one
+    bin/fetch-project.py fetched: (None, True) for a part whose from
+    names no repository."""
+    import fetchsettings
+    named = part_setting(base, part, "from")
+    if not isinstance(named, dict) or "address" not in named:
+        return None, True
+    commit = str(named["commit"])
+    return commit, fetchsettings.repository_current(
+        os.path.realpath(P(base).top()), part, str(named["address"]), commit)
+
+
+def say_changed(found):
+    """The files added, changed, and removed, listed (--src-status)."""
+    for label, names in zip(("added", "changed", "removed"), found):
+        say(f"  {label}: {len(names)}")
+        for one in names:
+            say(f"    {one}")
+
+
 def unpack_upstream(base, part, check_only=False, status=False, empty_only=False):
     """A part's upstream file and its sources. Into a part's folder that
     holds nothing, the file is unpacked, and what it held is recorded;
     one that holds its sources already is compared with the record, made
     again from the file when it's gone, and the run says when the folder
-    no longer matches. With status, what was added, changed, and removed
+    no longer matches, and warns when it was unpacked from another commit
+    or with other options than project.yaml names now, since nothing is
+    unpacked over it. With status, what was added, changed, and removed
     is listed and the run ends (--src-status). Where the upstream file
     isn't there and the folder holds the sources, as in an archive packed
     without it, the folder is read as it is. With empty_only, a folder
@@ -1979,10 +2002,38 @@ def unpack_upstream(base, part, check_only=False, status=False, empty_only=False
     held = [n for n in os.listdir(sources)] if os.path.isdir(sources) else []
     if held and empty_only:
         return
+    commit, fetched = named_commit(base, part)
+    record = unpacking.read_record(base, part) if held else None
+    was, now = unpacking.unpacked_otherwise(record[0], upstream[3], commit) if record \
+        else ([], [])
+    if was and unpacking.MADE_AGAIN in record[0]:
+        # It says what other settings unpack to, and not what the folder
+        # was unpacked by: it's made once more, for these.
+        record, was = None, []
+    if was:
+        found = unpacking.changed(record[1], unpacking.hashes(sources))
+        say(f"WARNING: {where} was unpacked {' and '.join(was)}, and {PROJECT_NAME} now names "
+            f"{' and '.join(now)} (project.parts.{part}.from). The run reads the folder as it "
+            "is, "
+            + ("with {} file(s) added, {} changed, {} removed since{}".format(
+                *map(len, found), "" if status else " (--src-status lists them)")
+               if any(found) else "unchanged since")
+            + ". To unpack it again, "
+            + ("" if fetched else "fetch the commit with bin/fetch-project.py, then ")
+            + f"empty {where}, keeping the folder itself, and run again"
+            + ("; what was added or changed there goes with it." if any(found) else "."))
+        if status and any(found):
+            say(f"{where} against what it was unpacked to:")
+            say_changed(found)
+        return
     if held and not os.path.exists(upstream[1]):
         say(f"{name} isn't in the project, so {where} is read as it is, its files the part's "
             "own" + (": nothing to compare them with." if status else
                      " (a project archive records the file without holding it)."))
+        return
+    if held and record is None and not fetched:
+        say(f"{name} doesn't hold the commit {PROJECT_NAME} names, which bin/fetch-project.py "
+            f"fetches, so {where} is read as it is, with nothing to compare it with.")
         return
     if not held:
         if status:
@@ -1999,7 +2050,6 @@ def unpack_upstream(base, part, check_only=False, status=False, empty_only=False
             + (f" {report} lists what it held that wasn't written."
                if report else ""))
         return
-    record = unpacking.read_record(base, part)
     if record is None:
         work = projectpaths.mkdtemp(prefix="unpacked-again-")
         try:
@@ -2016,10 +2066,7 @@ def unpack_upstream(base, part, check_only=False, status=False, empty_only=False
                 "could be deleted and unpacked again by the next run.")
         else:
             say(f"{where} against what {name} unpacks to:")
-            for label, names in (("added", added), ("changed", changed), ("removed", removed)):
-                say(f"  {label}: {len(names)}")
-                for one in names:
-                    say(f"    {one}")
+            say_changed((added, changed, removed))
             if not (changed or removed):
                 say(f"What {name} held is all there, unchanged; the added files are the "
                     "project's own.")
