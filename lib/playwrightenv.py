@@ -15,15 +15,22 @@ tests/run-all.sh puts the environment first on the PATH for its run,
 asking this file, run as a program, which it is.
 
 The environment is looked for in PLACES, in the home folder. ~/venv is a
-common name, so one found is used only if it holds Playwright and PyYAML,
-which a run can't start without, and its Python is of this Python's
-release: a run under another, as for the oldest supported, stays under
-it. And it's code that runs, so it's used only if it's the person's own
-or root's, isn't open for anyone to write in, and doesn't hold the
-project.
+common name, so one found is used only if it holds Playwright, PyYAML,
+which a run can't start without, and each other of PACKAGES that this
+Python has, since a run without one leaves something out (without
+pikepdf, a PDF's metadata), and its Python is of this Python's release: a
+run under another, as for the oldest supported, stays under it. And it's
+code that runs, so it's used only if it's the person's own or root's,
+isn't open for anyone to write in, and neither holds a file or folder the
+program is given nor is in one: a book from elsewhere, extracted or
+cloned as ~/venv or into the home folder itself, could hold a Python of
+its own. One with Playwright that isn't used is said, with why.
 TEXTBOOKIMPROVER_VENV names one kept elsewhere, of any release, and set
 to nothing has none looked for. No setting of a project's names one: a
 project from elsewhere could name a Python of its own.
+
+A program looks once, and nothing it starts looks again: the output check
+a run starts is given the run's pages, and not the project they're in.
 
 Copyright 2026 Robert Szarka
 
@@ -52,7 +59,10 @@ VARIABLE = "TEXTBOOKIMPROVER_VENV"
 # does.
 PLACES = ("~/venv", "~/.local/opt/textbookimprover-venv")
 NEEDS = ("playwright", "yaml")
-# What an environment's Python is asked: its release, and which of NEEDS
+# The packages from elsewhere that the programs import where they're
+# installed (docs/installation.md).
+PACKAGES = ("html5lib", "lxml", "PIL", "pikepdf", "pypdf")
+# What an environment's Python is asked: its release, and which of these
 # it finds. The current folder is taken off its path, so that a folder
 # there of either name isn't one.
 ASK = """import sys
@@ -70,20 +80,19 @@ def python_in(folder):
     return os.path.join(folder, "bin", "python3")
 
 
-def environ(**changed):
+def environ():
     """The environment variables its Python is started with: these without
     PYTHONHOME, which activating one takes away too."""
-    return {name: value for name, value in dict(os.environ, **changed).items()
-            if name != "PYTHONHOME"}
+    return {name: value for name, value in os.environ.items() if name != "PYTHONHOME"}
 
 
 def ask(folder):
     """What the environment in folder says of itself, as a list of words,
     its release first; [] where it can't be asked."""
     try:
-        done = subprocess.run([python_in(folder), "-c", ASK, *NEEDS], stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60,
-                              env=environ())
+        done = subprocess.run([python_in(folder), "-c", ASK, *NEEDS, *PACKAGES],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=60, env=environ())
     except (OSError, subprocess.TimeoutExpired):
         return []
     return done.stdout.decode("utf-8", "replace").split()
@@ -103,17 +112,47 @@ def trusted(folder):
         return False
 
 
-def holds(folder, path):
-    folder, path = os.path.realpath(folder), os.path.realpath(path)
-    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+def beside(folder, path):
+    """Whether folder holds path or path holds folder, each as it's named
+    and as its links lead."""
+    def ways(one):
+        return {os.path.abspath(one), os.path.realpath(one)}
+    return any(os.path.commonpath([a, b]) in (a, b) for a in ways(folder) for b in ways(path))
 
 
-def find(project=None):
+def lacking(has):
+    """The packages this Python has, or a run can't start without, that an
+    environment that says it has these (ask) lacks."""
+    return [name for name in NEEDS + PACKAGES if name not in has
+            and (name in NEEDS or importlib.util.find_spec(name) is not None)]
+
+
+def unfit(folder, given):
+    """Why the environment in folder isn't used, None where it is, or ""
+    where it has no Playwright, so that there's nothing to say of it."""
+    if not trusted(folder):
+        return "it's someone else's, or open for anyone to write in"
+    if any(beside(folder, path) for path in given):
+        return ("it holds what this was given, or is in it, so its programs could have come "
+                "with the book")
+    has = ask(folder)
+    if "playwright" not in has:
+        return ""
+    release = "%d.%d" % sys.version_info[:2]
+    if has[0] != release:
+        return f"its Python is {has[0]}, and this one is {release}"
+    missing = lacking(has)
+    return f"it has no {' and no '.join(missing)}, which this Python has" if missing else None
+
+
+def find(given=(), notes=None):
     """(folder, name): the environment to use where this Python has no
     Playwright, and how a message names it; (None, None) where this Python
-    has it, or there's none to use. project is the folder of the book's
-    that a program is given, if it is. Raises Unusable for one the
-    variable names that can't be used."""
+    has it, or there's none to use. given: the files and folders the
+    program was given. notes: a list, given a line for each environment
+    that isn't used and one for what a named one lacks. Raises Unusable
+    for one the variable names that can't be used."""
+    notes = [] if notes is None else notes
     if importlib.util.find_spec("playwright") is not None:
         return None, None
     named = os.environ.get(VARIABLE)
@@ -121,65 +160,80 @@ def find(project=None):
         if not named.strip():
             return None, None
         folder = os.path.abspath(os.path.expanduser(named))
-        has = ask(folder)
+        name, has = f"the virtual environment {VARIABLE} names", ask(folder)
         if not has:
             raise Unusable(f"{VARIABLE} names a folder with no Python that runs "
                            "(bin/python3): it's to name the virtual environment "
                            "Playwright is in")
-        missing = [name for name in NEEDS if name not in has]
+        missing = [need for need in NEEDS if need not in has]
         if missing:
-            raise Unusable(f"the virtual environment {VARIABLE} names has no "
-                           f"{' and no '.join(missing)}")
-        return folder, f"the virtual environment {VARIABLE} names"
-    release = "%d.%d" % sys.version_info[:2]
+            raise Unusable(f"{name} has no {' and no '.join(missing)}")
+        missing = lacking(has)
+        if missing:
+            notes.append(f"WARNING: {name} has no {' and no '.join(missing)}, which this "
+                         "Python has, so what needs it is left out.")
+        return folder, name
     for place in PLACES:
         folder = os.path.expanduser(place)
-        if (os.path.isabs(folder) and trusted(folder)
-                and not (project and holds(folder, project))
-                and ask(folder) == [release, *NEEDS]):
+        if not os.path.isabs(folder) or not os.path.lexists(python_in(folder)):
+            continue
+        why = unfit(folder, given)
+        if why is None:
             return folder, f"the virtual environment at {place}"
+        if why:
+            notes.append(f"NOTE: the virtual environment at {place} isn't used: {why}. "
+                         f"{VARIABLE} names one to use all the same.")
     return None, None
 
 
-def restart(program, arguments=None, project=None, say=print):
+def restart(program, arguments=None, given=(), say=print):
     """Start this program again under the environment's Python, with the
     arguments it was given, where this Python has no Playwright and there
     is one; otherwise return. program is the program's own __file__: one
     that's imported, as a check does, isn't started again. arguments is
-    sys.argv as the program was started, where it has changed since.
-    Called before the program has written anything or started another."""
+    sys.argv as the program was started, where it has changed since;
+    given is find's. Called before the program has written anything or
+    started another."""
     if os.path.realpath(sys.argv[0]) != os.path.realpath(program):
         return
+    notes = []
     try:
-        folder, name = find(project)
+        folder, name = find(given, notes)
     except Unusable as why:
-        # Said once, not again by the output check a run starts.
-        os.environ[VARIABLE] = ""
-        say(f"WARNING: {why}, so --wcag runs without Playwright.")
-        return
+        folder = None
+        notes.append(f"WARNING: {why}, so --wcag runs without Playwright.")
+    # Nothing the program starts looks for an environment again, found or
+    # not: it isn't told what this one was given.
+    os.environ[VARIABLE] = ""
+    for line in notes:
+        say(line)
     if folder is None:
         return
     say(f"--wcag: running under {name}, which has Playwright.")
     sys.stdout.flush()
     sys.stderr.flush()
     # The options Python itself was given go along (sys.orig_argv, Python
-    # 3.10 on). Nothing the program starts looks for an environment again.
-    given = getattr(sys, "orig_argv", None)
-    arguments = (given[1:] if given else
+    # 3.10 on).
+    started = getattr(sys, "orig_argv", None)
+    arguments = (started[1:] if started else
                  (["-I"] if sys.flags.isolated else []) + (arguments or sys.argv))
     python = python_in(folder)
     try:
-        os.execve(python, [python, *arguments], environ(**{VARIABLE: ""}))
+        os.execve(python, [python, *arguments], environ())
     except OSError as exc:
         say(f"WARNING: {name} couldn't be started ({exc.strerror}), so --wcag runs "
             "without Playwright.")
 
 
 if __name__ == "__main__":
-    # For run-all.sh: the environment's folder, or nothing.
+    # For run-all.sh: the environment's folder, or nothing, and to
+    # standard error what's said of one.
+    said = []
     try:
-        found, _ = find()
+        found, _ = find(notes=said)
     except Unusable as why:
         sys.exit(f"{why}.")
+    for note in said:
+        print(note, file=sys.stderr)
     if found:
         print(found)

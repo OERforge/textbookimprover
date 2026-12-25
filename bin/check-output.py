@@ -137,9 +137,6 @@ def main():
                              "page or the PDF has there (an element's markup, a link's "
                              "address), where each rule's are otherwise counted in one")
     args = parser.parse_args()
-    # --wcag's browser is in a virtual environment (lib/playwrightenv.py).
-    if args.wcag and not args.quick:
-        playwrightenv.restart(__file__)
     projectpaths.name_from_project()
 
     pages = list(args.pages)
@@ -151,6 +148,9 @@ def main():
                     line = line[:-len(".filtered.json")] + ".html"
                 if line:
                     pages.append(line)
+    # --wcag's browser is in a virtual environment (lib/playwrightenv.py).
+    if args.wcag and not args.quick:
+        playwrightenv.restart(__file__, given=[*pages, *args.epub, *args.pdf, *args.pptx])
     pages = [p for p in pages if os.path.exists(p)]
 
     documents = None

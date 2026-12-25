@@ -387,7 +387,7 @@ def main():
     args = parser.parse_args()
     # --wcag's browser is in a virtual environment (lib/playwrightenv.py).
     if args.wcag and not args.quick:
-        playwrightenv.restart(__file__)
+        playwrightenv.restart(__file__, given=args.paths)
     # The limits first, so that reading files from anyone, here and in
     # every program the audit starts (Pandoc, the validators, a browser),
     # is held to them, as a run's is (lib/limits.py).
