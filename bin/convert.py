@@ -11394,8 +11394,8 @@ def main():
     # --wcag's browser is in a virtual environment, whose Python the whole
     # run is to have (lib/playwrightenv.py); the run in the sandbox has it.
     if args.wcag and not args.quick and not os.environ.get(sandbox.INSIDE):
-        playwrightenv.restart(__file__, started,
-                              [args.dir or os.getcwd()] + ([archive] if archive else []), say)
+        playwrightenv.restart(__file__, started, [args.dir or os.getcwd()] + [
+            given for given in (archive, args.into) if given], say)
     # One moment for the whole run, given to every program it starts as
     # SOURCE_DATE_EPOCH: the person's, or the run's start, so its outputs
     # are dated alike (lib/tiversion.py).

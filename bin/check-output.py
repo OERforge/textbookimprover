@@ -150,7 +150,12 @@ def main():
                     pages.append(line)
     # --wcag's browser is in a virtual environment (lib/playwrightenv.py).
     if args.wcag and not args.quick:
-        playwrightenv.restart(__file__, given=[*pages, *args.epub, *args.pdf, *args.pptx])
+        # Every file it's given, those it reads a list or a page's document
+        # from and the one it writes its report to among them: one of them
+        # in an environment's folder says the folder may be a book's.
+        playwrightenv.restart(__file__, given=[
+            *pages, *args.epub, *args.pdf, *args.pptx,
+            *filter(None, (args.pages_file, args.documents, args.report))])
     pages = [p for p in pages if os.path.exists(p)]
 
     documents = None

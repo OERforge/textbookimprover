@@ -31,6 +31,9 @@ project from elsewhere could name a Python of its own.
 
 A program looks once, and nothing it starts looks again: the output check
 a run starts is given the run's pages, and not the project they're in.
+What a program is given is every file and folder its options name, one it
+only reads a list from or writes a report into among them: a path in an
+environment's folder says the folder isn't only an environment.
 
 Copyright 2026 Robert Szarka
 

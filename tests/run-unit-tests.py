@@ -35348,6 +35348,31 @@ def check_playwright_env():
                     return fail(repr(got))
         return True
 
+    def helpers():
+        """Given a file in the environment's folder only to read a list of
+        pages or a page's document from, or to write a report or an
+        audit's files to, or a folder there to extract an archive into:
+        never, though the pages are elsewhere."""
+        homes(documented=both)
+        inside = os.path.join(documented, "a book")
+        os.makedirs(inside)
+        listed, documents = (os.path.join(inside, name) for name in ("pages.txt", "d.json"))
+        with open(listed, "w", encoding="utf-8") as fh:
+            fh.write("/a page.html\n")
+        with open(documents, "w", encoding="utf-8") as fh:
+            fh.write("{}\n")
+        got = {}
+        for name, options in (
+                ("check-output.py", ["--pages", listed]),
+                ("check-output.py", ["/a page", "--documents", documents]),
+                ("check-output.py", ["/a page", "--report", os.path.join(inside, "r.csv")]),
+                ("audit.py", ["/a page", "-o", os.path.join(inside, "audit")]),
+                ("convert.py", ["-d", "/a book", "--into", os.path.join(inside, "new")])):
+            path = os.path.join(os.path.dirname(HERE), "bin", name)
+            got[(name, *options)] = started(
+                [sys.executable, hides, path, *options, "--wcag"])[2]
+        return not any(got.values()) or fail(repr(got))
+
     def goes_on():
         homes(documented=both)
         off = restarted(TEXTBOOKIMPROVER_VENV="")
@@ -35420,6 +35445,8 @@ def check_playwright_env():
         ("a program starts itself again under it, with its arguments, and once", starts_again),
         ("convert.py, check-output.py, and audit.py do with --wcag, but not with --quick beside "
          "it or without it, nor given what the environment holds", programs),
+        ("nor given a file there only for a list of pages, a page's document, a report, or "
+         "an audit's files, or a folder there to extract into", helpers),
         ("a program goes on under its own Python where that has Playwright, where the "
          "environment holds the book or is in its folder, which is said, and, with a warning, "
          "where the one named can't be used, and what it starts doesn't look again", goes_on),
