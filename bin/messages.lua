@@ -8,9 +8,10 @@
 -- came after a line break in a name was a line of its own, as if the
 -- filter had said it (measured, 2026-12-23). So each control character
 -- but a tab is written as its escape, \x1b, and so are a line break,
--- \x0a, and the characters that show text in another order, \u202e: the
--- ones lib/projectpaths.py's shown and lines write so in what the
--- programs say.
+-- \x0a, the characters that show text in another order, \u202e, and
+-- those that draw nothing where they can hold words no one sees,
+-- \U000e0041: the ones lib/projectpaths.py's shown and lines write so in
+-- what the programs say.
 --
 -- Copyright 2026 Robert Szarka
 --
@@ -31,22 +32,54 @@ local M = {}
 
 local function byte(c) return ('\\x%02x'):format(c:byte()) end
 
+-- The characters always shown as their escapes, first and last of each
+-- range, in order: projectpaths._CONTROLS', and a line break.
+local SHOWN = { {0x0, 0x8}, {0xa, 0x1f}, {0x7f, 0x9f}, {0x2028, 0x202e},
+                {0x2066, 0x2069}, {0xe0000, 0xe0fff} }
+-- Those that draw nothing, shown so where three or more stand together:
+-- projectpaths._UNSEEN's.
+local UNSEEN = { {0xad, 0xad}, {0x34f, 0x34f}, {0x61c, 0x61c}, {0x115f, 0x1160},
+                 {0x17b4, 0x17b5}, {0x180b, 0x180f}, {0x200b, 0x200f},
+                 {0x2060, 0x2065}, {0x206a, 0x206f}, {0x3164, 0x3164},
+                 {0xfe00, 0xfe0f}, {0xfeff, 0xfeff}, {0xffa0, 0xffa0},
+                 {0xfff0, 0xfffb}, {0x1bca0, 0x1bca3}, {0x1d173, 0x1d17a} }
+
+local function among(code, ranges)
+  for _, range in ipairs(ranges) do
+    if code <= range[2] then return code >= range[1] end
+  end
+  return false
+end
+
+local function escape(code)
+  return (code < 0x100 and '\\x%02x' or code < 0x10000 and '\\u%04x' or '\\U%08x'):format(code)
+end
+
 function M.one_line(text)
   if not utf8.len(text) then
     -- Not UTF-8, a file name's undecodable bytes among the rest: each
     -- byte that isn't ASCII, since which are a character's isn't told.
     text = text:gsub('[\128-\255]', byte)
   end
-  text = text:gsub('[\0-\8\10-\31\127]', byte)
-  text = text:gsub('\194([\128-\159])', byte)
-  -- U+2028 to U+202E, and U+2066 to U+2069.
-  text = text:gsub('\226\128([\168-\174])', function(c)
-    return ('\\u%04x'):format(0x2000 + c:byte() - 128)
-  end)
-  text = text:gsub('\226\129([\166-\169])', function(c)
-    return ('\\u%04x'):format(0x2040 + c:byte() - 128)
-  end)
-  return text
+  if not text:find('[\0-\8\10-\31\127-\255]') then return text end
+  local said, unseen = {}, {}
+  local function ended()
+    if #unseen == 0 then return end
+    for _, code in ipairs(unseen) do
+      said[#said + 1] = #unseen > 2 and escape(code) or utf8.char(code)
+    end
+    unseen = {}
+  end
+  for _, code in utf8.codes(text) do
+    if among(code, UNSEEN) then
+      unseen[#unseen + 1] = code
+    else
+      ended()
+      said[#said + 1] = among(code, SHOWN) and escape(code) or utf8.char(code)
+    end
+  end
+  ended()
+  return table.concat(said)
 end
 
 function M.say(text)

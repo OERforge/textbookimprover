@@ -644,14 +644,26 @@ NAMED_FROM = "TEXTBOOKIMPROVER_NAMED_FROM"
 # text after them on a screen; the line and paragraph separators; and the
 # surrogates Python reads a file name's undecodable bytes as, which a
 # stream would write back as those bytes (0x9b is C1's control sequence
-# introducer) or stop on.
+# introducer) or stop on. And what draws nothing where it can hold words
+# no one sees, which a program that reads the message does, a coding
+# assistant among them: Unicode's tags, a letter each, with the
+# variation selectors beside them, 240 of the 256 that can stand for a
+# byte each (U+E0000 to U+E0FFF); and any other character that draws
+# nothing (_UNSEEN) where three or more stand together. One or two are
+# left as they are, for words need them: a zero-width non-joiner in
+# Persian, and the selector and the joiner side by side in an emoji.
+# bin/messages.lua has the same rule for what a filter says.
+_UNSEEN = ("\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2060-\u2065"
+           "\u206a-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\U0001bca0-\U0001bca3"
+           "\U0001d173-\U0001d17a")
 _CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069"
-                       "\ud800-\udfff]")
+                       "\ud800-\udfff\U000e0000-\U000e0fff]|[" + _UNSEEN + "]{3,}")
 
 
 def _escape(match):
-    code = ord(match.group())
-    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+    return "".join(f"\\x{code:02x}" if code < 0x100 else
+                   f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}"
+                   for code in map(ord, match.group()))
 
 
 def shown(text):
@@ -661,8 +673,10 @@ def shown(text):
     as \\udc9b), so that a file's name, a page's words, or a program's
     output can't move the cursor, color the screen, set a terminal's
     title, reach a terminal that lets a sequence fill the clipboard, or
-    show its letters in another order than they're in. A message's stream
-    writes a line break so too, unless it's the program's own (lines)."""
+    show its letters in another order than they're in; and so that they
+    can't hold words a person doesn't see, in characters that draw nothing
+    (a tag as \\U000e0041; _UNSEEN). A message's stream writes a line break
+    so too, unless it's the program's own (lines)."""
     return _CONTROLS.sub(_escape, text)
 
 

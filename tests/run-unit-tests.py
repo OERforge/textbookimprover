@@ -17707,7 +17707,12 @@ def check_named_from_project():
             first[folder + "/" + name] = bool(main) and asked in main.group(1)
     # A bidirectional embedding, override, or isolate in a file of the
     # code or the docs shows the text after it in another order than a
-    # program reads it; one that's meant is written as its escape.
+    # program reads it, and a tag, or three characters in a row that draw
+    # nothing, can hold words no one who reads the file sees; one that's
+    # meant is written as its escape.
+    import projectpaths
+    unseen = re.compile("[\u202a-\u202e\u2066-\u2069\U000e0000-\U000e0fff]|["
+                        + projectpaths._UNSEEN + "]{3,}")
     hidden = []
     for folder in ("bin", "lib", "util", "tests", "docs"):
         for where, _dirs, names in os.walk(os.path.join(ROOT, folder)):
@@ -17720,14 +17725,14 @@ def check_named_from_project():
                         text = fh.read()
                 except (OSError, UnicodeDecodeError):
                     continue
-                if re.search("[\u202a-\u202e\u2066-\u2069]", text):
+                if unseen.search(text):
                     hidden.append(os.path.relpath(os.path.join(where, name), ROOT))
     with open(os.path.join(ROOT, "lib", "unpacking.py"), encoding="utf-8") as fh:
         users["unpacking.py"] = "projectpaths.name_from_project(" in fh.read()
     shutil.rmtree(work, ignore_errors=True)
     return [
         ("no file of the code or the docs holds a bidirectional embedding, override, or "
-         "isolate but as its escape",
+         "isolate, a tag, or a run of characters that draw nothing, but as its escape",
          lambda: not hidden or fail(str(sorted(hidden)))),
         ("a file of the project's is named from the project's folder, on both streams",
          lambda: lines[0] == "Wrote " + os.path.join("output", "reports", "book", "x.csv") + "."
@@ -18229,18 +18234,66 @@ def check_message_lines_given():
     ]
 
 
+def check_unseen_words():
+    """A message shows the characters that draw nothing where they can
+    hold words no one sees, and a program that reads the message does: a
+    word hidden in a name in each of the ways found in use. It leaves one
+    or two of them as they are, as words are written with."""
+    import io
+    import projectpaths
+    word = b"DUMMY"
+    bits = "".join(f"{byte:08b}" for byte in word)
+    ways = {
+        "tags": "".join(chr(0xe0000 + byte) for byte in word),
+        "variation selectors, a byte each":
+            "".join(chr(0xe0100 + byte - 16) for byte in word),
+        "variation selectors, half a byte each":
+            "".join(chr(0xfe00 + half) for byte in word for half in divmod(byte, 16)),
+        "invisible operators": "".join("\u2062\u2064"[int(bit)] for bit in bits),
+        "zero-width characters": "".join("\u200b\u200c"[int(bit)] for bit in bits),
+        "a run of three": "\u2060\ufeff\u00ad"}
+    shown = {}
+    for way, unseen in ways.items():
+        stream = io.StringIO()
+        print("page" + unseen + ".md", file=projectpaths._Messages(stream))
+        shown[way] = stream.getvalue()
+    # A Persian word, an emoji of two with its selector and joiner, an
+    # ideograph with a selector, a formula's function application, a word
+    # with a soft hyphen, and a mark at a file's start.
+    needed = ["\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "\u2764\ufe0f\u200d\U0001f525",
+              "\u845b\ufe00", "sin\u2061x", "soft\u00adhyphen", "\ufeffpage"]
+    changed = [ascii(text) for text in needed if projectpaths.shown(text) != text]
+    return [
+        ("a word hidden in a name, by tags, variation selectors, invisible operators, or "
+         "zero-width characters, is shown in a message as their escapes",
+         lambda: all(text.isascii() for text in shown.values())
+         and shown["tags"] == "page" + "".join(f"\\U000e00{byte:02x}" for byte in word) + ".md\n"
+         and shown["a run of three"] == "page\\u2060\\ufeff\\xad.md\n" or fail(ascii(shown))),
+        ("and one or two such characters together, as words and emoji have them, are left",
+         lambda: not changed or fail(", ".join(changed))),
+    ]
+
+
 def check_filter_messages():
     """bin/messages.lua, by which each filter says what it says, shows each
     character that lib/projectpaths.py's streams show as its escape, and
-    no other: they're one rule written twice, in Lua and in Python. And
-    bytes that aren't UTF-8 are shown one by one."""
+    no other: they're one rule written twice, in Lua and in Python, for a
+    character alone and for one written three times over. And bytes that
+    aren't UTF-8 are shown one by one."""
     import projectpaths
     work = scratch()
-    characters = [chr(code) for code in list(range(0x0, 0x300)) + list(range(0x2000, 0x2100))
-                  + [0xd7ff, 0xe000, 0xfeff, 0xffff, 0x1f600]]
+    characters = [chr(code) for first, last in (
+        (0x0, 0x37f), (0x600, 0x6ff), (0x1100, 0x11ff), (0x1780, 0x18ff), (0x2000, 0x20ff),
+        (0x3100, 0x31ff), (0xd7f0, 0xd7ff), (0xe000, 0xe00f), (0xfe00, 0xffff),
+        (0x1bc90, 0x1bcaf), (0x1d160, 0x1d18f), (0x1f600, 0x1f60f), (0xdfff0, 0xe01ff),
+        (0xe0ff0, 0xe100f)) for code in range(first, last + 1)]
+    # Each alone, by twos, and by threes, and two that draw nothing on
+    # either side of a letter and of a tag.
+    texts = ["a" + c * times + "b" for times in (1, 2, 3) for c in characters] + [
+        "\u200b\u200ca\u200b\u200c", "\u200b\u200c\U000e0041\u200b\u200c", "\u200b\ufe0f\u2060"]
     given, out = os.path.join(work, "given.json"), os.path.join(work, "out.json")
     with open(given, "w", encoding="utf-8") as fh:
-        json.dump(["a" + c + "b" for c in characters], fh, ensure_ascii=False)
+        json.dump(texts, fh, ensure_ascii=False)
     script = os.path.join(work, "says.lua")
     with open(script, "w", encoding="utf-8") as fh:
         fh.write("local messages = dofile(%s)\n" % json.dumps(
@@ -18258,12 +18311,12 @@ def check_filter_messages():
             said = json.load(fh)
     except (OSError, ValueError):
         said = []
-    wrong = [repr(c) for c, text in zip(characters, said)
-             if text != projectpaths.shown("a" + c + "b").replace("\n", "\\x0a")]
+    wrong = [ascii(text) for text, told in zip(texts, said)
+             if told != projectpaths.shown(text).replace("\n", "\\x0a")]
     return [
         ("a filter shows the characters a program does, and leaves the rest",
-         lambda: len(said) == len(characters) and not wrong
-         or fail(repr(done.stderr[-300:]) + " ".join(wrong))),
+         lambda: len(said) == len(texts) > 7000 and not wrong
+         or fail(repr(done.stderr[-300:]) + " ".join(wrong[:20]))),
         ("a message of a filter's is a line, and a byte that isn't UTF-8 is shown as its "
          "escape",
          lambda: done.stderr == b"one\\x0atwo\na\\x9bb\\x1b\n" or fail(repr(done.stderr))),
@@ -35371,6 +35424,7 @@ GROUPS = [
     ("a message is one line, whatever a name in it holds", check_messages_one_line),
     ("each message of several lines gives them one by one", check_message_lines_given),
     ("a log's lines are quoted two spaces in", check_log_lines_quoted),
+    ("words hidden in characters that draw nothing, shown", check_unseen_words),
     ("what a filter says, shown as what a program says is", check_filter_messages),
     ("a PDF's lines too wide, and its fitted blanks", check_fitted_blanks),
     ("the pages of the PDF LaTeX wrote, as it says", check_pages_written),

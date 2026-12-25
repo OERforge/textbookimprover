@@ -13158,7 +13158,9 @@ def case_broken_names(work):
     as if the run had said it, and Pandoc and its filters wrote the escape
     to the terminal. Pandoc itself breaks the line where the name does, in
     a warning and in the words it stops with, and what a run says of it
-    doesn't."""
+    doesn't. And one whose name and formula hold a word in Unicode's tags,
+    which draw nothing: a person sees none of it, and a program that reads
+    what the run says would."""
     if not shutil.which("pandoc"):
         return []
     html = "targets:\n  html:\n    format: html\n"
@@ -13173,7 +13175,10 @@ def case_broken_names(work):
                 fh.write(data)
         result = convert(folder, html, fixtures=())
         return result, result.stdout + result.stderr, folder
-    built = run("built", {file: page.encode() for file in names})
+    tags = "".join(chr(0xe0000 + ord(letter)) for letter in "DUMMY")
+    as_shown = "".join(f"\\U000e00{ord(letter):02x}" for letter in "DUMMY")
+    built = run("built", dict({file: page.encode() for file in names},
+                              **{f"eight{tags}.md": f"{page}\n$\\dummy{tags}$\n".encode()}))
     # Not UTF-8, which Pandoc warns of by the file's name.
     warned = run("warned", {"three\nDUMMY \x1b[7mLINE.md": b"# A dummy page\n\nCaf\xe9.\n"})
     # What Pandoc stops with, which names the file as it was given it: a
@@ -13222,8 +13227,14 @@ def case_broken_names(work):
          and "one\\x0aDUMMY LINE.md: 1 raw code element(s) taken as written\n" in built[1]
          and "two\\x1b[7mDUMMY.md: 1 raw code element(s) taken as written\n" in built[1]
          and "one\\x0aDUMMY LINE.md: 2 raw HTML element(s) read as HTML\n" in built[1]
-         and len([f for f in os.listdir(place(built[2], "html")) if f.endswith(".html")]) >= 2
+         and len([f for f in os.listdir(place(built[2], "html")) if f.endswith(".html")]) >= 3
          or fail(built[1][-1500:])),
+        ("a word in tags in a page's name and in its formula is shown as their escapes, by a "
+         "filter and in Pandoc's warning",
+         lambda: not any(tag in built[1] for tag in tags)
+         and f"eight{as_shown}.md: 1 raw code element(s) taken as written\n" in built[1]
+         and f"[WARNING] Could not convert TeX math \\dummy{as_shown}" in built[1]
+         or fail(ascii(built[1][-2500:]))),
         ("Pandoc's warning of such a page is one line too, and shows the escape character",
          lambda: warned[0].returncode == 0 and one_line(warned)
          and "three\\x0aDUMMY \\x1b[7mLINE.md is not UTF-8" in warned[1]
