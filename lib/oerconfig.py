@@ -175,6 +175,10 @@ UNPACKERS = {
     "archive": (),
 }
 
+# The one of those a part may give more than once, each naming another
+# host. An unpacker takes the last of any other and records that alone.
+UNPACKER_REPEATED = ("--third-party",)
+
 
 class ConfigError(Exception):
     """A problem in a configuration or schema file, phrased for a user."""
@@ -1568,8 +1572,12 @@ def _from_problems(source, what):
             problems.append(f"{what} gives options and no unpacker for them.")
         else:
             takes = UNPACKERS.get(unpacker, ())
-            for option in options:
-                flag = str(option).split("=", 1)[0]
+            flags = [str(option).split("=", 1)[0] for option in options]
+            problems.extend(f"{what} gives {flag} {flags.count(flag)} times in its options; "
+                            f"the {unpacker} unpacker takes it once."
+                            for flag in takes
+                            if flags.count(flag) > 1 and flag not in UNPACKER_REPEATED)
+            for option, flag in zip(options, flags):
                 if flag not in takes:
                     problems.append(
                         f"{what} gives the option {option!r}, which the {unpacker} "

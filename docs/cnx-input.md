@@ -195,7 +195,7 @@ project:
         options: ["--book=principles-economics-3e"]
 ```
 
-The name is the book's `slug` in the repository's `META-INF/books.xml` at that commit, whose `href` says which collection is the book's (`collections/principles-economics-3e.collection.xml` here). A run that isn't given one stops, unpacking nothing, and lists them. The whole repository is fetched, whichever book is named, since its books share their modules and pictures. To change which book a part is, empty `src/book/`, keeping the folder itself, and run again; the commit isn't fetched again. Until it's emptied, a run warns that the book there isn't the one named, and reads it as it is. Two books of one bundle are two parts, each with its own copy of the repository.
+The name is the book's `slug` in the repository's `META-INF/books.xml` at that commit, whose `href` says which collection is the book's (`collections/principles-economics-3e.collection.xml` here). A run that isn't given one stops, unpacking nothing, and lists them, unless the repository holds only one, which may be named or not. The whole repository is fetched, whichever book is named, since its books share their modules and pictures. To change which book a part is, empty `src/book/`, keeping the folder itself, and run again; the commit isn't fetched again. Until it's emptied, a run warns that the book there isn't the one named, and reads it as it is. Two books of one bundle are two parts, each with its own copy of the repository.
 
 A run that unpacks a book without its exercises warns of it, with the command that fetches them:
 

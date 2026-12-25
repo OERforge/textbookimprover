@@ -45,6 +45,9 @@ FLAT_SOURCES = (".docx", ".md", ".html", ".adoc", ".asciidoc", ".tex", ".pptx", 
 # aren't what the settings unpack to now.
 MADE_AGAIN = "made again"
 
+# The head of a record of a repository that holds one book: its slug.
+ONLY_BOOK = "only book"
+
 
 def record_path(out, part):
     """Where the record of what a part was unpacked to is kept."""
@@ -122,11 +125,13 @@ def part_folders(folder, nothing="Nothing was converted."):
     return named
 
 
-def write_record(out, part, unpacker, options, source, folder=None):
+def write_record(out, part, unpacker, options, source, folder=None, only_book=None):
     """Record what a part's upstream file was unpacked to: each file of
     the part's sources (or of folder, a fresh unpacking elsewhere) and
     its hash, under the unpacker, its options, the file it read, and,
-    where that's a repository's commit as fetched, the commit. A record
+    where that's a repository's commit as fetched, the commit; and
+    only_book, the slug of the book of a repository that holds one, which
+    needs no --book and may be given it (ONLY_BOOK). A record
     of folder that isn't what the part's sources hold says it was made
     again (MADE_AGAIN): what those were unpacked from isn't known."""
     path = record_path(out, part)
@@ -144,6 +149,8 @@ def write_record(out, part, unpacker, options, source, folder=None):
         if os.path.join(top, *source.split("/")) == fetchsettings.fetched_folder(top, part):
             commit = fetchsettings.fetched_commit(top, part)
             lines += ["# commit: " + commit] if commit else []
+    if only_book:
+        lines.append(f"# {ONLY_BOOK}: {only_book}")
     if folder and found != hashes(P(out).sources(part)):
         lines.append(f"# {MADE_AGAIN}: from the settings, beside sources that differ")
     lines += [f"{digest}  {name}" for name, digest in sorted(found.items())]
@@ -195,7 +202,9 @@ def unpacked_otherwise(head, options, commit):
     list of phrases, where a record's head and the settings differ in the
     commit or in the options; two empty lists where they don't. A record
     that gives no commit says nothing of one. The order of the options
-    doesn't count, nor does --update-exercises, which a run leaves out.
+    doesn't count, nor does --update-exercises, which a run leaves out,
+    nor --book where it names the only book the repository held, given or
+    left out: the same is unpacked.
     All of them are compared, and _quoted gives what's said of them."""
     was, now = [], []
     then = head.get("commit") or ""
@@ -206,7 +215,11 @@ def unpacked_otherwise(head, options, commit):
     def given(words):
         return [word for word in words.split() if word != "--update-exercises"]
     before, asked = given(head.get("options", "")), given(" ".join(options))
-    if sorted(before) != sorted(asked):
+    only = f"--book={head.get(ONLY_BOOK, '')}"
+
+    def matter(words):
+        return sorted(word for word in words if ONLY_BOOK not in head or word != only)
+    if matter(before) != matter(asked):
         was.append("with " + _quoted(before))
         now.append(_quoted(asked))
     return was, now
@@ -498,6 +511,8 @@ class Placed:
         self.unpacker, self.options = unpacker, list(options)
         self.made_from, self.copy_said = made_from, None
         self.kept, self.copy, self.source, self.unrecorded = [], None, None, None
+        # The slug of the one book a repository holds, for the record.
+        self.only_book = None
         # What the record names as read, where it isn't the part's from:
         # a folder in output/, such as a repository a fetch wrote there.
         self.read_from = None
@@ -664,7 +679,7 @@ class Placed:
         """Copy the upstream file in, record what was unpacked, and say
         what was left as it was."""
         write_record(self.out, self.part, self.unpacker, self.options,
-                     self.source or self.read_from)
+                     self.source or self.read_from, only_book=self.only_book)
         if self.copy and os.path.isdir(self.copy[0]):
             files, left = copy_folder(*self.copy)
             print(f"{os.path.basename(self.copy[1])}/ copied to "

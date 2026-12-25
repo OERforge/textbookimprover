@@ -8751,6 +8751,13 @@ def check_fetch_settings():
             block["options"] = options
         return oerconfig.from_problems(block, "project.parts.book.from")
     as_number = from_problems(int("1" * 40))
+    repeated = [(flag, given, oerconfig.from_problems(
+        {"file": "upstream/x", "unpacker": unpacker, "options": given}, "from"))
+        for unpacker, flag, given in (
+            ("cnx", "--book", ["--book=a", "--book=b", "--book=a"]),
+            ("cnx", "--no-boxes", ["--no-boxes"] * 2),
+            ("cartridge", "--linked-documents", ["--linked-documents"] * 2),
+            ("site", "--profile", ["--profile=a", "--profile=b"]))]
     outside_ascii = [oerconfig.from_problems({"address": a, "commit": commit},
                                              "project.parts.book.from")
                      for a in ("https://bücher.invalid/r.git", "https://faß.invalid/r.git",
@@ -8837,6 +8844,15 @@ def check_fetch_settings():
                  for option in ("-o=x", "--output=x", "--exercises-cache=x", "--offline",
                                 "--from-run", "--part=x", "--boo=a", {"--book": "a"}))
          or fail(from_problems(commit, "cnx", ["--book=a"]))),
+        ("each of them once, but the site unpacker's hosts, since an unpacker takes the last "
+         "and a run would then find the part unpacked with other options",
+         lambda: all(len(got) == 1 and f"gives {flag} {len(given)} times" in got[0]
+                     for flag, given, got in repeated)
+         and not oerconfig.from_problems(
+             {"file": "upstream/s.zip", "unpacker": "site",
+              "options": ["--third-party=a.example", "--third-party=b.example",
+                          "--whole-pages"]}, "from")
+         or fail(repeated)),
     ]
 
 

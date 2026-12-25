@@ -199,6 +199,7 @@ def main():
                     ([f"--book={args.book}"] if args.book else [])
                     + (["--update-exercises"] if args.update_exercises else [])
                     + (["--no-boxes"] if args.no_boxes else []), from_run=args.from_run)
+    placed.only_book = book.slug if len(repo.books) == 1 else None
     bank = Bank(cache=args.exercises_cache, offline=args.offline,
                 update=args.update_exercises)
     result = unpack(args.repository, out, book.slug, bank=bank,

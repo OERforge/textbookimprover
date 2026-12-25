@@ -2045,8 +2045,10 @@ def unpack_upstream(base, part, check_only=False, status=False, empty_only=False
         work = projectpaths.mkdtemp(prefix="unpacked-again-")
         try:
             run_unpacker(base, part, upstream, into=work)
+            made = unpacking.read_record(work, part)
             unpacking.write_record(base, part, upstream[2], upstream[3], name,
-                                   folder=os.path.join(work, "src", part))
+                                   folder=os.path.join(work, "src", part),
+                                   only_book=made and made[0].get(unpacking.ONLY_BOOK))
         finally:
             shutil.rmtree(work, ignore_errors=True)
         record = unpacking.read_record(base, part)

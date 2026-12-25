@@ -5163,6 +5163,121 @@ def case_book_of_a_fetched_repository(work):
     ]
 
 
+def case_only_book(work):
+    """A repository of one book, which needs no --book: unpacked with the
+    book not named, and then named, or the other way round, the pages are
+    the same, so a run and packing warn of nothing; another name, another
+    option, or a book of a repository of two is warned of as before. And
+    an option given twice, which the unpacker takes the last of, stops
+    the run."""
+    def fail(said):
+        raise AssertionError(said)
+
+    version = pandoc_version()
+    if version is None or version < (3, 9):
+        print("  skip  a run needs Pandoc 3.9 or later")
+        return []
+    import archives
+    import oerconfig
+
+    def repository(name, slugs):
+        """A repository in a project's upstream/, and the project."""
+        top = os.path.join(work, name)
+        repo = os.path.join(top, "upstream", "repo")
+        books = ""
+        for number, slug in enumerate(slugs, 3):
+            books += (f'<book slug="{slug}" style="marketing" '
+                      f'href="../collections/file-{number}.collection.xml"/>')
+            write(os.path.join(repo, "collections", f"file-{number}.collection.xml"),
+                  COLLECTION.format(title=slug, slug=slug,
+                                    uuid=str(number) * 8 + "-2222-4333-8444-777777777777",
+                                    content="""
+<col:subcollection><md:title>Selling Basics</md:title><col:content>
+<col:module document="m35001"/></col:content></col:subcollection>"""))
+        write(os.path.join(repo, "META-INF", "books.xml"),
+              '<container xmlns="https://openstax.org/namespaces/book-container" '
+              'version="1">' + books + "</container>")
+        module(repo, "m35001", "In Focus", """
+<para id="p1">A shop opens.</para>""", cls="introduction")
+        return top
+
+    def run(top, options, *arguments):
+        """A run with those options named: (its exit status, what it said),
+        and what packing would warn of."""
+        source = {"file": "upstream/repo", "unpacker": "cnx", "options": options}
+        write(os.path.join(top, "project.yaml"), f"""project:
+  title: Tiny
+  parts:
+    book:
+      kind: book
+      from: {json.dumps(source)}
+""")
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "-d", top, "--no-sandbox",
+             "--quick", "--quiet", *arguments], capture_output=True, text=True,
+            env=dict(os.environ, XDG_CACHE_HOME=os.path.join(work, "xdg")),
+            stdin=subprocess.DEVNULL)
+        packed = [] if oerconfig.from_problems(source, "from") else archives.unpacked_warnings(
+            os.path.realpath(top), {"parts": {"book": {"kind": "book", "from": source}}},
+            ["book"])
+        return done.returncode, done.stdout + done.stderr, packed
+
+    def quiet(done):
+        return done[0] == 0 and "was unpacked with" not in done[1] \
+            and "no longer matches" not in done[1] and done[2] == []
+
+    def warned(done, was, now):
+        return done[0] == 0 \
+            and f"src/book/ was unpacked with {was}, and project.yaml now names {now} (" \
+            in done[1] and len(done[2]) == 1 and f"names {now} (" in done[2][0]
+
+    def record(top):
+        return os.path.join(top, "output", "work", "unpacked", "book.txt")
+
+    solo = repository("solo", ["tiny"])
+    first = run(solo, [])
+    recorded = read(record(solo))
+    named = run(solo, ["--book=tiny"], "--check-only")
+    other = run(solo, ["--book=tinier"], "--check-only")
+    boxes = run(solo, ["--book=tiny", "--no-boxes"], "--check-only")
+    os.remove(record(solo))
+    again = run(solo, ["--book=tiny"], "--check-only")
+    recorded_again = read(record(solo))
+    dropped = run(solo, [], "--check-only")
+    # A record from before it said so names no only book, and is taken at
+    # its options, as it was.
+    write(record(solo), recorded.replace("# only book: tiny\n", ""))
+    before = run(solo, ["--book=tiny"], "--check-only")
+    two = repository("two", ["tiny", "tinier"])
+    of_two = run(two, ["--book=tiny"])
+    of_two_record = read(record(two))
+    unnamed = run(two, [], "--check-only")
+    twice = run(two, ["--book=tinier", "--book=tiny"], "--check-only")
+    return [
+        ("a repository's only book, unpacked with no --book and named since, is warned of by "
+         "neither a run nor packing, the record saying which it is",
+         lambda: quiet(first) and "# options: \n" in recorded
+         and "# only book: tiny\n" in recorded and quiet(named)
+         or fail((first, recorded, named))),
+        ("nor is one unpacked by its name with the name taken out since, the record made again",
+         lambda: "# options: --book=tiny\n" in recorded_again
+         and "# only book: tiny\n" in recorded_again and quiet(again) and quiet(dropped)
+         or fail((recorded_again, again, dropped))),
+        ("another name, or another option beside the book's, is warned of as before, and a "
+         "record that names no only book is taken at its options",
+         lambda: warned(other, "no options", "--book=tinier")
+         and warned(boxes, "no options", "--book=tiny --no-boxes")
+         and warned(before, "no options", "--book=tiny") or fail((other, boxes, before))),
+        ("one book of two is no only book: its name taken out is warned of",
+         lambda: quiet(of_two) and "only book" not in of_two_record
+         and warned(unnamed, "--book=tiny", "no options")
+         or fail((of_two, of_two_record, unnamed))),
+        ("--book given twice stops the run, saying so",
+         lambda: twice[0] != 0 and "gives --book 2 times in its options; the cnx unpacker "
+         "takes it once." in twice[1] and "Traceback" not in twice[1] or fail(twice)),
+    ]
+
+
 CASES = [
     ("a repository of OpenStax's, baked as economics", case_trade),
     ("a repository that can't be read whole, and numbers that aren't", case_unread),
@@ -5173,6 +5288,7 @@ CASES = [
     ("the bank's fetches, checked", case_guarded_fetch),
     ("one book of a repository of several, fetched by its address",
      case_book_of_a_fetched_repository),
+    ("a repository's only book, named or not", case_only_book),
     ("the reports, written through no link", case_report_links),
     ("util/fetch-exercises.py, for books and for a list", case_fetch_exercises),
     ("a run that unpacks a book whose exercises aren't in the cache", case_run_not_cached),
