@@ -28271,6 +28271,7 @@ def check_cover():
     meet."""
     import coverpage
     import pdfcheck
+    import projectpaths
     from pypdf.generic import (ArrayObject, DictionaryObject, IndirectObject, NameObject,
                                TextStringObject)
     folder = scratch()
@@ -28298,6 +28299,24 @@ def check_cover():
     os.makedirs(os.path.join(folder, coverpage.FOLDER))
     looped = DictionaryObject()
     looped[NameObject("/K")] = looped
+    # A folder whose settings name a cover, with a PNG's first bytes in a
+    # file in it, in one beside it, and in one under a dot name in it.
+    book = os.path.join(folder, "a book")
+    for name in (os.path.join(book, "inside.png"), os.path.join(folder, "outside.png"),
+                 os.path.join(book, ".kept", "in.png")):
+        os.makedirs(os.path.dirname(name), exist_ok=True)
+        with open(name, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n" + b"\x00" * 24)
+
+    def named(value):
+        """The cover the settings name as value, or "refused" where it's
+        a file they may not name."""
+        settings = {"cover.image": value, "cover.alt": "", "epub.cover_image": "",
+                    "epub.cover_alt": ""}
+        try:
+            return coverpage.read(settings, projectpaths.of(book), "A Book").path
+        except projectpaths.Refused:
+            return "refused"
     return [
         ("a JPEG's color components, past a segment that holds a marker's bytes",
          lambda: [coverpage.jpeg_components(jpeg("n.jpg", n)) for n in (1, 3, 4)] == [1, 3, 4]),
@@ -28313,6 +28332,11 @@ def check_cover():
         ("no character of the text ends the key it's in, or its line",
          lambda: "alt={\\} \\% \\# \\string^}]" in coverpage.latex(
              cmyk._replace(alt="} % # ^"), "a/image.jpg")),
+        ("a cover is a file the settings may name: one in the folder is read, and one "
+         "outside it, by a path that climbs or a full one, or under a dot name is refused",
+         lambda: named("inside.png") == os.path.join(book, "inside.png")
+         and [named(value) for value in ("../outside.png", os.path.join(folder, "outside.png"),
+                                         ".kept/in.png")] == ["refused"] * 3),
         ("the PDF check knows a cover by a first figure with text on the first page",
          lambda: pdfcheck._described_cover(tree("A Book"), first)),
         ("and not by one with no text, a file's name, or LaTeX's placeholder for its text, "
