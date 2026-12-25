@@ -185,7 +185,14 @@ def main():
     try:
         book = repo.book(args.book)
         book.collection         # read now, before anything's written
-    except (LookupError, ValueError) as exc:
+    except LookupError as exc:
+        # In a run nobody typed the command, so the words say where a
+        # project names the book.
+        sys.exit(str(exc) + (f". The from of the part {args.part} names one in project.yaml, "
+                             "with unpacker: cnx and options: "
+                             f"[\"--book={repo.books[0].slug}\"], for the first of them."
+                             if args.from_run and repo.books else ""))
+    except ValueError as exc:
         sys.exit(str(exc))
     out = args.output or book.slug
     placed = Placed(out, args.part, args.repository, "cnx",

@@ -1499,7 +1499,8 @@ def from_problems(source, what):
 def _from_problems(source, what):
     """What's wrong with a part's from: a path inside the project, or a
     mapping naming its file and unpacker, or the address and commit a
-    repository is fetched from."""
+    repository is fetched from; either mapping with options, held to
+    those UNPACKERS lists for its unpacker."""
     if isinstance(source, str):
         problem = _inside_path_problem(source, what)
         return [problem] if problem else []
@@ -1508,7 +1509,7 @@ def _from_problems(source, what):
                 "with file and unpacker."]
     problems = []
     if "address" in source:
-        allowed = {"address", "commit", "unpacker"}
+        allowed = {"address", "commit", "unpacker", "options"}
         if not str(source.get("address") or "").startswith("https://"):
             problems.append(f"{what} has an address that isn't an https:// one.")
         else:

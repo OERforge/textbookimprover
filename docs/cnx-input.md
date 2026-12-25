@@ -179,7 +179,23 @@ python3 $T/bin/fetch-project.py
 python3 $T/bin/convert.py
 ```
 
-It does so for a repository fetched by its address and for one kept in `upstream/`, and for the one book the part's `options` name, where they name one (a part whose `from` gives a repository's address takes no `options`, so a run unpacks a fetched repository only where it holds one book). Which exercises a book embeds is known only once its pages are put together, so it puts them together first, says how many the cache lacks, and asks the bank for those alone; one it has isn't asked for again, and with every one there, nothing is. One the bank doesn't give is named, with why, the rest are kept, and the exit is 1; fetching again asks for what's missing. A book that can't be put together is said, and stops nothing else from being fetched. [Worked examples](examples.md#an-openstax-book-that-keeps-its-exercises-in-the-exercise-bank) has a book taken through it.
+It does so for a repository fetched by its address and for one kept in `upstream/`, and for the one book the part's `options` name, where they name one. Which exercises a book embeds is known only once its pages are put together, so it puts them together first, says how many the cache lacks, and asks the bank for those alone; one it has isn't asked for again, and with every one there, nothing is. One the bank doesn't give is named, with why, the rest are kept, and the exit is 1; fetching again asks for what's missing. A book that can't be put together is said, and stops nothing else from being fetched. [Worked examples](examples.md#an-openstax-book-that-keeps-its-exercises-in-the-exercise-bank) has a book taken through it.
+
+**One book of a bundle** is named in the part's `options`, whether its `from` gives the repository's address or a folder in `upstream/`:
+
+```yaml
+project:
+  parts:
+    book:
+      kind: book
+      from:
+        address: https://github.com/openstax/osbooks-principles-economics-bundle.git
+        commit: "3a278d79f1e64a6b61e064a6902870bd6136b97e"
+        unpacker: cnx
+        options: ["--book=principles-economics-3e"]
+```
+
+The name is the book's `slug` in the repository's `META-INF/books.xml` at that commit, whose `href` says which collection is the book's (`collections/principles-economics-3e.collection.xml` here). A run that isn't given one stops, unpacking nothing, and lists them. The whole repository is fetched, whichever book is named, since its books share their modules and pictures. To change which book a part is, empty `src/book/`, keeping the folder itself, and run again; the commit isn't fetched again. Two books of one bundle are two parts, each with its own copy of the repository.
 
 A run that unpacks a book without its exercises warns of it, with the command that fetches them:
 

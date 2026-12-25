@@ -4801,6 +4801,170 @@ def case_guarded_fetch(work):
     ]
 
 
+def case_book_of_a_fetched_repository(work):
+    """A part whose from names the address and commit of a repository of
+    two books, one page of which both hold, and in its options which book
+    (--book) and how (--no-boxes): fetched whole and that book alone
+    unpacked, by a run, and again to make its record; the other named, the
+    other unpacked, once the part's folder is emptied. With none named, or
+    one that isn't there, the run stops with nothing unpacked, giving the
+    books and where a project names one; and an option the unpacker
+    doesn't take here stops the fetch and the run, by address as by file."""
+    def fail(said):
+        raise AssertionError(said)
+
+    sys.path.insert(0, HERE)
+    import httpsserver
+    version = pandoc_version()
+    if version is None or version < (3, 9):
+        print("  skip  a run needs Pandoc 3.9 or later")
+        return []
+    if shutil.which("git") is None:
+        print("  skip  git not found (docs/installation.md, Requirements)")
+        return []
+    server = httpsserver.start(os.path.join(work, "empty"), os.path.join(work, "tls"))
+    if server is None:
+        print("  skip  openssl isn't on the path, so the suite has no HTTPS server to fetch from")
+        return []
+    repo = os.path.join(work, "osbooks-two-bundle")
+    books = ""
+    for number, slug, own in ((3, "tiny-first", "m35002"), (4, "tiny-second", "m35003")):
+        # The slug names the book, not its collection's file, which
+        # books.xml gives beside it.
+        books += (f'<book slug="{slug}" style="marketing" '
+                  f'href="../collections/file-{number}.collection.xml"/>')
+        write(os.path.join(repo, "collections", f"file-{number}.collection.xml"),
+              COLLECTION.format(title=slug, slug=slug,
+                                uuid=str(number) * 8 + "-2222-4333-8444-777777777777",
+                                content=f"""
+<col:subcollection><md:title>Selling Basics</md:title><col:content>
+<col:module document="m35001"/><col:module document="{own}"/>
+</col:content></col:subcollection>"""))
+    write(os.path.join(repo, "META-INF", "books.xml"),
+          '<container xmlns="https://openstax.org/namespaces/book-container" version="1">'
+          + books + "</container>")
+    module(repo, "m35001", "In Focus", """
+<para id="p1">A shop opens.</para>""", cls="introduction")
+    for mid, title in (("m35002", "What Selling Is"), ("m35003", "What Buying Is")):
+        module(repo, mid, title, """
+<note id="n1" class="link-to-learning"><title>A Look</title><para id="p2">Look.</para></note>""")
+    git = ["git", "-C", repo, "-c", "user.name=T", "-c", "user.email=t@example.org"]
+    for words in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "one"]):
+        subprocess.run(git + words, check=True)
+    commit = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                            check=True).stdout.strip()
+    server.repositories["/two.git"] = os.path.join(repo, ".git")
+    env = server.env(dict(os.environ, XDG_CACHE_HOME=os.path.join(work, "xdg")))
+
+    def settings(folder, options):
+        write(os.path.join(folder, "project.yaml"), f"""project:
+  title: Tiny
+  parts:
+    book:
+      kind: book
+      from:
+        address: {server.url("two.git")}
+        commit: "{commit}"
+        unpacker: cnx
+""" + (f"        options: {options}\n" if options else ""))
+
+    def fetch(folder):
+        done = subprocess.run(
+            [sys.executable, "-c", httpsserver.LOOPBACK_DRIVER, ROOT,
+             os.path.join(BIN, "fetch-project.py"), "-d", folder,
+             "--store", os.path.join(work, "store")],
+            capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
+        return done.returncode, done.stdout + done.stderr
+
+    def run(folder):
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "-d", folder, "--no-sandbox",
+             "--quick", "--quiet"], capture_output=True, text=True, env=env,
+            stdin=subprocess.DEVNULL)
+        return done.returncode, done.stdout + done.stderr
+
+    def held(folder):
+        sources = os.path.join(folder, "src", "book")
+        return sorted(name for name in os.listdir(sources) if name.startswith("1-1")) \
+            if os.path.isdir(sources) else []
+
+    def boxed(folder):
+        """Whether the unpacked page's note is a box, or None with no note."""
+        note = re.search(r'<div class="os-note ([^"]*)"',
+                         "".join(read(os.path.join(folder, "src", "book", name))
+                                 for name in held(folder)))
+        return "box" in note.group(1).split() if note else None
+
+    one = os.path.join(work, "one")
+    settings(one, '["--book=tiny-second"]')
+    fetched = fetch(one)
+    built, second, second_boxed = run(one), held(one), boxed(one)
+    record = os.path.join(one, "output", "work", "unpacked", "book.txt")
+    recorded = read(record)
+    os.remove(record)
+    again = run(one)
+    recorded_again = read(record)
+    # One option alone, written without a list, is a list of one.
+    settings(one, "--book=tiny-first")
+    asked = fetch(one)
+    shutil.rmtree(os.path.join(one, "src", "book"))
+    os.makedirs(os.path.join(one, "src", "book"))
+    other, first = run(one), held(one)
+    settings(one, '["--book=tiny-second", "--no-boxes"]')
+    shutil.rmtree(os.path.join(one, "src", "book"))
+    os.makedirs(os.path.join(one, "src", "book"))
+    plain, plain_boxed = run(one), boxed(one)
+    stops = {}
+    for name, options in (("none", ""), ("wrong", '["--book=tiny-third"]')):
+        folder = os.path.join(work, name)
+        settings(folder, options)
+        stops[name] = (fetch(folder), run(folder), held(folder))
+    refused = {}
+    for number, options in enumerate(('["--exercises-cache=/tmp/x"]', '["-o", "/tmp/x"]',
+                                      '["--book", "tiny-first"]')):
+        folder = os.path.join(work, f"refused-{number}")
+        settings(folder, options)
+        refused[options] = (fetch(folder), run(folder),
+                            os.path.exists(os.path.join(folder, "output", "work", "fetched",
+                                                        "book")))
+    server.stop()
+    return [
+        ("of a repository of two books fetched by its address, the one the part's options name "
+         "is unpacked, by its slug and not its collection's file name, and the other isn't",
+         lambda: fetched[0] == 0 and built[0] == 0 and second == ["1-1-what-buying-is.html"]
+         or fail((fetched, built, second))),
+        ("the record names the option, and made again, with the book unpacked beside the "
+         "project, finds the part's folder as it was unpacked",
+         lambda: "# options: --book=tiny-second\n" in recorded and again[0] == 0
+         and "no longer matches" not in again[1] and recorded_again == recorded
+         or fail((recorded, again))),
+        ("with the other book named, and the part's folder emptied, the other is unpacked, "
+         "from the commit there already",
+         lambda: asked[0] == 0 and "Nothing to fetch" in asked[1] and other[0] == 0
+         and first == ["1-1-what-selling-is.html"] or fail((asked, other, first))),
+        ("--no-boxes is given to the unpacker too",
+         lambda: plain[0] == 0 and second_boxed is True and plain_boxed is False
+         or fail((plain, second_boxed, plain_boxed))),
+        ("with no book named, or one that isn't there, the repository is fetched and the run "
+         "stops with nothing unpacked, giving the books and where a project names one, the "
+         "fetch of the book's exercises saying one that isn't there before it",
+         lambda: all("1 part's repository" in got[1] and ran[0] != 0 and kept == []
+                     and "tiny-first, tiny-second" in ran[1]
+                     and 'The from of the part book names one in project.yaml, with unpacker: '
+                         'cnx and options: ["--book=tiny-first"]' in ran[1]
+                     and "Traceback" not in ran[1] for got, ran, kept in stops.values())
+         and stops["none"][0][0] == 0 and "holds 2 books" in stops["none"][1][1]
+         and stops["wrong"][0][0] != 0 and "a book called tiny-third" in stops["wrong"][0][1]
+         and "Traceback" not in stops["wrong"][0][1]
+         and "no book 'tiny-third'" in stops["wrong"][1][1] or fail(stops)),
+        ("an option the unpacker doesn't take there, or a value given apart from its option, "
+         "stops the fetch and the run, naming it, with nothing fetched",
+         lambda: all(got[0] != 0 and ran[0] != 0 and not there
+                     and "doesn't take here" in got[1] and "doesn't take here" in ran[1]
+                     for got, ran, there in refused.values()) or fail(refused)),
+    ]
+
+
 CASES = [
     ("a repository of OpenStax's, baked as economics", case_trade),
     ("a repository that can't be read whole, and numbers that aren't", case_unread),
@@ -4809,6 +4973,8 @@ CASES = [
     ("the bank asked again for newer exercises", case_bank_update),
     ("what a repository names outside itself", case_outside_repository),
     ("the bank's fetches, checked", case_guarded_fetch),
+    ("one book of a repository of several, fetched by its address",
+     case_book_of_a_fetched_repository),
     ("the reports, written through no link", case_report_links),
     ("util/fetch-exercises.py, for books and for a list", case_fetch_exercises),
     ("a run that unpacks a book whose exercises aren't in the cache", case_run_not_cached),

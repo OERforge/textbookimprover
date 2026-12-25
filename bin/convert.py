@@ -1729,6 +1729,15 @@ def report_downloads(base, part):
         "files of the book's: no output holds them.")
 
 
+def from_options(named):
+    """A from's options as the list its unpacker is given: one alone may
+    be written without a list. oerconfig.from_problems says which it may
+    be given, and is asked before any is used."""
+    options = named.get("options") if isinstance(named, dict) else None
+    return [str(o) for o in (options if isinstance(options, list) else
+                             [options] if options else [])]
+
+
 def part_upstream(base, part):
     """A part's upstream file, as project.yaml's from names it: (path in
     the project, its real path, unpacker, options), or None when the part
@@ -1744,9 +1753,7 @@ def part_upstream(base, part):
         return fetched_upstream(base, part, named, what)
     name = str(named.get("file") if isinstance(named, dict) else named)
     unpacker = named.get("unpacker") if isinstance(named, dict) else None
-    options = named.get("options") if isinstance(named, dict) else None
-    options = [str(o) for o in (options if isinstance(options, list) else
-                                [options] if options else [])]
+    options = from_options(named)
     pieces = [piece for piece in name.replace("\\", "/").split("/") if piece not in ("", ".")]
     root = os.path.realpath(P(base).top())
     real = os.path.realpath(os.path.join(root, *pieces))
@@ -1809,12 +1816,12 @@ def fetched_upstream(base, part, named, what):
     top = os.path.realpath(P(base).top())
     real = fetchsettings.fetched_folder(top, part)
     name = os.path.relpath(real, top).replace(os.sep, "/")
-    unpacker = named.get("unpacker")
+    unpacker, options = named.get("unpacker"), from_options(named)
     if not fetchsettings.repository_current(top, part, str(named["address"]),
                                             str(named["commit"])):
         held = os.listdir(P(base).sources(part)) if os.path.isdir(P(base).sources(part)) else []
         if held:
-            return name, real, str(unpacker or ""), []
+            return name, real, str(unpacker or ""), options
         die(f"{what} names a repository's address and commit, which a run doesn't fetch: "
             f"bin/fetch-project.py fetches the commit into {name}/, saying first from where. "
             "Nothing was converted.")
@@ -1825,7 +1832,7 @@ def fetched_upstream(base, part, named, what):
         if unpacker is None:
             die(f"{what} names a repository, and what unpacks it can't be told from its "
                 "files: give unpacker (cnx or jekyll). Nothing was converted.")
-    return name, real, str(unpacker), []
+    return name, real, str(unpacker), options
 
 
 def run_unpacker(base, part, upstream, into=None):

@@ -8644,10 +8644,12 @@ def check_fetch_settings():
                                 None, "")
     shutil.rmtree(store, ignore_errors=True)
 
-    def from_problems(commit_value, unpacker=None):
+    def from_problems(commit_value, unpacker=None, options=None):
         block = {"address": "https://example.org/s.git", "commit": commit_value}
         if unpacker:
             block["unpacker"] = unpacker
+        if options is not None:
+            block["options"] = options
         return oerconfig.from_problems(block, "project.parts.book.from")
     as_number = from_problems(int("1" * 40))
     outside_ascii = [oerconfig.from_problems({"address": a, "commit": commit},
@@ -8724,6 +8726,18 @@ def check_fetch_settings():
          and "quotes" in " ".join(as_number)
          and "cnx or the jekyll" in " ".join(from_problems(commit, "epub"))
          or fail((from_problems("main"), as_number))),
+        ("and the options its unpacker takes here, by the rule a file's from keeps: one alone "
+         "or a list, none without the unpacker named, none for jekyll, and none that names "
+         "a folder or asks for the network's",
+         lambda: from_problems(commit, "cnx", ["--book=a", "--no-boxes"]) == []
+         and from_problems(commit, "cnx", "--book=a") == []
+         and from_problems(commit, "cnx", []) == []
+         and "no unpacker" in " ".join(from_problems(commit, None, ["--book=a"]))
+         and "takes none" in " ".join(from_problems(commit, "jekyll", ["--book=a"]))
+         and all("doesn't take here" in " ".join(from_problems(commit, "cnx", [option]))
+                 for option in ("-o=x", "--output=x", "--exercises-cache=x", "--offline",
+                                "--from-run", "--part=x", "--boo=a", {"--book": "a"}))
+         or fail(from_problems(commit, "cnx", ["--book=a"]))),
     ]
 
 
