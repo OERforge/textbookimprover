@@ -80,11 +80,20 @@ PAGE_EXTENSIONS = (".html", ".htm", ".xhtml")
 # application can't be read or stripped here, and are named.
 MARKUP_EXTENSIONS = (".xht", ".shtml", ".shtm", ".xml", ".xsl", ".xslt")
 GZIP_EXTENSIONS = (".svgz",)
-UNREAD_EXTENSIONS = {".mht": "a web archive (MHTML), which this check can't read",
-                     ".mhtml": "a web archive (MHTML), which this check can't read",
+WEB_ARCHIVE = "a web archive (MHTML), which this check can't read"
+UNREAD_EXTENSIONS = {".mht": WEB_ARCHIVE,
+                     ".mhtml": WEB_ARCHIVE,
                      ".hta": "an HTML application, which Windows runs as a program"}
 EXTENSIONS = OOXML_EXTENSIONS + ODF_EXTENSIONS + OLD_OFFICE_EXTENSIONS + PAGE_EXTENSIONS \
     + (".pdf", ".svg") + MARKUP_EXTENSIONS + GZIP_EXTENSIONS + tuple(UNREAD_EXTENSIONS)
+
+# What's said of a file, or of a part of one, that isn't read (UNREAD).
+OLD_OFFICE = "an old binary Office file, which this check can't read"
+TOO_BIG = "too big to check"
+PART_TOO_BIG = "a part too big to check"
+MANY_MEMBERS = "too many members to check"
+PACKED_TOO_BIG = "compressed markup too big or broken to check"
+MARKUP_UNREAD = "markup that couldn't be read whole"
 
 REL = re.compile(rb"<Relationship\b[^>]*>")
 FIELD = re.compile(rb"<(?:[\w.-]+:)?instrText\b[^>]*>([^<]*)<|"
@@ -164,7 +173,7 @@ def ooxml(path):
     with zipfile.ZipFile(path) as archive:
         infos = archive.infolist()
         if len(infos) > MEMBERS_LIMIT:
-            return [("", "too many members to check", len(infos), "")]
+            return [("", MANY_MEMBERS, len(infos), "")]
         names = [i.filename for i in infos]
         lower = [n.lower() for n in names]
         for name, low in zip(names, lower):
@@ -194,7 +203,7 @@ def ooxml(path):
                 continue
             data = _read_member(archive, info)
             if data is None:
-                found.add("a part too big to check", info.filename)
+                found.add(PART_TOO_BIG, info.filename)
                 continue
             if low == "[content_types].xml":
                 if b"macroEnabled" in data or b"vbaProject" in data:
@@ -225,7 +234,7 @@ def odf(path):
     with zipfile.ZipFile(path) as archive:
         infos = archive.infolist()
         if len(infos) > MEMBERS_LIMIT:
-            return [("", "too many members to check", len(infos), "")]
+            return [("", MANY_MEMBERS, len(infos), "")]
         manifest = b""
         for info in infos:
             if info.filename == "META-INF/manifest.xml":
@@ -252,7 +261,7 @@ def odf(path):
                 continue
             data = _read_member(archive, info)
             if data is None:
-                found.add("a part too big to check", name)
+                found.add(PART_TOO_BIG, name)
                 continue
             for _ in re.finditer(rb"<script:event-listener\b", data):
                 found.add("event listeners", name)
@@ -1057,7 +1066,7 @@ def _browser_reading(text, fragment, written, scripting, own_script=None):
     try:
         tree = parse(text, scripting=True) if scripting else parse(text)
     except Exception:          # html5lib raises little; anything is said, not a traceback
-        found.add("markup that couldn't be read whole")
+        found.add(MARKUP_UNREAD)
         return found
     passed = set()
     for element in tree.iter():
@@ -1134,7 +1143,7 @@ def markup_bytes(data, html=False, written=False):
     them as a page (served_as_html), read as it reads them too
     (browser_findings); written, a page the run wrote (_tag_findings)."""
     if len(data) > READ_LIMIT:
-        return [("", "too big to check", 1, "")]
+        return [("", TOO_BIG, 1, "")]
     text = _markup_text(data)
     if text is None:
         return [("", _unread_why(data), 1, "")]
@@ -1145,7 +1154,7 @@ def markup_bytes(data, html=False, written=False):
         parser.feed(text)
         parser.close()
     except (AssertionError, ValueError):
-        parser.found.add("markup that couldn't be read whole")
+        parser.found.add(MARKUP_UNREAD)
     rows = parser.found.rows()
     return _merged(rows, browser_findings(text, fragment=False, written=written)) \
         if html else rows
@@ -1215,12 +1224,12 @@ def check(path):
         if kind == "gzip":
             with open(path, "rb") as fh:
                 inner = _gunzip(fh.read(READ_LIMIT + 1))
-            return [("", "compressed markup too big or broken to check", 1, "")] \
+            return [("", PACKED_TOO_BIG, 1, "")] \
                 if inner is None else markup_bytes(inner, served_as_html(path))
         with open(path, "rb") as fh:
             head = fh.read(8)
         if lower.endswith(OLD_OFFICE_EXTENSIONS) or head == OLE:
-            return [("", "an old binary Office file, which this check can't read", 1, "")]
+            return [("", OLD_OFFICE, 1, "")]
         if lower.endswith(OOXML_EXTENSIONS):
             return ooxml(path)
         if lower.endswith(ODF_EXTENSIONS):
@@ -1394,7 +1403,7 @@ class _Cleaner(HTMLParser):
             self.out.append(f"<![{data}]]>")
             return
         if not data.startswith("CDATA["):
-            self.found.add("markup that couldn't be read whole")
+            self.found.add(MARKUP_UNREAD)
 
     def handle_pi(self, data):
         if self._keep():
@@ -1423,8 +1432,8 @@ DONE = {
     "base elements": "taken out: the page's links lead from its own address",
     "a refresh that sends the reader elsewhere": "taken out: the page stays where it is",
     "animations that set a link": "taken out, the element they animated kept",
-    "markup that couldn't be read whole": "the fragment taken out whole, since what can run "
-                                          "in it couldn't be told from the rest",
+    MARKUP_UNREAD: "the fragment taken out whole, since what can run in it couldn't be told "
+                   "from the rest",
     LEFT_OPEN: "the fragment that leaves one open taken out whole, since a browser reads "
                "what follows it as the element's text up to an end that can lie in a later "
                "fragment's markup, which the check reads on its own",
@@ -1499,7 +1508,7 @@ def clean_html(text):
         cleaner.feed(text)
         cleaner.close()
     except (AssertionError, ValueError):
-        cleaner.found.add("markup that couldn't be read whole")
+        cleaner.found.add(MARKUP_UNREAD)
         return "", [(what, count, example) for _, what, count, example in cleaner.found.rows()]
     # A notice, a book's embedded player, is kept, and isn't what's taken out.
     rows = [(what, count, example) for _, what, count, example in
@@ -2176,9 +2185,30 @@ def unread(error):
     return ENCRYPTED if name == "PasswordError" else f"not read ({name})"
 
 
+# Every finding that a file, or a part of it, wasn't read, but for unread's
+# "not read (...)", which names the error.
+UNREAD = frozenset((NO_PIKEPDF, ENCRYPTED, WEB_ARCHIVE, OLD_OFFICE, TOO_BIG, PART_TOO_BIG,
+                    MANY_MEMBERS, PACKED_TOO_BIG, MARKUP_UNREAD, UNREAD_ENCODING,
+                    NO_BROWSER_PARSER))
+
+
 def is_unread(what):
-    """Whether a finding is that a file wasn't read, and not what it holds."""
-    return what in (NO_PIKEPDF, ENCRYPTED) or what.startswith("not read (")
+    """Whether a finding is that a file wasn't read, and not what it holds;
+    where in the file it is, and a colon, may come first
+    (importpages.file_findings)."""
+    return any(said in UNREAD or said.startswith("not read (")
+               for said in (what, what.rpartition(": ")[2]))
+
+
+def holds(whats):
+    """What's said of a file with these findings, before they're listed:
+    that it holds what can run, or that it can't be read to tell."""
+    unread_ = [is_unread(what) for what in whats]
+    if not any(unread_):
+        return "holds what can run in a reader's browser"
+    if all(unread_):
+        return "can't be read to tell whether it holds what can run in a reader's browser"
+    return "holds what can run in a reader's browser, and can't all be read"
 
 
 def _left_in(name, data, kind=None):
@@ -2189,7 +2219,7 @@ def _left_in(name, data, kind=None):
     kind = _kind_of(name, kind)
     if kind == "gzip":
         inner = _gunzip(data)
-        rows = [("", "compressed markup too big or broken to check", 1, "")] if inner is None \
+        rows = [("", PACKED_TOO_BIG, 1, "")] if inner is None \
             else markup_bytes(inner, served_as_html(name))
     elif kind == "markup":
         rows = markup_bytes(data, served_as_html(name))
@@ -2243,13 +2273,13 @@ def check_folder(folder):
                 with zipfile.ZipFile(path) as archive:
                     infos = archive.infolist()
                     if len(infos) > MEMBERS_LIMIT:
-                        rows.append((where, "", "too many members to check", len(infos), ""))
+                        rows.append((where, "", MANY_MEMBERS, len(infos), ""))
                         continue
                     for info in infos:
                         if info.is_dir() or not info.filename.lower().endswith(STRIPPED_FILES):
                             continue
                         data = _read_member(archive, info)
-                        found = [("too big to check", 1, "")] if data is None \
+                        found = [(TOO_BIG, 1, "")] if data is None \
                             else _found_in(info.filename, data)
                         rows += [(where, info.filename) + row for row in found]
             except bags.UNREAD_ZIP as exc:
@@ -2420,12 +2450,12 @@ def _epub_page_findings(path, where):
         with zipfile.ZipFile(path) as archive:
             infos = archive.infolist()
             if len(infos) > MEMBERS_LIMIT:
-                return [(where, "", "too many members to check", len(infos), "")]
+                return [(where, "", MANY_MEMBERS, len(infos), "")]
             for info in infos:
                 if info.is_dir() or not info.filename.lower().endswith(PAGE_EXTENSIONS):
                     continue
                 data = _read_member(archive, info)
-                found = [("too big to check", 1, "")] if data is None \
+                found = [(TOO_BIG, 1, "")] if data is None \
                     else _page_findings(info.filename, data)
                 rows += [(where, info.filename) + row for row in found]
     except bags.UNREAD_ZIP as exc:
@@ -2457,7 +2487,7 @@ def _own_scripts_findings(data, own_script):
     """_page_findings for a page whose own scripts the run wrote, read as a
     browser reads it, those scripts passed over (browser_findings)."""
     if len(data) > READ_LIMIT:
-        return [("too big to check", 1, "")]
+        return [(TOO_BIG, 1, "")]
     text = _markup_text(data)
     if text is None:
         return [(_unread_why(data), 1, "")]
@@ -2483,7 +2513,7 @@ def strip_pages(folder):
         with open(path, "rb") as fh:
             data = fh.read(READ_LIMIT + 1)
         if len(data) > READ_LIMIT:
-            left.append((where, "", "too big to check"))
+            left.append((where, "", TOO_BIG))
             continue
         if not _page_findings(path, data):
             continue

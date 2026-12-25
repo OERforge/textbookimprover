@@ -3322,6 +3322,48 @@ def case_active_content_kinds(work):
          or fail(archive_stopped.stderr[-800:])),
     ]
 
+
+def case_active_content_unread(work):
+    """A file the check for what can run can't read, an old Office file and
+    a web archive, is named in a warning with why, and not said to hold
+    macros or scripts, as one that holds a macro is; and each line counts
+    the files downloaded from the internet among its own."""
+    import zipfile
+    sources = os.path.join(work, "src", "book")
+    os.makedirs(sources)
+
+    def write(name, data):
+        with open(os.path.join(sources, name), "wb") as fh:
+            fh.write(data)
+    write("one.md", b"# One\n\n[a](a.doc) [b](b.mht) [c](c.docm)\n")
+    write("a.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 504)
+    write("b.mht", b"MIME-Version: 1.0\nContent-Type: multipart/related\n\nDummy.\n")
+    with zipfile.ZipFile(os.path.join(sources, "c.docm"), "w") as docm:
+        docm.writestr("[Content_Types].xml", "<Types/>")
+        docm.writestr("word/vbaProject.bin", b"dummy")
+    write("a.doc:Zone.Identifier",
+          b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.org/a.doc\r\n")
+    with open(os.path.join(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.unread\n  version: '1'\n  title: Unread\n"
+                 "  license: CC-BY-4.0\n  parts:\n    book: {kind: book}\n")
+    done = subprocess.run([sys.executable, os.path.join(BIN, "convert.py"), "-d", work,
+                           "--check-only"], capture_output=True, text=True)
+    said = (done.stdout + done.stderr).splitlines()
+    return [
+        ("files the check can't read are named in a warning, with why, and those downloaded "
+         "among them counted there",
+         lambda: "WARNING: 2 of the part's files, 1 of them downloaded from the internet, can't "
+         "be read to tell whether they hold macros, scripts, actions, or embedded objects: "
+         "src/book/a.doc (an old binary Office file, which this check can't read); "
+         "src/book/b.mht (a web archive (MHTML), which this check can't read). "
+         "output/reports/book/active-content.csv lists them." in said or fail(said)),
+        ("and the file that holds a macro alone is said to hold one, none downloaded",
+         lambda: len([line for line in said if line.startswith(
+             "NOTE: 1 of the part's files hold what a document can do besides be read: macros, "
+             "scripts, actions, or embedded objects (output/reports/")]) == 1 or fail(said)),
+    ]
+
+
 def case_metadata_left(work):
     """A file whose metadata the run can't take out isn't counted with
     those it was taken out of, but named in a warning with why
@@ -20710,6 +20752,7 @@ CASES = [
     ("the part's files Windows marks as downloaded, listed", case_downloaded_sources),
     ("a picture's metadata taken out of the outputs", case_metadata_strip),
     ("metadata a run can't take out", case_metadata_left),
+    ("files the check for what can run can't read", case_active_content_unread),
     ("a part's own files stripped with --strip-sources", case_strip_sources),
     ("a never-packed project's first run", case_source_metadata_first_run),
     ("a strip's work folder a link into the sources", case_strip_work_links),

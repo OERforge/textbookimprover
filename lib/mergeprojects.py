@@ -840,7 +840,8 @@ def merge(ours, theirs, base, dest, trust="onlysafe", active="allow", sandboxed=
                      "is a book you trust."]
     if running and active == "refuse":
         stopping += [f"{said['active']} refuses what THEIRS brings that can run in a "
-                     "reader's browser or a document's reader:", *_running_lines(running),
+                     "reader's browser or a document's reader, or can't be read to tell:",
+                     *_running_lines(running),
                      "Take each out of THEIRS, or give --active-content allow where "
                      "THEIRS is a book you trust."]
     if untold:
@@ -851,7 +852,8 @@ def merge(ours, theirs, base, dest, trust="onlysafe", active="allow", sandboxed=
         raise Stop(projectpaths.lines(*stopping) + " Nothing was written.")
     if running:
         notes.append("THEIRS brings what can run in a reader's browser or a document's reader, "
-                     "taken at --active-content allow, as an import takes it: "
+                     "or can't be read to tell, taken at --active-content allow, as an import "
+                     "takes it: "
                      + "; ".join(line.strip() for line in _running_lines(running, 6))
                      + "; a build with --active-content refuse or strip keeps it from readers")
     if conflicts and any(p.split("/", 1)[0] == MERGE_FOLDER for p in plan):

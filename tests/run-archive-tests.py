@@ -4105,7 +4105,12 @@ def case_import(work):
           "<a href=\"ch3.md\">trade</a>.</p></body></html>\n")
     write(os.path.join(src, "ch3.md"), "# Trade\n\nNot imported.\n")
     write(os.path.join(src, "scripted.html"),
-          "<html><body><h1>Quiz</h1><script>alert(1)</script></body></html>\n")
+          "<html><body><h1>Quiz</h1><script>alert(1)</script>"
+          "<p><a href=\"media/old.doc\">Notes</a></p></body></html>\n")
+    # An old Office file, which the check for what can run can't read.
+    os.makedirs(os.path.join(src, "media"), exist_ok=True)
+    with open(os.path.join(src, "media", "old.doc"), "wb") as fh:
+        fh.write(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 504)
     write(os.path.join(src, "outward.md"), "# Out\n\n![x](../../secret.png)\n")
     write(os.path.join(src, "reflink.md"), "# Ref\n\nSee [trade][t].\n\n[t]: ch3.md\n")
     write(os.path.join(src, "naming.md"), "# Naming\n\n<link rel=\"stylesheet\" "
@@ -4521,6 +4526,11 @@ def case_import(work):
          and refusals["scripted"][0].returncode == 1 and refusals["scripted"][1]
          and "--active-content refuse" in refusals["scripted"][0].stderr
          or fail(scripted.stdout + scripted.stderr + refusals["scripted"][0].stderr)),
+        ("and an old Office file it links to, which the check can't read, said to be unread, "
+         "not to hold what can run",
+         lambda: "WARNING: media/old.doc can't be read to tell whether it holds what can run in "
+         "a reader's browser: an old binary Office file, " in scripted.stdout
+         or fail(scripted.stdout + scripted.stderr)),
         ("a prefix that isn't one: refused, exit 2",
          lambda: bad_prefix.returncode == 2 and "isn't a prefix" in bad_prefix.stderr
          or fail(bad_prefix.stderr)),

@@ -100,6 +100,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 
+import activecontent  # noqa: E402
 import importpages  # noqa: E402
 import latextrust  # noqa: E402
 import limits  # noqa: E402
@@ -354,7 +355,7 @@ def main():
               file=sys.stderr)
         return 1
     for rel, rows in made.active.items():
-        print(f"WARNING: {shown(rel)} holds what can run in a reader's browser: "
+        print(f"WARNING: {shown(rel)} {activecontent.holds([row[0] for row in rows])}: "
               + ", ".join(f"{what} ({count})" for what, count, _ in rows)
               + ". Build with --active-content refuse or strip to keep it from readers, or "
               "import with --active-content refuse to refuse it.")

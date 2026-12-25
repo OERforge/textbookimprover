@@ -2019,7 +2019,8 @@ def check_activecontent():
     address hidden by a tab and an entity, a frame, and a form found;
     an SVG's script, foreignObject, animation that sets a link, and
     declared entities found, and a script and an address under a prefix;
-    an old Word file named; a plain page, a
+    an old Word file named; a file, or a part of one, that isn't read told
+    from what a file holds (is_unread), whatever the reason; a plain page, a
     plain Word file, and a plain PDF finding nothing; and random bytes
     never a traceback."""
     import random
@@ -2122,6 +2123,30 @@ def check_activecontent():
     example = lambda name, what: next(e for _i, w, _c, e in activecontent.check(path(name))
                                       if w == what)
 
+    # Each reason a file isn't read, the limits lowered to a file's size
+    # for those of size.
+    with open(path("saved.mht"), "w", encoding="utf-8") as fh:
+        fh.write("MIME-Version: 1.0\nContent-Type: multipart/related\n\nDummy.\n")
+    with open(path("packed.svgz"), "wb") as fh:
+        fh.write(b"\x1f\x8b not gzip")
+    with open(path("utf16.svg"), "wb") as fh:
+        fh.write('<?xml version="1.0" encoding="UTF-16"?><svg/>'.encode("utf-16-le"))
+    with open(path("damaged.docx"), "wb") as fh:
+        fh.write(b"PK\x03\x04 not a zip")
+    unread_files = {name: list(by(name)) for name in (
+        "old.doc", "saved.mht", "packed.svgz", "utf16.svg", "damaged.docx")}
+    for limit, names in (("READ_LIMIT", ("plain.html", "plain.docx")),
+                         ("MEMBERS_LIMIT", ("plain.docx",))):
+        was = getattr(activecontent, limit)
+        setattr(activecontent, limit, 1)
+        try:
+            unread_files.update({f"{name} at {limit}": list(by(name)) for name in names})
+        finally:
+            setattr(activecontent, limit, was)
+    said = [activecontent.holds(whats) for whats in (
+        ["scripts"], ["encrypted, which the check can't read"],
+        ["word/embeddings/a.bin: a part too big to check", "macros"])]
+
     def fuzzed():
         # qpdf's warnings of a damaged PDF, which pikepdf logs, aren't
         # this check's.
@@ -2175,6 +2200,22 @@ def check_activecontent():
         ("an old Word file named as one the check can't read",
          lambda: list(by("old.doc")) == ["an old binary Office file, which this check can't "
                                          "read"]),
+        ("a finding that a file isn't read told from one of what it holds: an old Office file, "
+         "a web archive, a broken .svgz, an encoding the check can't read, a damaged zip, and "
+         "one past a limit of size or of members, but not a script, a macro, or XSLT",
+         lambda: all(whats and all(map(activecontent.is_unread, whats))
+                     for whats in unread_files.values())
+         and not any(map(activecontent.is_unread, (
+             "scripts", "macros", "embedded objects", activecontent.XSLT,
+             activecontent.SWITCH, activecontent.PLAYERS,
+             activecontent.UNREAD_EXTENSIONS[".hta"])))
+         or print("   ", unread_files)),
+        ("and what's said of a file goes by it",
+         lambda: said == ["holds what can run in a reader's browser",
+                          "can't be read to tell whether it holds what can run in a reader's "
+                          "browser",
+                          "holds what can run in a reader's browser, and can't all be read"]
+         or print("   ", said)),
         ("a plain page, Word file, and PDF finding nothing",
          lambda: by("plain.html") == {} and by("plain.docx") == {} and by("plain.pdf") == {}),
         ("random bytes in each kind never a traceback", fuzzed),

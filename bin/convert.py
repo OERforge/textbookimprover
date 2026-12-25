@@ -1618,8 +1618,6 @@ def report_active_content(base, part):
         writer = sidecars.csv_writer(fh)
         writer.writerow(["File", "Inside", "What", "Count", "Example", "Downloaded"])
         writer.writerows(rows)
-    files = len({row[0] for row in rows})
-    internet = len({row[0] for row in rows if row[5].startswith("the internet")})
     # --active-content refuse stops for any but a notice, a book's embedded
     # player among them (activecontent.PLAYERS). --active-content strip takes what
     # can run out of a page as it's read (active_pages) and out of an SVG
@@ -1652,21 +1650,29 @@ def report_active_content(base, part):
                "it out of them: take it out of each, or leave the file out of the book. ")
             + "Nothing was converted."
             + pikepdf_wanted(activecontent.NO_PIKEPDF in what))
-    left = {}
-    for where, _inside, what, *_ in rows:
-        if activecontent.is_unread(what) and where not in left.setdefault(what, []):
+    left, holding, internet = {}, set(), set()
+    for where, _inside, what, _count, _example, came in rows:
+        if came.startswith("the internet"):
+            internet.add(where)
+        if not activecontent.is_unread(what):
+            holding.add(where)
+        elif where not in left.setdefault(what, []):
             left[what].append(where)
+
+    def downloaded(files):
+        among = len(files & internet)
+        return f", {among} of them downloaded from the internet" if among else ""
     if left:
-        say(f"WARNING: {len({name for names in left.values() for name in names})} of the part's "
-            "files can't be read to tell whether they hold macros, scripts, actions, or "
+        unread = {name for names in left.values() for name in names}
+        from_there = downloaded(unread)
+        say(f"WARNING: {len(unread)} of the part's files{from_there}{',' if from_there else ''} "
+            "can't be read to tell whether they hold macros, scripts, actions, or "
             f"embedded objects: {by_reason(left)}. {os.path.relpath(report, top)} lists them."
             + pikepdf_wanted(activecontent.NO_PIKEPDF in left))
-    files = len({row[0] for row in rows if not activecontent.is_unread(row[2])})
-    if not files:
+    if not holding:
         return
-    say(f"NOTE: {files} of the part's files hold what a document can do besides be read: "
-        "macros, scripts, actions, or embedded objects"
-        + (f", {internet} of them downloaded from the internet" if internet else "")
+    say(f"NOTE: {len(holding)} of the part's files hold what a document can do besides be read: "
+        "macros, scripts, actions, or embedded objects" + downloaded(holding)
         + f" ({os.path.relpath(report, top)}). The check reads their structure and runs "
         "nothing in them, and it isn't a virus scan: look at each before you publish the "
         "book.")

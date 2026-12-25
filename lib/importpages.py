@@ -1419,7 +1419,7 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
             if rows:
                 out.active[rel] = rows
                 if no_active:
-                    out.refused.append((rel, "it holds what can run in a reader's browser "
+                    out.refused.append((rel, f"it {activecontent.holds([r[0] for r in rows])} "
                                         f"({refusing}): " + ", ".join(
                                             f"{what} ({count})" for what, count, _ in rows[:3])))
                     continue
@@ -1518,7 +1518,7 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
         if found:
             out.active[real] = found
             if no_active:
-                out.refused.append((real, "it holds what can run in a reader's browser "
+                out.refused.append((real, f"it {activecontent.holds([r[0] for r in found])} "
                                     f"({refusing}): " + ", ".join(
                                         f"{what} ({count})" for what, count, _ in found[:3])))
                 continue
