@@ -1954,6 +1954,8 @@ if how == "unwritable":             # a file where the cache's folder goes
     put(os.path.join(kept, "public", "nickname"), "")
 if how == "linked":
     put(os.path.join(work, "aside", "K1.json"), '{"items": []}')
+if how == "held":                   # the cache's own picture, of the fetched one's name
+    put(os.path.join(kept, "images", "0123456789abcdef.png"), "the cache's own")
 def run(arguments, folder, *rest, **more):
     if how == "untold":
         raise fetching.Late("late")
@@ -1982,7 +1984,9 @@ except KeyboardInterrupt:
 except fetching.Stop as error:
     said = str(error)
 print(json.dumps([said, sorted(os.path.relpath(os.path.join(here, n), kept).replace(os.sep, "/")
-                               for here, _, names in os.walk(kept) for n in names)]))
+                               for here, _, names in os.walk(kept) for n in names)]
+                 + ([open(os.path.join(kept, "images", "0123456789abcdef.png")).read()]
+                    if how == "held" else [])))
 """
 
 
@@ -2055,8 +2059,8 @@ url="#exercise/{code}"/></para></problem></exercise>""" for n, code in enumerate
         done = subprocess.run(["python3", "-c", FETCH_KEPT, ROOT, folder, how],
                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
         return json.loads(done.stdout) if done.returncode == 0 else [done.stderr[-900:], []]
-    late, stopped, unwritable, linked, untold = map(kept, (
-        "late", "interrupted", "unwritable", "linked", "untold"))
+    late, stopped, unwritable, linked, untold, held = map(kept, (
+        "late", "interrupted", "unwritable", "linked", "untold", "held"))
     from cnx import exercises
 
     class Full(exercises.Bank):
@@ -2119,6 +2123,9 @@ url="#exercise/{code}"/></para></problem></exercise>""" for n, code in enumerate
                             "None was fetched.", []] or fail(repr(untold))),
         ("nothing is taken through a folder that's a link",
          lambda: linked == [[0, 1, {}], [picture]] or fail(repr(linked))),
+        ("and a picture a fetch got isn't written over the cache's own of its name",
+         lambda: held == [[1, 0, {}], [picture, first], "the cache's own"]
+         or fail(repr(held))),
     ]
 
 
