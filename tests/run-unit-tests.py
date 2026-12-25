@@ -35395,6 +35395,52 @@ def check_playwright_env():
                 and gone[1].endswith("runs without Playwright.\nwent on \n")
                 or fail(repr((off, had, theirs, gone))))
 
+    def never_started():
+        """One that isn't the person's to run, or may have come with the
+        book, isn't started even to be asked what it has: its python3
+        here writes down every start, the asking too."""
+        def watched():
+            homes()
+            script(os.path.join(documented, "bin", "python3"),
+                   "#!/bin/sh\nprintf 'started|%s\\n' \"$1\" >> " + shlex.quote(log)
+                   + "\nif [ \"$1\" = -c ]; then echo '" + both + "'; fi\n")
+        asking = [sys.executable, hides, os.path.join(lib, "playwrightenv.py")]
+        got = {}
+        watched()
+        got["used"] = started(asking)
+        os.chmod(documented, 0o777)
+        got["open"] = started(asking)
+        watched()
+        os.chmod(os.path.join(documented, "bin"), 0o777)
+        got["open bin"] = started(asking)
+        watched()
+        got["given"] = restarted(os.path.join(documented, "a page"))
+        return (got["used"] == (0, documented + "\n", ["started|-c"])
+                and all(got[name][2] == [] and "isn't used: " + why in got[name][1]
+                        for name, why in (("open", "it's someone else's"),
+                                          ("open bin", "it's someone else's"),
+                                          ("given", "it holds what this was given")))
+                or fail(repr(got)))
+
+    def its_python():
+        """One whose python3 is someone else's file isn't the person's:
+        os.lstat here gives that one file another owner."""
+        homes(documented=both)
+        real, python = os.lstat, playwrightenv.python_in(documented)
+
+        def another(path, *rest, **more):
+            found = real(path, *rest, **more)
+            if os.fspath(path) != python:
+                return found
+            return os.stat_result(found[:4] + (found.st_uid + 1,) + found[5:])
+        mine = playwrightenv.trusted(documented)
+        os.lstat = another
+        try:
+            theirs = playwrightenv.trusted(documented)
+        finally:
+            os.lstat = real
+        return mine is True and theirs is False or fail(repr((mine, theirs)))
+
     def run_all():
         """run-all.sh, on a python3 with no Playwright that writes down
         what it's started with, beside the environment's."""
@@ -35450,6 +35496,9 @@ def check_playwright_env():
         ("a program goes on under its own Python where that has Playwright, where the "
          "environment holds the book or is in its folder, which is said, and, with a warning, "
          "where the one named can't be used, and what it starts doesn't look again", goes_on),
+        ("one open for anyone to write in, or whose bin/ is, or that holds what the program "
+         "was given isn't started even to ask what it has", never_started),
+        ("nor is one the person's whose python3 is someone else's file", its_python),
         ("run-all.sh runs every suite under it, as when it's active, says so, and stops at one "
          "named that can't be used", run_all),
     ]
