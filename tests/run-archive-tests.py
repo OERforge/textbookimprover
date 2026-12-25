@@ -2172,6 +2172,140 @@ def case_upstream(work):
     ]
 
 
+def case_unpacked_otherwise(work):
+    """Packing a part whose from names another commit, or other options,
+    than its pages were unpacked by, which the archive's settings and
+    crate would give for theirs: it's packed with a warning, as a run
+    warns, and with none where the record can't say. The commits' files
+    are put where fetch-project.py lays them out, with its record."""
+    commits = ["1" * 40, "2" * 40]
+    folder = os.path.join(work, "site")
+    record = os.path.join(folder, "output", "work", "unpacked", "book.txt")
+    packs = []
+
+    def settings(source):
+        write(os.path.join(folder, "project.yaml"), PROJECT.replace(
+            "    book: {kind: book}\n", "    book: {kind: book, from: {" + source + "}}\n"))
+
+    def at(commit):
+        return f"address: 'https://example.org/s.git', commit: '{commit}', unpacker: jekyll"
+
+    def fetched(commit):
+        top = os.path.join(folder, "output", "work", "fetched")
+        write(os.path.join(top, "book", "_config.yml"), "title: S\n")
+        write(os.path.join(top, "book", "one.md"),
+              f"---\ntitle: One\n---\n\nAt {commit[:4]}.\n")
+        write(os.path.join(top, "book.yaml"),
+              f"address: https://example.org/s.git\ncommit: '{commit}'\n")
+
+    def pack(*arguments):
+        """Pack as a release never packed before; its process, the
+        warnings on the part, and the commit the crate gives."""
+        if os.path.exists(os.path.join(folder, "ti-archive.yaml")):
+            os.remove(os.path.join(folder, "ti-archive.yaml"))
+        target = os.path.join(work, f"{len(packs)}.tiproj")
+        done = run("pack-project.py", "-d", folder, "-o", target, *arguments, env=epoch_env())
+        packs.append(done)
+        warned = [line for line in done.stdout.splitlines()
+                  if line.startswith("WARNING: src/book/ was unpacked ")]
+        graph = graph_of(target, "site-1.2") if done.returncode == 0 else {}
+        return done, warned, graph.get("https://example.org/s.git", {}).get("version")
+
+    book(folder)
+    shutil.rmtree(os.path.join(folder, "src", "book"))
+    os.makedirs(os.path.join(folder, "src", "book"))
+    settings(at(commits[0]))
+    write(os.path.join(folder, "output", ".textbookimprover"), "Made by a run.\n")
+    fetched(commits[0])
+    built = run("convert.py", "-d", folder, env=epoch_env())
+    kept = read(record) if os.path.exists(record) else ""
+    same = pack()
+    settings(at(commits[1]))
+    moved = pack()
+    again = run("pack-project.py", "-d", folder, "-o", os.path.join(work, "again.tiproj"),
+                env=epoch_env())
+    # Put back once packed, the settings are another release's.
+    settings(at(commits[0]))
+    released = run("pack-project.py", "-d", folder, "-o", os.path.join(work, "back.tiproj"),
+                   env=epoch_env())
+    settings(at(commits[1]))
+    # A record made again beside pages that differ, one that names no
+    # commit, one that's a link, one that's a folder, and none.
+    silent = {}
+    write(record, kept.replace("# from: ", "# made again: beside others\n# from: "))
+    silent["made again"] = pack()
+    write(record, kept.replace("# commit: ", "# commit: not one "))
+    silent["no commit"] = pack()
+    write(os.path.join(work, "elsewhere.txt"), kept)
+    os.remove(record)
+    os.symlink(os.path.join(work, "elsewhere.txt"), record)
+    silent["a link"] = pack()
+    os.remove(record)
+    os.makedirs(record)
+    silent["a folder"] = pack()
+    shutil.rmtree(record)
+    silent["none"] = pack()
+    # Unpacked again from the commit named.
+    shutil.rmtree(os.path.join(folder, "src", "book"))
+    os.makedirs(os.path.join(folder, "src", "book"))
+    write(record, kept)
+    emptied = pack()
+    fetched(commits[1])
+    os.remove(os.path.join(folder, "ti-archive.yaml"))
+    rebuilt = run("convert.py", "-d", folder, env=epoch_env())
+    later = pack()
+    # Options, of a file; one with a control character, shown as its escape.
+    write(record, kept.replace("# options: ", "# options: --linked-documents\x1b[2J")
+          .replace(f"# commit: {commits[0]}\n", ""))
+    settings("file: upstream/course.imscc, unpacker: cartridge")
+    write(os.path.join(folder, "upstream", "course.imscc"), "a cartridge")
+    options = pack()
+    settings("file: upstream/course.imscc, unpacker: cartridge, options: --linked-documents")
+    write(record, "# options: --linked-documents\n")
+    alone = pack()
+    return [
+        ("a part packed from the commit project.yaml names is packed without a word of it",
+         lambda: built.returncode == 0 and f"# commit: {commits[0]}\n" in kept
+         and same[0].returncode == 0 and not same[1] and same[2] == commits[0]
+         or fail(built.stdout + built.stderr + same[0].stdout + same[0].stderr)),
+        ("with another commit named since it was unpacked, packing warns, once, naming both, "
+         "what the archive says that isn't so, and what puts it right",
+         lambda: moved[0].returncode == 0 and moved[2] == commits[1] and len(moved[1]) == 1
+         and "was unpacked from the commit 111111111111, and project.yaml names the commit "
+             "222222222222 (project.parts.book.from)" in moved[1][0]
+         and "the archive's settings and its crate say" in moved[1][0]
+         and f'(commit: "{commits[0]}")' in moved[1][0]
+         and "output/work/unpacked/book.txt" in moved[1][0]
+         and "Packed " in moved[0].stdout or fail(moved[0].stdout + moved[0].stderr)),
+        ("and warns again when it's packed again; the setting put back then wants a new "
+         "version, as the warning says",
+         lambda: again.returncode == 0 and "WARNING: src/book/ was unpacked " in again.stdout
+         and "as a new version" in moved[1][0]
+         and released.returncode != 0 and "Give it a new version" in released.stderr
+         or fail(again.stdout + released.stderr)),
+        ("it says nothing on the word of a record made again beside pages that differ, one "
+         "that names no commit, a link, or a folder, nor without one",
+         lambda: all(done.returncode == 0 and not warned for done, warned, _ in silent.values())
+         or fail({name: done.stdout + done.stderr for name, (done, _, _) in silent.items()})),
+        ("nor of a part whose folder has been emptied, nor once it's unpacked from the commit "
+         "named",
+         lambda: not emptied[1] and rebuilt.returncode == 0
+         and later[0].returncode == 0 and not later[1] and later[2] == commits[1]
+         or fail(emptied[0].stdout + rebuilt.stderr + later[0].stdout + later[0].stderr)),
+        ("options changed since are warned of as the settings', not the crate's, a control "
+         "character in the record shown as its escape",
+         lambda: options[0].returncode == 0 and len(options[1]) == 1
+         and "and project.yaml names no options" in options[1][0]
+         and "the archive's settings give options" in options[1][0]
+         and "crate" not in options[1][0] and "commit" not in options[1][0]
+         and "\x1b" not in options[0].stdout and "--linked-documents" in options[1][0]
+         or fail(options[0].stdout + options[0].stderr)),
+        ("and one option written without a list is the same as the record's",
+         lambda: alone[0].returncode == 0 and not alone[1]
+         or fail(alone[0].stdout + alone[0].stderr)),
+    ]
+
+
 FILES_ONLY = """project:
   identifier: org.example.survey-2026
   version: "1.0"
@@ -4579,6 +4713,7 @@ CASES = [
     ("outline stub", case_toc_stub),
     ("restricted part", case_restricted_part),
     ("upstream", case_upstream),
+    ("a part unpacked otherwise than its settings say", case_unpacked_otherwise),
     ("files only", case_files_only),
     ("crate metadata", case_crate_metadata),
     ("unsafe archives", case_unsafe_archives),

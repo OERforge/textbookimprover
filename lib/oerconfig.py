@@ -1496,6 +1496,15 @@ def from_problems(source, what):
     return _from_problems(source, what)
 
 
+def from_options(source):
+    """A part's from's options as the list its unpacker is given: one
+    alone may be written without a list. from_problems says which it may
+    be given, and is asked before any is used."""
+    options = source.get("options") if isinstance(source, dict) else None
+    return [str(o) for o in (options if isinstance(options, list) else
+                             [options] if options else [])]
+
+
 def _from_problems(source, what):
     """What's wrong with a part's from: a path inside the project, or a
     mapping naming its file and unpacker, or the address and commit a

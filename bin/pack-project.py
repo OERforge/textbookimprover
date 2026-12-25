@@ -57,6 +57,12 @@ reads those parts' pages with Pandoc in a sandbox, as the import does
 Pandoc can't be had, says the pages weren't read for the warning, and
 why; a build that made nothing the level holds reads none.
 
+It warns too of a part whose pages were unpacked from another commit, or
+with other options, than project.yaml names now, by the record a run
+kept of the unpacking (output/work/unpacked/<part>.txt), since the
+archive's settings, and for a commit its crate, then say what isn't so
+of them.
+
 Copyright 2026 Robert Szarka
 
 This program is free software: you can redistribute it and/or modify

@@ -8890,7 +8890,8 @@ def check_renaming():
     os.symlink(os.path.join(elsewhere, "secret.txt"), os.path.join(top, "src", "book", "l.md"))
     reads = {}
     for name, path in (("file", "src/book/two.md"), ("link", "src/book/l.md"),
-                       ("folder link", "src/linked/secret.txt"), ("climbing", "../x")):
+                       ("folder link", "src/linked/secret.txt"), ("climbing", "../x"),
+                       ("folder", "src/book/media")):
         try:
             reads[name] = renaming.read_below(top, path)
         except projectpaths.Refused as why:
@@ -8926,6 +8927,8 @@ def check_renaming():
          lambda: reads["file"] == "# Two \u2014 it\n".encode("utf-8")
          and all(isinstance(reads[k], str) for k in ("link", "folder link", "climbing"))
          or fail(reads)),
+        ("and a folder where a file should be is refused in the same way",
+         lambda: "isn't a file" in str(reads["folder"]) or fail(reads)),
         ("adopt-pages.py's renaming: a name with -- gets one hyphen, numbered where taken, "
          "and a reference follows it",
          lambda: names == {"ch1--intro": "ch1-intro-2", "ch2--a": "ch2-a"}

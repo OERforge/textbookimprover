@@ -138,10 +138,12 @@ def read_below(top, path, most=MOST_BYTES):
     except OSError as error:
         raise Refused(f"{projectarchive.shown(path)} can't be read "
                       f"({error.strerror or error}); a link isn't followed.") from None
+    # Asked before the file is made of it: fdopen raises for a folder.
+    status = os.fstat(fd)
+    if not stat.S_ISREG(status.st_mode):
+        os.close(fd)
+        raise Refused(f"{projectarchive.shown(path)} isn't a file.")
     with os.fdopen(fd, "rb") as fh:
-        status = os.fstat(fh.fileno())
-        if not stat.S_ISREG(status.st_mode):
-            raise Refused(f"{projectarchive.shown(path)} isn't a file.")
         if status.st_size > most:
             raise Refused(f"{projectarchive.shown(path)} is larger than {most} bytes.")
         # Read by its own size, not most: Python makes room for what read

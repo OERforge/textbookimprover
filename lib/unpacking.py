@@ -157,11 +157,15 @@ def read_record(out, part):
     there is no record."""
     try:
         with open(record_path(out, part), encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
+            return parsed_record(fh.read())
     except OSError:
         return None
+
+
+def parsed_record(text):
+    """read_record's two, of a record's text."""
     head, found = {}, {}
-    for line in lines:
+    for line in text.splitlines():
         if line.startswith("# ") and ": " in line:
             key, value = line[2:].split(": ", 1)
             head.setdefault(key, value)

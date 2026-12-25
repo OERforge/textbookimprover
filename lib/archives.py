@@ -326,6 +326,48 @@ project:
 """
 
 
+def unpacked_warnings(root, project, parts):
+    """A warning for each of parts, those whose sources the archive holds,
+    unpacked from another commit, or with other options, than its from
+    names now (unpacking.unpacked_otherwise): the settings packed, and for
+    a commit the crate, then say what isn't so of the pages. It goes by
+    the record a run kept of the unpacking, read through no link, and says
+    nothing where there's none, or where the record was made again beside
+    sources that differ, as a run doesn't (convert.unpack_upstream)."""
+    import renaming
+    import unpacking
+    settings_ = project.get("parts") if isinstance(project.get("parts"), dict) else {}
+    out = []
+    for part in parts:
+        block = settings_.get(part)
+        named = block.get("from") if isinstance(block, dict) else None
+        if not named:
+            continue
+        record = os.path.relpath(unpacking.record_path(root, part), root).replace(os.sep, "/")
+        try:
+            text = renaming.read_below(root, record, 1 << 26).decode("utf-8", "replace")
+        except renaming.Refused:
+            continue
+        head = unpacking.parsed_record(text)[0]
+        commit = str(named.get("commit") or "") if isinstance(named, dict) else ""
+        was, asked = unpacking.unpacked_otherwise(head, oerconfig.from_options(named), commit)
+        if not was or unpacking.MADE_AGAIN in head:
+            continue
+        other = was[0].startswith("from the commit ")
+        out.append(
+            f"src/{part}/ was unpacked {' and '.join(was)}, and project.yaml names "
+            f"{' and '.join(asked)} (project.parts.{part}.from), so "
+            + ("the archive's settings and its crate say the part came from a commit its pages "
+               "weren't unpacked from" if other else
+               "the archive's settings give options the part's pages weren't unpacked with")
+            + ". If the pages are the ones you mean, set project.yaml back to what they were "
+            "unpacked by" + (f" (commit: \"{head['commit']}\")" if other else "")
+            + "; if project.yaml is right, unpack the part again, or, if you've brought the "
+            f"pages up to it by hand, delete {record} (docs/layout.md, \"Unpacking a part from "
+            "upstream\"). Then pack it again, as a new version.")
+    return out
+
+
 def pack(root, target=None, include_restricted=False, with_upstream=False,
          environ=None, toc=None, include_all_html=False, require_record=False,
          toc_stub=None, with_outputs=False, built_by=None, thin=None, check_thin=None,
@@ -349,7 +391,8 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
     build's record, it warns where that build wouldn't be replicated as
     recorded at a replication's defaults (replication_warnings), each
     page read by Pandoc in a sandbox, or without one where not sandboxed
-    (--no-sandbox).
+    (--no-sandbox); and it warns of a part unpacked otherwise than its
+    from says (unpacked_warnings).
     Returns Packed; raises Stop where packing refuses."""
     if toc and toc_stub:
         raise Stop("--toc and --toc-stub each pack the outline a build read; give one. "
@@ -496,6 +539,8 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
                        "without --with-upstream, so nothing in the archive would build the "
                        "part. Run convert.py once, which unpacks it, or pack with "
                        "--with-upstream. Nothing was packed.")
+    warnings.extend(unpacked_warnings(root, project, sorted(
+        {f["part"] for f in kept_files if f["role"] == "source" and f.get("part")})))
     if callable(thin):
         thin = thin([f["path"] for f in kept_files if f.get("role")
                      in projectarchive.FETCHED_ROLES])
