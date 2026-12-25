@@ -151,6 +151,10 @@ def _run(arguments, work, environ, sandboxed, timeout, also=(), network=False):
         network=network, keep=("PYTHONPATH", TOKEN_VARIABLE))
 
 
+def _hours(seconds):
+    return f"{seconds / 3600:g} hour{'' if seconds == 3600 else 's'}"
+
+
 def _last(err):
     lines = [line for line in err.strip().splitlines() if line.strip()]
     return projectarchive.shown(lines[-1], 300) if lines else "it ended without saying why"
@@ -165,11 +169,14 @@ def lacking(part, environ=None, sandboxed=True):
     try:
         kept = cache()
         listing = os.path.join(work, "lacking.tsv")
-        code, _, err = _run(
-            [f"--book={book}" for book in part.books]
-            + ["--missing", f"--exercises-cache={os.path.realpath(kept)}",
-               f"--write-list={listing}", part.folder],
-            work, environ, sandboxed, FINDING, also=[part.folder, kept])
+        try:
+            code, _, err = _run(
+                [f"--book={book}" for book in part.books]
+                + ["--missing", f"--exercises-cache={os.path.realpath(kept)}",
+                   f"--write-list={listing}", part.folder],
+                work, environ, sandboxed, FINDING, also=[part.folder, kept])
+        except fetching.Late:
+            code, err = 1, f"putting the book together took more than {_hours(FINDING)}"
         if code != 0 or os.path.islink(listing) or not os.path.isfile(listing):
             raise fetching.Stop(
                 f"Which exercises the part {part.name} keeps in OpenStax's exercise bank "
@@ -212,6 +219,40 @@ def _plain(path):
     return os.path.isfile(path) and not os.path.islink(path)
 
 
+def _take(fresh, kept, wanted):
+    """Move what a fetch left in fresh, its own cache, into kept, the one a
+    run reads: (how many of wanted are there now, how many pictures came,
+    {why: [what couldn't be put there]}). fresh is what a program that had
+    the network wrote, so a folder of it that's a link is passed over with
+    what it leads to."""
+    top, there, came, unkept = os.path.realpath(fresh), 0, 0, collections.OrderedDict()
+
+    def moved(below, dest, name):
+        here = os.path.join(top, below)
+        if os.path.realpath(os.path.dirname(here)) != os.path.dirname(here):
+            return False
+        if not (_readable(here) if below.endswith(".json") else _plain(here)):
+            return False
+        try:
+            _copy(here, dest)
+        except OSError as error:
+            unkept.setdefault("it couldn't be kept in the cache: "
+                              + (error.strerror or type(error).__name__), []).append(name)
+            return False
+        return True
+
+    for kind, name in wanted:
+        dest = os.path.join(kept, _answer(kind, name))
+        there += _readable(dest) or moved(_answer(kind, name), dest, name)
+    images = os.path.join(top, "images")
+    if os.path.isdir(images) and not os.path.islink(images):
+        for name in sorted(os.listdir(images)):
+            dest = os.path.join(kept, "images", name)
+            if PICTURE.fullmatch(name) and not os.path.exists(dest):
+                came += moved(os.path.join("images", name), dest, name)
+    return there, came, unkept
+
+
 def _readable(path):
     """Whether path is an answer's file: a file and no link, and of the
     bank's shape, by cnx.exercises.answer's rule, which needs lxml. One in
@@ -230,7 +271,8 @@ def _readable(path):
 def fetch(part, wanted, environ=None, sandboxed=True):
     """Fetch wanted (lacking's) and their pictures into the cache: (how many
     exercises are there now, how many pictures came, {why: [what couldn't be
-    had for it]})."""
+    had for it]}). What had come is kept where the time a fetch is given
+    runs out, and where a person stops it."""
     environ = os.environ if environ is None else environ
     work = projectpaths.mkdtemp(prefix="exercises-")
     try:
@@ -245,30 +287,29 @@ def fetch(part, wanted, environ=None, sandboxed=True):
             if _readable(os.path.join(kept, _answer(kind, code))):
                 _copy(os.path.join(kept, _answer(kind, code)),
                       os.path.join(fresh, _answer(kind, code)))
-        code, _, err = _run([f"--list={listing}", f"--exercises-cache={fresh}"], work, environ,
-                            sandboxed, fetching.DEADLINE, network=True)
-        there = 0
-        for kind, name in wanted:
-            here, dest = (os.path.join(f, _answer(kind, name)) for f in (fresh, kept))
-            if not _readable(dest) and _readable(here):
-                _copy(here, dest)
-            there += _readable(dest)
-        images, came = os.path.join(fresh, "images"), 0
-        if os.path.isdir(images) and not os.path.islink(images):
-            for name in sorted(os.listdir(images)):
-                dest = os.path.join(kept, "images", name)
-                if PICTURE.fullmatch(name) and _plain(os.path.join(images, name)) \
-                        and not os.path.exists(dest):
-                    _copy(os.path.join(images, name), dest)
-                    came += 1
-        failures, report = collections.OrderedDict(), os.path.join(work, "fetch-failures.tsv")
+        late = False
+        try:
+            code, _, err = _run([f"--list={listing}", f"--exercises-cache={fresh}"], work,
+                                environ, sandboxed, fetching.DEADLINE, network=True)
+        except fetching.Late:
+            late = True
+        except KeyboardInterrupt:
+            _take(fresh, kept, wanted)
+            raise
+        there, came, failures = _take(fresh, kept, wanted)
+        report = os.path.join(work, "fetch-failures.tsv")
         if _plain(report):
             with open(report, encoding="utf-8") as fh:
                 for line in fh:
                     row = line.rstrip("\n").split("\t")
                     if len(row) == 3:
                         failures.setdefault(row[2], []).append(row[1])
-        if code != 0 and not failures:
+        if late:
+            told = {name for names in failures.values() for name in names}
+            failures[f"the {_hours(fetching.DEADLINE)} a fetch is given ran out"] = [
+                name for kind, name in wanted if name not in told
+                and not _readable(os.path.join(kept, _answer(kind, name)))]
+        elif code != 0 and not failures:
             failures[_last(err)] = []
         return there, came, failures
     finally:

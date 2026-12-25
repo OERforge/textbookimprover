@@ -42,6 +42,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import base64
 import csv
+import errno
 import hashlib
 import io
 import json
@@ -1929,6 +1930,195 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
          and all("Which shop?" in read(os.path.join(folder, "public", "nickname", name))
                  for folder in (spoiled, respoiled) for name in ("TEST_H1.json", "TEST_H2.json"))
          or fail(damaged.stderr[-900:] + mended.stdout[-500:] + mended.stderr[-500:])),
+    ]
+
+
+# What a fetch of exercises keeps (lib/bankfetch.py), in a process of its
+# own: util/fetch-exercises.py's work stood in for by what it leaves in its
+# folder, and by how it ends, HOW. It prints what the fetch gave, or what it
+# raised, and what the cache then holds.
+FETCH_KEPT = """
+import json, os, sys
+root, work, how = sys.argv[1:4]
+sys.path.insert(0, os.path.join(root, "lib"))
+import bankfetch, fetching
+os.environ["XDG_CACHE_HOME"] = os.path.join(work, "xdg")
+os.environ.pop("OPENSTAX_EXERCISES_TOKEN", None)
+kept = bankfetch.cache()
+wanted = [("nickname", "K1"), ("nickname", "K2"), ("tag", "K3")]
+def put(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(text)
+if how == "unwritable":             # a file where the cache's folder goes
+    put(os.path.join(kept, "public", "nickname"), "")
+if how == "linked":
+    put(os.path.join(work, "aside", "K1.json"), '{"items": []}')
+def run(arguments, folder, *rest, **more):
+    if how == "untold":
+        raise fetching.Late("late")
+    fresh = [a.split("=", 1)[1] for a in arguments if a.startswith("--exercises-cache=")][0]
+    if how == "linked":
+        os.makedirs(os.path.join(fresh, "public"))
+        os.symlink(os.path.join(work, "aside"), os.path.join(fresh, "public", "nickname"))
+    else:
+        put(os.path.join(fresh, "public", "nickname", "K1.json"), '{"items": []}')
+        put(os.path.join(fresh, "public", "nickname", "tmp1"), '{"items": [')
+    put(os.path.join(fresh, "images", "0123456789abcdef.png"), "a picture")
+    if how == "late":
+        raise fetching.Late("late")
+    if how == "interrupted":
+        raise KeyboardInterrupt
+    return 0, "", ""
+bankfetch._run = run
+part = bankfetch.Part("book", work, [])
+try:
+    if how == "untold":
+        bankfetch.lacking(part, sandboxed=False)
+    said = bankfetch.fetch(part, wanted, sandboxed=False)
+    said = [said[0], said[1], dict(said[2])]
+except KeyboardInterrupt:
+    said = "interrupted"
+except fetching.Stop as error:
+    said = str(error)
+print(json.dumps([said, sorted(os.path.relpath(os.path.join(here, n), kept).replace(os.sep, "/")
+                               for here, _, names in os.walk(kept) for n in names)]))
+"""
+
+
+def case_exercise_names(work):
+    """An exercise named longer than a file's name may be, by a book, which
+    anyone may have written: the book is unpacked without it, said in its
+    place and in the report, though the cache has others; asked of the
+    bank, it's one that couldn't be kept, and the others are fetched. A
+    cache that can't be written keeps none and says why, in the system's
+    words and without the cache's path. And what a fetch of a project's
+    exercises had got when its time ran out, or when a person stopped it,
+    is kept."""
+    long = "L" * 300
+    repo = os.path.join(work, "osbooks-names")
+    write(os.path.join(repo, "META-INF", "books.xml"),
+          '<container xmlns="https://openstax.org/namespaces/book-container" version="1">'
+          '<book slug="tiny-names" style="marketing" '
+          'href="../collections/tiny-names.collection.xml"/></container>')
+    write(os.path.join(repo, "collections", "tiny-names.collection.xml"),
+          COLLECTION.format(title="Tiny Names", slug="tiny-names",
+                            uuid="66666666-2222-4333-8444-777777777777", content="""
+<col:subcollection><md:title>Selling Basics</md:title><col:content>
+<col:module document="m35001"/><col:module document="m35002"/>
+</col:content></col:subcollection>"""))
+    module(repo, "m35001", "In Focus", """
+<para id="p1">A shop opens.</para>""", cls="introduction")
+    module(repo, "m35002", "What Selling Is", """
+<para id="p1">Selling is offering.</para>
+<section id="kc" class="knowledge-check"><title>Knowledge Check</title>"""
+           + "".join(f"""
+<exercise id="x{n}"><problem id="pr{n}"><para id="pp{n}"><link class="os-embed"
+url="#exercise/{code}"/></para></problem></exercise>""" for n, code in enumerate(
+               (long, "TEST_N1", "TEST_N2"), 1)) + "</section>")
+    answers = {code: bank_item(code[:9], "Which shop?", ["This", "That"], 0, "This.")
+               for code in (long, "TEST_N1", "TEST_N2")}
+    cache = os.path.join(work, "cache")
+    write(os.path.join(cache, "public", "nickname", "TEST_N1.json"),
+          json.dumps(answers["TEST_N1"]))
+    book = os.path.join(work, "book")
+    unpacked = unpack(repo, book, "--exercises-cache", cache)
+    rows = [r for r in report_of(book) if long in "".join(map(str, r.values()))] \
+        if unpacked.returncode == 0 else []
+    with open(os.path.join(work, "bank.json"), "w", encoding="utf-8") as fh:
+        json.dump({"https://exercises.openstax.org/api/exercises?q=nickname:" + code: answer
+                   for code, answer in answers.items()}, fh)
+    write(os.path.join(work, "runner.py"), BANK_RUNNER)
+    write(os.path.join(work, "asked.txt"), "")
+
+    def fetched(name, into):
+        folder = os.path.join(work, name)
+        os.makedirs(folder)
+        env = dict(os.environ)
+        env.pop("OPENSTAX_EXERCISES_TOKEN", None)
+        done = subprocess.run(
+            ["python3", os.path.join(work, "runner.py"), os.path.join(ROOT, "lib"),
+             os.path.join(ROOT, "util", "fetch-exercises.py"), os.path.join(work, "bank.json"),
+             os.path.join(work, "asked.txt"), repo, "--exercises-cache", into],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=folder, env=env)
+        report = os.path.join(folder, "fetch-failures.tsv")
+        return done, read(report) if os.path.exists(report) else ""
+    others = fetched("others", cache)
+    # A file where the folder of answers goes, which no one can write in.
+    blocked = os.path.join(work, "blocked")
+    write(os.path.join(blocked, "public", "nickname"), "")
+    unwritten = fetched("unwritten", blocked)
+
+    def kept(how):
+        folder = os.path.join(work, "kept-" + how)
+        os.makedirs(folder)
+        done = subprocess.run(["python3", "-c", FETCH_KEPT, ROOT, folder, how],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return json.loads(done.stdout) if done.returncode == 0 else [done.stderr[-900:], []]
+    late, stopped, unwritable, linked, untold = map(kept, (
+        "late", "interrupted", "unwritable", "linked", "untold"))
+    from cnx import exercises
+
+    class Full(exercises.Bank):
+        """A bank with a newer version, and a cache on a full disk."""
+        def _fetch(self, url, auth=True):
+            newer = json.loads(json.dumps(answers["TEST_N1"]))
+            newer["items"][0].update(version=2, uid="1@2")
+            return json.dumps(newer).encode("utf-8")
+
+        @staticmethod
+        def _keep(path, data):
+            raise OSError(errno.ENOSPC, "No space left on device", path)
+    full = Full(cache=cache, update=True)
+    had = full.get("nickname", "TEST_N1")
+    picture, first = "images/0123456789abcdef.png", "public/nickname/K1.json"
+
+    def fail(message):
+        raise AssertionError(message)
+    return [
+        ("a book with an exercise named longer than a file may be is unpacked without it, "
+         "with the cache's others, the page and the report saying so",
+         lambda: unpacked.returncode == 0
+         and read(book, "1-1-what-selling-is.html").count("couldn't be put in here") == 2
+         and "Which shop?" in read(book, "1-1-what-selling-is.html")
+         and len(rows) == 1 and "not in the cache, and offline" in str(rows[0])
+         or fail(unpacked.stderr[-900:] + repr(rows)[:900])),
+        ("asked of the bank, it couldn't be kept, and the others are fetched, no part of a "
+         "file left behind",
+         lambda: others[0].returncode == 1
+         and others[1] == f"nickname\t{long}\tcouldn't be kept in the cache: File name too "
+                          "long\n"
+         and sorted(os.listdir(os.path.join(cache, "public", "nickname")))
+         == ["TEST_N1.json", "TEST_N2.json"]
+         or fail(others[0].stderr[-900:] + others[1][:900])),
+        ("a cache that can't be written keeps none, and each says why, without the cache's "
+         "path",
+         lambda: unwritten[0].returncode == 1
+         and unwritten[1].count("couldn't be kept in the cache: ") == 3
+         and work not in unwritten[1]
+         or fail(unwritten[0].stderr[-900:] + unwritten[1][:900])),
+        ("a newer version the cache can't keep leaves the cache's, said with why",
+         lambda: had == answers["TEST_N1"] and not full.updated and full.not_updated == {
+             ("nickname", "TEST_N1"): "the bank's 1@2 couldn't be kept in the cache: No space "
+                                      "left on device"} or fail(repr(full.not_updated))),
+        ("what a fetch had got when its time ran out is kept, whole files alone, and what it "
+         "hadn't is named with why",
+         lambda: late == [[1, 1, {"the 2 hours a fetch is given ran out": ["K2", "K3"]}],
+                          [picture, first]] or fail(repr(late))),
+        ("and what it had got when a person stopped it",
+         lambda: stopped == ["interrupted", [picture, first]] or fail(repr(stopped))),
+        ("what the cache can't be given is named with why, and the rest is kept",
+         lambda: unwritable[0][:2] == [0, 1] and unwritable[1] == [picture, "public/nickname"]
+         and [names for why, names in unwritable[0][2].items()
+              if why.startswith("it couldn't be kept in the cache: ") and work not in why]
+         == [["K1"]] or fail(repr(unwritable))),
+        ("a book that takes longer to put together than it's given is said so, in words of its "
+         "own",
+         lambda: untold == ["Which exercises the part book keeps in OpenStax's exercise bank "
+                            "couldn't be told: putting the book together took more than 1 hour. "
+                            "None was fetched.", []] or fail(repr(untold))),
+        ("nothing is taken through a folder that's a link",
+         lambda: linked == [[0, 1, {}], [picture]] or fail(repr(linked))),
     ]
 
 
@@ -4987,6 +5177,8 @@ CASES = [
     ("util/fetch-exercises.py, for books and for a list", case_fetch_exercises),
     ("a run that unpacks a book whose exercises aren't in the cache", case_run_not_cached),
     ("the warning of what the cache lacks, by hand", case_not_cached_by_hand),
+    ("exercises whose names no file can have, and what a fetch of them keeps",
+     case_exercise_names),
     ("bin/fetch-project.py, on a book that keeps exercises in the bank", case_fetch_project),
     ("the bank's TeX, in LaTeX's forms", case_texforms),
     ("the bank's decorative pictures, as the pages show them",

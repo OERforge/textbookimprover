@@ -9242,6 +9242,68 @@ def check_fetching():
     ]
 
 
+# What fetching.run_apart starts, in a process of its own: a program that
+# starts another, which outlives it, and says which that is; stopped by the
+# time it's given, or by a Ctrl-C once the second has begun.
+APART_ENDED = """
+import os, signal, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+import fetching
+work, how = sys.argv[2:4]
+held = os.path.join(work, "pid")
+def interrupt():
+    while not os.path.exists(held):
+        time.sleep(0.05)
+    os.kill(os.getpid(), signal.SIGINT)
+if how == "interrupted":
+    threading.Thread(target=interrupt, daemon=True).start()
+try:
+    fetching.run_apart(["/bin/sh", "-c", "sleep 300 > /dev/null 2>&1 & echo $! > pid.new; "
+                        "mv pid.new pid; wait"],
+                       work, os.environ, False, 3 if how == "late" else 250)
+except fetching.Late as error:
+    print("Late", isinstance(error, fetching.Stop))
+except KeyboardInterrupt:
+    print("KeyboardInterrupt")
+"""
+
+
+def check_run_apart_ends():
+    """fetching.run_apart, without a sandbox, where bubblewrap doesn't end
+    everything with it: past its time, or stopped by a person, what it
+    started and what that started are ended, though a terminal's Ctrl-C
+    reaches neither, each being in a session of its own; past its time is
+    a Stop of its own kind, for a caller that keeps what had come."""
+    said, left = {}, {}
+    for how in ("late", "interrupted"):
+        work = scratch("apart-ended-")
+        said[how] = subprocess.run(
+            [sys.executable, "-c", APART_ENDED, os.path.join(ROOT, "lib"), work, how],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        held = os.path.join(work, "pid")
+        if not os.path.exists(held):
+            continue                # late before it began: nothing to end
+        with open(held, encoding="utf-8") as fh:
+            pid = fh.read().strip()
+        for _ in range(100):
+            state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True,
+                                   text=True, stdin=subprocess.DEVNULL).stdout.strip()
+            if not state or state.startswith("Z"):
+                break
+            time.sleep(0.1)
+        else:
+            left[how] = state
+            os.kill(int(pid), 9)
+    return [
+        ("past its time it raises Late, a Stop, and a Ctrl-C goes on up",
+         lambda: said["late"].stdout.split() == ["Late", "True"]
+         and said["interrupted"].stdout.split() == ["KeyboardInterrupt"]
+         or fail(str(said))),
+        ("and nothing it started goes on, either way",
+         lambda: not left or fail(str(left))),
+    ]
+
+
 def check_audience():
     """lib/bookcontents.py: an audience in contents, one name or a list,
     kept in AUDIENCES' order; a group's handed to its pages, a page's own
@@ -35142,6 +35204,7 @@ GROUPS = [
      check_compare_projects),
     ("lib/mergeprojects.py, two versions of a project merged", check_merge_projects),
     ("lib/fetching.py, the fetch step: files a thin archive lists by URL", check_fetching),
+    ("lib/fetching.py, what's run apart ended with it", check_run_apart_ends),
     ("lib/fetchnet.py, where a fetch may go, and git held to it", check_fetch_addresses),
     ("lib/renaming.py, pages given new names and the files written for them",
      check_renaming),

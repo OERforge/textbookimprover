@@ -80,6 +80,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import sysconfig
@@ -116,6 +117,10 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 
 class Stop(Exception):
     """The fetch can't go on; nothing it fetched was laid out."""
+
+
+class Late(Stop):
+    """What was run apart took longer than it's given, and was stopped."""
 
 
 def default_store(environ=None):
@@ -276,7 +281,9 @@ def run_apart(command, work, environ, sandboxed, timeout, also=(), network=True,
     module's description says, or not: (exit code, its output, its
     errors). also: what it reads besides (sandbox.apart_shown's). network:
     whether it has the machine's. keep: variables it's given besides KEPT.
-    Raises Stop where there's no sandbox to be had, or past timeout."""
+    Raises Stop where there's no sandbox to be had, and Late past timeout.
+    However it's left, a person's Ctrl-C among the ways, nothing it
+    started goes on."""
     home = os.path.join(work, "home")
     os.makedirs(home, exist_ok=True)
     env = _environment(environ, home, keep)
@@ -292,7 +299,7 @@ def run_apart(command, work, environ, sandboxed, timeout, also=(), network=True,
         try:
             done = sandbox.apart(command, readable, work, env, timeout, network=network)
         except subprocess.TimeoutExpired:
-            raise Stop("The fetch took longer than it's given. Nothing was laid out.")
+            raise Late("The fetch took longer than it's given. Nothing was laid out.")
         return done.returncode, done.stdout, done.stderr
     preexec = None
     if kind == "landlock":
@@ -305,10 +312,17 @@ def run_apart(command, work, environ, sandboxed, timeout, also=(), network=True,
                                start_new_session=True, preexec_fn=preexec)
     try:
         out, err = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        process.kill()
+    except BaseException as error:
+        # It has a session of its own, so a terminal's Ctrl-C doesn't reach
+        # it, or the git it started: the whole of it is ended here.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass
         process.communicate()
-        raise Stop("The fetch took longer than it's given. Nothing was laid out.")
+        if isinstance(error, subprocess.TimeoutExpired):
+            raise Late("The fetch took longer than it's given. Nothing was laid out.") from None
+        raise
     return process.returncode, out, err
 
 

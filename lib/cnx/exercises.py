@@ -79,6 +79,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import concurrent.futures
+import errno
 import hashlib
 import http.client
 import json
@@ -190,6 +191,13 @@ def _why(exc):
     return str(exc) or type(exc).__name__
 
 
+def _unkept(exc):
+    """Why the cache couldn't keep a file, in the system's words and not
+    its path, which would tell whoever reads a report where a person's
+    files are kept (cache_named)."""
+    return f"couldn't be kept in the cache: {exc.strerror or type(exc).__name__}"
+
+
 def versions(data):
     """An answer's exercises, as {number: version}."""
     return {item.get("number"): item.get("version") or 0 for item in _items(data)}
@@ -249,15 +257,18 @@ class Bank:
 
     def cached(self, kind, code):
         """The cache's copy of the bank's answer, or None where it has none,
-        or a file that isn't one (damaged): then as if it had none, so it's
-        fetched again and written over."""
+        or what can't be read as one (damaged): then as if it had none, so
+        it's fetched again and written over. A book names its exercises, so
+        one may have a name longer than a file's can be, which the cache
+        has none of."""
         try:
             with open(self.path(kind, code), "rb") as fh:
                 return answer(fh.read())
         except FileNotFoundError:
             return None
-        except ValueError:
-            self.damaged.add((kind, code))
+        except (OSError, ValueError) as exc:
+            if getattr(exc, "errno", None) != errno.ENAMETOOLONG:
+                self.damaged.add((kind, code))
             return None
 
     def get(self, kind, code):
@@ -279,7 +290,11 @@ class Bank:
         except FETCH_ERRORS as exc:
             self.failures[(kind, code)] = f"couldn't be fetched: {_why(exc)}"
             return None
-        self._write(kind, code, data)
+        try:
+            self._write(kind, code, data)
+        except OSError as exc:
+            self.failures[(kind, code)] = _unkept(exc)
+            return None
         self.failures.pop((kind, code), None)       # a failure asking before
         return data
 
@@ -323,7 +338,11 @@ class Bank:
         if now.keys() == was.keys() and all(now[number] == was[number] for number in shared):
             self.unchanged.add((kind, code))
             return
-        self._write(kind, code, new)
+        try:
+            self._write(kind, code, new)
+        except OSError as exc:
+            self.not_updated[(kind, code)] = f"the bank's {uids(new)} {_unkept(exc)}"
+            return
         self.updated[(kind, code)] = (uids(old), uids(new))
 
     def prefetch(self, wanted, workers=8):
@@ -378,9 +397,13 @@ class Bank:
     def _keep(path, data):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp, path)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, path)
+        except BaseException:
+            os.remove(tmp)
+            raise
 
 
 def public(address):
