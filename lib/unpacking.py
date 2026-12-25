@@ -171,12 +171,28 @@ def read_record(out, part):
     return head, found
 
 
+# How much of a part's options a message quotes: longer than any a person
+# gives an unpacker, and short enough for a line. Neither a record nor
+# project.yaml holds them to a length, and a project can be a stranger's.
+OPTIONS_QUOTED = 200
+
+
+def _quoted(options):
+    """Options as a message gives them, whole to OPTIONS_QUOTED
+    characters, and past that cut there, saying so."""
+    said = " ".join(options) or "no options"
+    if len(said) <= OPTIONS_QUOTED:
+        return said
+    return f"{said[:OPTIONS_QUOTED]}... (cut here, of {len(said)} characters)"
+
+
 def unpacked_otherwise(head, options, commit):
     """(what a part was unpacked by, what its settings name now), each a
     list of phrases, where a record's head and the settings differ in the
     commit or in the options; two empty lists where they don't. A record
     that gives no commit says nothing of one. The order of the options
-    doesn't count, nor does --update-exercises, which a run leaves out."""
+    doesn't count, nor does --update-exercises, which a run leaves out.
+    All of them are compared, and _quoted gives what's said of them."""
     was, now = [], []
     then = head.get("commit") or ""
     if commit and then != commit and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", then):
@@ -187,8 +203,8 @@ def unpacked_otherwise(head, options, commit):
         return [word for word in words.split() if word != "--update-exercises"]
     before, asked = given(head.get("options", "")), given(" ".join(options))
     if sorted(before) != sorted(asked):
-        was.append("with " + (" ".join(before) or "no options"))
-        now.append(" ".join(asked) or "no options")
+        was.append("with " + _quoted(before))
+        now.append(_quoted(asked))
     return was, now
 
 

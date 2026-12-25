@@ -1527,6 +1527,13 @@ def case_from_changed(work):
     empty(course)
     emptied = convert(course)
     settled = convert(course)
+    # Options past what a warning quotes, in the record and the settings.
+    settings(course, file + [f"options: [--linked-documents={'n' * 5000}]"])
+    whole = read(course, unpacked)
+    with open(os.path.join(course, unpacked), "w") as fh:
+        fh.write(whole.replace("# options: --linked-documents\n",
+                               "# options: " + "--was " * 2000 + "\n"))
+    long = convert(course, "--check-only")
 
     # A repository's commit.
     commits = ["1" * 40, "2" * 40]
@@ -1577,6 +1584,8 @@ def case_from_changed(work):
     import unpacking
     both = unpacking.unpacked_otherwise(
         {"options": "--book=one --no-boxes", "commit": commits[0]}, ["--book=two"], commits[1])
+    at_most = unpacking.unpacked_otherwise({"options": "o" * 200}, ["o" * 201], None)
+    past = unpacking.unpacked_otherwise({"options": "o" * 200 + "a"}, ["o" * 200 + "b"], None)
     same = unpacking.unpacked_otherwise(
         {"options": "--book=one --no-boxes", "commit": commits[0]},
         ["--no-boxes", "--update-exercises", "--book=one"], commits[0])
@@ -1635,6 +1644,16 @@ def case_from_changed(work):
          lambda: both == (["from the commit 111111111111", "with --book=one --no-boxes"],
                           ["the commit 222222222222", "--book=two"])
          and same == ([], []) or fail((both, same))),
+        ("options past what a warning quotes, the record's or project.yaml's, are cut there, "
+         "with their length, and those that differ only past it are still a change",
+         lambda: long[0] == 0 and len(warned(long)) < 1000
+         and "with " + ("--was " * 34)[:200] + "... (cut here, of 11999 characters), and "
+             in warned(long)
+         and "names --linked-documents=" + "n" * 181 + "... (cut here, of 5019 characters) ("
+             in warned(long)
+         and at_most == (["with " + "o" * 200], ["o" * 200 + "... (cut here, of 201 characters)"])
+         and past[0] and past[1]
+         or fail(long[1][:3000])),
     ]
 
 
