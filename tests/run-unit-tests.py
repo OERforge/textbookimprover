@@ -34917,6 +34917,51 @@ def check_commands_named():
     ]
 
 
+def check_fetched_commit():
+    """The commit the record of an unpacking names is the one the fetch's
+    record gives (fetchsettings.fetched_commit), which is a file in
+    output/ that anything may have written: only a commit's full hash is
+    taken from it, so that nothing else reaches the record's head, a line
+    of its own least of all."""
+    import fetchsettings
+    import unpacking
+    top = scratch()
+    os.makedirs(os.path.join(top, "src", "book"))
+    with open(os.path.join(top, "src", "book", "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("One.\n")
+    os.makedirs(fetchsettings.fetched_folder(top, "book"))
+
+    def recorded(text):
+        """What fetched_commit gives for a fetch's record of this text, and
+        the head of the record of an unpacking then written."""
+        with open(fetchsettings.fetched_record(top, "book"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        unpacking.write_record(top, "book", "site", [], "output/work/fetched/book")
+        with open(unpacking.record_path(top, "book"), encoding="utf-8") as fh:
+            head = [line for line in fh.read().splitlines() if line.startswith("#")]
+        return fetchsettings.fetched_commit(top, "book"), head
+    address = "address: https://example.org/s.git\n"
+    short, long = recorded(address + f"commit: '{'1' * 40}'\n"), \
+        recorded(address + f"commit: '{'a' * 64}'\n")
+    others = [recorded(address + line) for line in (
+        f'commit: "{"1" * 40}\\n# made again: said"\n',
+        f'commit: "{"1" * 40}\\n{"0" * 64}  planted.md"\n',
+        f"commit: '{'1' * 39}'\n", f"commit: '{'A' * 40}'\n", "commit: 1111111\n",
+        f"commit: ['{'1' * 40}']\n", "")] + [recorded(f"- '{'1' * 40}'\n")]
+    return [
+        ("a fetch's record that names a commit's full hash gives it to the record of an "
+         "unpacking",
+         lambda: short[0] == "1" * 40 and "# commit: " + "1" * 40 in short[1]
+         and long[0] == "a" * 64 and "# commit: " + "a" * 64 in long[1]
+         or print(short, long)),
+        ("one that gives anything else for it, a hash with a line after it among them, gives "
+         "none, and the record's head has no line of it",
+         lambda: all(commit is None and not any(
+             line.startswith(("# commit", "# made again")) for line in head)
+             for commit, head in others) or print(others)),
+    ]
+
+
 def check_browser_skip():
     """What a suite's skip adds where Playwright's Chromium doesn't start
     (tests/browserwhy.py): the variable that says where Playwright looked."""
@@ -35422,6 +35467,7 @@ GROUPS = [
     ("a check that needs pikepdf, where it isn't installed", check_pikepdf_missing),
     ("a skip for a browser that doesn't start, where a variable says where it's looked for",
      check_browser_skip),
+    ("the commit a fetch's record gives the record of an unpacking", check_fetched_commit),
     ("a command a message gives, by the program's path from TextbookImprover's folder",
      check_commands_named),
 ]
