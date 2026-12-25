@@ -34854,6 +34854,9 @@ def check_pikepdf_missing():
     line = pdftext.no_pikepdf("a page")
     with open(os.path.join(HERE, "run-all.sh"), encoding="utf-8") as fh:
         looked_for = re.search(r'grep -q "(pikepdf[^"]*)"', fh.read())
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        passed = pdftext.skip_pikepdf("a page")
     return [
         ("a suite's own import of it is a skip",
          lambda: pdftext.lacks_pikepdf(raised(own, "pikepdf"))),
@@ -34865,6 +34868,9 @@ def check_pikepdf_missing():
          lambda: "requires" in line and "sudo apt install python3-pikepdf" in line
          and line.endswith("not checked: a page")
          and looked_for is not None and looked_for.group(1) in line),
+        ("and is printed as a skip's line is, the check passing, so that run-all.sh counts it",
+         lambda: passed is True and printed.getvalue() == "  skip  " + line + "\n"
+         or print(repr(printed.getvalue()))),
     ]
 
 
