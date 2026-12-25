@@ -168,6 +168,6 @@ def install(folder):
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, "ace-puppeteer")
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write(f"#!{sys.executable}\nVERSION = {VERSION!r}\n" + SCRIPT)
+        fh.write(f"#!{os.path.realpath(sys.executable)}\nVERSION = {VERSION!r}\n" + SCRIPT)
     os.chmod(path, 0o755)
     return path
