@@ -375,6 +375,8 @@ defaults:
 
 An EPUB and a PDF then open with the picture on a page of its own, ahead of the title page. Set under `defaults:`, it's both formats' cover; a target can name another, or `image: ""` for none.
 
+**The file** goes at the project's top, beside `project.yaml` and `conversion.yaml`, or in a folder of your own there (`image: images/cover.jpg`), as any file a setting names does ([What you keep](layout.md#what-you-keep)). It isn't one of the book's sources, so it needn't be in `src/book/`; where it's there already, as when a page shows it too, name it from the top all the same (`image: src/book/cover.jpg`).
+
 **The picture** is a JPEG or a PNG, told by what's in the file and not by its name, and anything else stops the build. JPEG suits a photograph, and PNG flat color and lettering. What bookstores and reading systems ask for, read on their own pages in December 2026:
 
 - **1,600 by 2,560 pixels, in RGB,** is [the size Amazon calls ideal](https://kdp.amazon.com/en_US/help/topic/G200645690) for a Kindle book, whose least is 625 by 1,000. A run warns of a picture under 1,000 pixels on its longer side. Enlarging a small one adds no detail; go back to the original.
@@ -387,7 +389,9 @@ An EPUB and a PDF then open with the picture on a page of its own, ahead of the 
 
 **In the PDF** the cover isn't one of the book's pages: a viewer's page box calls it "Cover", and the pages after it are numbered as they'd be without it. A PDF set for two sides, as the default page is, has a blank page after it, the cover's back, so that a right-hand page stays one when the PDF is printed on both sides or shown as facing pages. Neither has the page number or the footer. A LaTeX book's PDF built from its own LaTeX (`pdf.from: book`) gets the cover too; the LaTeX a `latex` target writes, a deck's PDF, and the other formats don't. For a printer who asks for the cover as a separate file, build the PDF without one.
 
-The picture is used at the size it's given: `images.downsample` and `images.compress` leave it alone. `epub.cover_image` and `epub.cover_alt`, the settings an EPUB's cover had before `cover`, still work, and win for an EPUB.
+**The settings that make pictures smaller** (`images.compress` and `images.downsample`, [Images larger than they're shown](#images-larger-than-theyre-shown)) make the cover smaller too, in a copy, so give it at its best and let the target's level decide. It's measured as shown on a Letter page, whole, where the book's other pictures are measured against the column of text, so `print` leaves a cover's pixels alone up to 384 an inch of that page, `screen` 192, and `small` 96. A cover of 1,600 by 2,560 pixels keeps them at `print`, a JPEG saved at a quality over 90 being written again at 90; at `screen` it's scaled to 1,320 by 2,112, at quality 85; and at `small`, to 660 by 1,056, at quality 75. For a bookstore that wants the full size in the file, set the EPUB target's own `images`, or `compress: print`. The run says what it did. At the defaults the cover is used as it's given. A LaTeX book's PDF built from its own LaTeX keeps its cover whole, as it does its other pictures.
+
+`epub.cover_image` and `epub.cover_alt`, the settings an EPUB's cover had before `cover`, still work, and win for an EPUB.
 
 ### The PDF's page
 
@@ -711,7 +715,7 @@ defaults:
     downsample: 3      # 0, the default, leaves the limit to images.compress
 ```
 
-The `html`, `epub3`, `docx`, `pdf`, `revealjs`, and `pptx` targets carry the smaller copy. The original stays as it is, and so do the copies that `source`, `markdown`, `asciidoc`, and `latex` targets write, since those are the author's files; so does a LaTeX book's PDF built from its own files (`pdf.from: book`), which sets the images as its LaTeX does. The run says how many images it made smaller, what they weighed before and after, and how many of them were drawings given a palette (below). A copy that comes out larger than its original isn't used, and the run counts those too: mostly an image only a little wider than the limit, whose copy has nearly as many pixels as it has.
+The `html`, `epub3`, `docx`, `pdf`, `revealjs`, and `pptx` targets carry the smaller copy, a cover's among them ([A cover](#a-cover)). The original stays as it is, and so do the copies that `source`, `markdown`, `asciidoc`, and `latex` targets write, since those are the author's files; so does a LaTeX book's PDF built from its own files (`pdf.from: book`), which sets the images as its LaTeX does. The run says how many images it made smaller, what they weighed before and after, and how many of them were drawings given a palette (below). A copy that comes out larger than its original isn't used, and the run counts those too: mostly an image only a little wider than the limit, whose copy has nearly as many pixels as it has.
 
 At 0 and `none`, the defaults, nothing is made smaller, and when an image is wider than it's shown, or a JPEG saved at a quality over 90, the run says so once, with the widest for its size, the highest quality, and where to read about the settings. *Principles of Marketing* gives:
 

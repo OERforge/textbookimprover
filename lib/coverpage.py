@@ -23,7 +23,9 @@ stops the build, a PDF or an SVG among them, which can hold more than a
 picture. Each target is given a copy made in the build's own folder
 (prepare), named by its kind, and turned upright where its EXIF
 orientation turns it, since neither LaTeX nor Pandoc's cover page reads
-the tag.
+the tag. images.compress and images.downsample make that copy smaller, as
+they do the target's other pictures (shrink), but in a LaTeX book's PDF
+from its own LaTeX, where they leave every picture whole.
 
 Copyright 2026 Robert Szarka
 
@@ -55,6 +57,12 @@ KINDS = {"jpeg": ".jpg", "png": ".png"}
 # The fewest pixels on the longer side a cover is taken at without a
 # warning: Amazon's least for a Kindle book's cover.
 LEAST = 1000
+
+# What a cover is taken to be shown at, in CSS pixels: a Letter page, the
+# default PDF's, which it's fitted into whole. The book's other pictures
+# are no wider than the column of text (downsample.COLUMN), and a cover
+# held to that would be printed at two thirds the pixels an inch they are.
+PAGE = (8.5 * 96, 11 * 96)
 
 # Where the copy LaTeX reads is, in a folder on its search path: in a
 # folder of its own, so that nothing on that path is found by a bare name.
@@ -143,14 +151,61 @@ def problems(cover):
     return said
 
 
-def prepare(cover, folder, name="image"):
+def shrink(cover, path, plan, label):
+    """The copy of the cover at path made smaller by a target's plan
+    (downsample.plan_of), as downsample.scale makes any picture: scaled
+    down where it's wider than the plan's limit times the width a page
+    shows it at (PAGE), and a JPEG saved at a higher quality than the
+    plan's written again at it, unless that comes out larger. Returns what
+    the run says of it, label naming the settings, or "" where the plan
+    asks for nothing."""
+    limit, quality, keep = plan
+    # Without Pillow the build stops at its other pictures, saying what to
+    # install (downsample.folder_for_build).
+    if not downsample.makes_copies(plan) or downsample.Image is None:
+        return ""
+    said = f"{label}: {cover.setting}'s picture"
+    size = downsample.pixel_size(path)
+    if not size or not all(size):
+        return f"WARNING: {said} is left as it is, since its size can't be read."
+    shown = size[0] * min(PAGE[0] / size[0], PAGE[1] / size[1], 1)
+    wide = bool(limit) and size[0] > limit * shown
+    own = downsample.jpeg_quality(path) if cover.kind == "jpeg" else None
+    if not wide and (quality is None or (own or 0) <= quality):
+        return f"{said} needs nothing done, at {size[0]} by {size[1]} pixels."
+    written = downsample.QUALITY if quality is None else quality
+    before, smaller = os.path.getsize(path), path + ".smaller"
+    try:
+        after, _ = downsample.scale_one(path, smaller, limit * shown / size[0] if wide else 1,
+                                        min(written, own or written), keep)
+    except Exception:            # a damaged picture, whatever Pillow raises on it
+        after = None
+    if after is None or after >= before:
+        if os.path.exists(smaller):
+            os.remove(smaller)
+        if after is None:
+            return (f"WARNING: {said} is left as it is, since it can't be read whole: open it "
+                    "and save it again.")
+        return f"{said} is kept as it is, since a copy was larger."
+    os.replace(smaller, path)
+    now = downsample.pixel_size(path)
+    how = (f"scaled from {size[0]} by {size[1]} pixels to {now[0]} by {now[1]}" if wide
+           else f"written again at quality {quality}, from {own}")
+    return (f"{said} {how}, {downsample.megabytes(before)} to "
+            f"{downsample.megabytes(after)}.")
+
+
+def prepare(cover, folder, name="image", settings=None):
     """The copy of the cover a target is made from, in folder, which is
-    made: named by its kind, and upright (downsample.upright_one)."""
+    made: named by its kind, upright (downsample.upright_one), and as
+    small as the target's settings for pictures have it, where they're
+    given (shrink). Returns its path and what the run says of it."""
     os.makedirs(folder, exist_ok=True)
     out = os.path.join(folder, name + KINDS[cover.kind])
     if not downsample.upright_one(cover.path, out):
         shutil.copyfile(cover.path, out)
-    return out
+    said = shrink(cover, out, *downsample.plan_for(settings)) if settings is not None else ""
+    return out, said
 
 
 # The cover's page, first in the document whatever the class and whatever
@@ -226,7 +281,7 @@ def add_to_master(path, cover):
         return False
     folder = os.path.dirname(path)
     name = free_folder(folder)
-    file = os.path.basename(prepare(cover, os.path.join(folder, name)))
+    file = os.path.basename(prepare(cover, os.path.join(folder, name))[0])
     at = begin[0].start()
     with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
         fh.write(text[:at] + latex(cover, f"{name}/{file}") + text[at:])

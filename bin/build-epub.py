@@ -1522,8 +1522,11 @@ def build(paths, name, resolved, keep, intermediates=None):
     work = paths.temp_dir("build-epub-")
     try:
         if cover:
-            document["meta"]["cover-image"] = meta_string(os.path.abspath(
-                coverpage.prepare(cover, os.path.join(work, "cover"))))
+            picture, said = coverpage.prepare(cover, os.path.join(work, "cover"),
+                                              settings=resolved)
+            if said:
+                print(said, file=sys.stderr)
+            document["meta"]["cover-image"] = meta_string(os.path.abspath(picture))
             # Escaped here, quotes too: it's an attribute's value in the
             # cover's page (chapter_template), and Pandoc fills a template
             # with text's quotes as they are, so a title that held one

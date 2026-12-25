@@ -1167,7 +1167,7 @@ def build_cover(work):
     # is centered between its top and foot.
     noise_png(os.path.join(work, "cover.png"), 1200, 600)
     with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
-        fh.write("defaults:\n  footer: Footed throughout\n  cover:\n    image: cover.png\n"
+        fh.write("defaults:\n  footer: Footed throughout\n  images:\n    downsample: 1\n  cover:\n    image: cover.png\n"
                  "targets:\n  pdf:\n    format: pdf\n  bare:\n    format: pdf\n"
                  "    cover:\n      image: \"\"\n")
     done = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox"], cwd=work,
@@ -1204,6 +1204,9 @@ def cover_checks(cover_path, bare_path, said):
         ("it reaches the paper's sides, whole and centered between its top and foot",
          lambda: all(abs(a - b) < 1 for a, b in zip(box(), (0, 243, 612, 549)))
          or print(box())),
+        ("it's made smaller with the book's other pictures, to a Letter page's own pixels",
+         lambda: [i.image.size for i in covered.pages[0].images] == [(816, 408)]
+         or print([i.image.size for i in covered.pages[0].images], said[-1500:])),
         ("the cover and its back have no footer, which the page after them has",
          lambda: [n for n in range(3) if "Footed" in covered.pages[n].extract_text()] == [2]),
         ("and the output check doesn't take them for pages nobody can read",

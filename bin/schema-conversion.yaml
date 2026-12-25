@@ -592,8 +592,9 @@ keys:
           usually said to want. A level of images.compress sets this too,
           and a value here replaces the level's: a number larger than any
           image is wider than it's shown, 100 say, keeps every image's
-          pixels while the level writes its JPEGs at its quality. Scaling
-          needs Python's Pillow.
+          pixels while the level writes its JPEGs at its quality. A cover
+          (cover.image) is measured as shown on a Letter page, whole.
+          Scaling needs Python's Pillow.
 
       compress:
         type: enum
@@ -616,7 +617,8 @@ keys:
           quality 75, its color at half resolution too, at least 89. A copy
           that would be larger than its original isn't used, and the
           original stays as it is, as with images.downsample, whose targets
-          and folders it shares. none, the default, leaves
+          and folders it shares. A cover (cover.image) is made smaller
+          with the rest. none, the default, leaves
           images.downsample alone to say. Measured on Principles of
           Marketing, whose photographs OpenStax saved at quality 99: its
           PDF of 61.3 MB is 36.3 MB at print, 23.9 MB at screen, and

@@ -44,6 +44,7 @@ import copy
 import importlib.util
 import json
 import os
+import random
 import re
 import shutil
 import struct
@@ -68,6 +69,7 @@ NEEDED = ["metadata", "tables", "tables-b", "media-a", "math"]
 os.environ["TEXTBOOKIMPROVER_ISBN_RANGES"] = os.path.join(HERE, "fixtures", "isbn-ranges.xml")
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
+import downsample  # noqa: E402
 import laidout  # noqa: E402
 import parallel  # noqa: E402
 import projectpaths  # noqa: E402
@@ -1209,6 +1211,20 @@ def case_cover(work):
     told = built(COVER + "      alt: The title, and a map\n")
     older = built(COVER + "      alt: Not this\n    epub:\n      cover_image: other.png\n"
                   "      cover_alt: The EPUB's own\n")
+    # Noise, which a smaller copy of saves something on.
+    with open(os.path.join(work, "tall.png"), "wb") as fh:
+        rows = random.Random(1)
+        raw = b"".join(b"\x00" + bytes(rows.getrandbits(8) for _ in range(300))
+                       for _ in range(1400))
+
+        def part(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(
+                ">I", zlib.crc32(kind + data))
+        fh.write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(
+            ">IIBBBBB", 100, 1400, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(raw))
+            + part(b"IEND", b""))
+    smaller = built(COVER.replace("cover.jpg", "tall.png")
+                    + "    images:\n      compress: small\n")
     disguised = built(COVER.replace("cover.jpg", "drawing.png"))
     missing = built(COVER.replace("cover.jpg", "none.jpg"))
 
@@ -1241,6 +1257,10 @@ def case_cover(work):
         ("and so does a file that isn't there",
          lambda: missing.status and "cover.image is set to none.jpg" in missing.stderr
          or raised(missing.stderr)),
+        ("images.compress makes the cover smaller with the rest, and the run says so",
+         lambda: 'viewBox="0 0 75 1056"' in page(smaller)
+         and "cover.image's picture scaled from 100 by 1400" in smaller.stderr
+         if downsample.Image else print("(Pillow isn't installed: not checked)") is None),
         ("a small picture is warned of", lambda: "40 by 64 pixels" in plain.stderr),
     ]
 

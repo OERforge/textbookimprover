@@ -28368,6 +28368,86 @@ def check_cover():
     ]
 
 
+def check_cover_smaller():
+    """images.compress and images.downsample on a cover (coverpage.shrink):
+    the size each level leaves, measured against a Letter page the picture
+    is fitted into; a JPEG's quality; a picture stored on its side; the
+    original left alone; and a damaged picture, one that claims more
+    pixels than Pillow opens, and a copy that comes out larger, each left
+    as it is."""
+    import coverpage
+    import downsample
+    if downsample.Image is None:
+        return [("skip Pillow isn't installed to make a cover smaller", lambda: True)]
+    from PIL import Image
+    folder = scratch()
+
+    def picture(name, size, **options):
+        path = os.path.join(folder, name)
+        Image.effect_noise(size, 60).convert("RGB").save(path, **options)
+        return path
+
+    def made(path, compress="none", limit=0):
+        """The copy's size in pixels, its quality, and what's said."""
+        kind = "png" if path.endswith(".png") else "jpeg"
+        out, said = coverpage.prepare(
+            coverpage.Cover(path, "", kind, "cover.image"), scratch(),
+            settings={"images.compress": compress, "images.downsample": limit})
+        return downsample.pixel_size(out), downsample.jpeg_quality(out), said, out
+    whole = picture("whole.jpg", (1600, 2560), quality=97)
+    with open(whole, "rb") as fh:
+        before = fh.read()
+    levels = {level: made(whole, level) for level in ("none", "print", "screen", "small")}
+    wide = made(picture("wide.png", (2000, 500)), limit=2)
+    turned = Image.Exif()
+    turned[0x0112] = 6
+    side = made(picture("side.jpg", (2560, 1600), quality=97, exif=turned), "screen")
+    low = made(picture("low.jpg", (600, 960), quality=60), "small")
+    cut = os.path.join(folder, "cut.jpg")
+    with open(cut, "wb") as fh:
+        fh.write(before[:len(before) // 3])
+    header = struct.pack(">IIBBBBB", 40000, 40000, 8, 2, 0, 0, 0)
+    huge = os.path.join(folder, "huge.png")
+    with open(huge, "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + header
+                 + struct.pack(">I", zlib.crc32(b"IHDR" + header)))
+    flat = os.path.join(folder, "flat.png")
+    Image.new("P", (900, 1100)).save(flat, optimize=True)
+
+    def left(path, compress, word):
+        out, said = made(path, compress)[3], made(path, compress)[2]
+        with open(path, "rb") as one, open(out, "rb") as other:
+            return (one.read() == other.read() and word in said
+                    and os.listdir(os.path.dirname(out)) == [os.path.basename(out)]
+                    or print(repr(said)))
+    return [
+        ("a cover is as it was given where neither setting asks for less",
+         lambda: levels["none"][:3] == ((1600, 2560), 97, "")),
+        ("at print it keeps its pixels, a JPEG written again at quality 90",
+         lambda: levels["print"][:2] == ((1600, 2560), 90) or print(levels["print"])),
+        ("at screen and at small it has 2 and 1 pixels to each of a Letter page's, fitted whole",
+         lambda: [levels[n][:2] for n in ("screen", "small")]
+         == [((1320, 2112), 85), ((660, 1056), 75)] or print(levels)),
+        ("one wider than the page is tall is measured across it",
+         lambda: wide[0] == (1632, 408) or print(wide)),
+        ("one stored on its side is turned, then measured as it's shown",
+         lambda: side[:2] == ((1320, 2112), 85) or print(side)),
+        ("one within the level's limits is left, and the run says so",
+         lambda: low[:2] == ((600, 960), 60) and "needs nothing done" in low[2] or print(low)),
+        ("the run says what it did, naming the settings and the picture's own",
+         lambda: re.match(r"images\.compress screen: cover\.image's picture scaled from 1600 by "
+                          r"2560 pixels to 1320 by 2112, [\d.]+ MB to [\d.]+ (MB|kB)\.$",
+                          levels["screen"][2]) or print(levels["screen"][2])),
+        ("a damaged one is left as it is, with a warning, and nothing beside it",
+         lambda: left(cut, "small", "WARNING")),
+        ("so is one that claims more pixels than Pillow opens",
+         lambda: left(huge, "small", "WARNING")),
+        ("and one whose copy comes out larger", lambda: left(flat, "small", "larger")),
+        ("the picture itself isn't touched",
+         lambda: open(whole, "rb").read() == before),
+    ]
+
+
 def check_page_languages():
     """A page's language (lib/languages.py): a tag as a page carries it,
     the region rule, a Word file's own and a deck's, a producer's
@@ -35278,6 +35358,7 @@ GROUPS = [
     ("an image named in another case, in a source's copy", check_cased_images_in_copies),
     ("a picture in a book's media folder, in a source's copy", check_media_keys_in_copies),
     ("a cover's picture and text", check_cover),
+    ("a cover made smaller", check_cover_smaller),
     ("a page's language", check_page_languages),
     ("a page's language in its source's copy", check_copy_languages),
     ("a one-page book's title page, its page in another language", check_title_page_languages),

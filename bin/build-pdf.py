@@ -2930,7 +2930,10 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         covers = None
         if cover:
             covers = os.path.join(work, "cover")
-            picture = coverpage.prepare(cover, os.path.join(covers, coverpage.FOLDER))
+            picture, said = coverpage.prepare(cover, os.path.join(covers, coverpage.FOLDER),
+                                              settings=resolved)
+            if said:
+                print(said, file=sys.stderr)
             meta["header-includes"]["c"].append({"t": "MetaBlocks", "c": [raw_latex(
                 coverpage.latex(cover, f"{coverpage.FOLDER}/{os.path.basename(picture)}"))]})
             with open(book_json, "w", encoding="utf-8") as fh:
