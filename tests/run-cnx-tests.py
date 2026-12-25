@@ -1667,6 +1667,13 @@ url="#exercise/TEST_R2"/></para></problem></exercise></section>""")
         shutil.rmtree(sources)
         os.makedirs(sources)
 
+    # By hand first, the cache still empty: the one book of the two.
+    by_hand = subprocess.run(
+        ["python3", os.path.join(BIN, "unpack-cnx.py"),
+         os.path.join(project, "upstream", "osbooks two"), "--book", "tiny-asked",
+         "-o", os.path.join(work, "by hand"), "--offline"],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)
+    hand_line = next((l for l in by_hand.stderr.splitlines() if "exercise bank" in l), "")
     first = run()
     without = page()
     # The record gone, a run unpacks the book again beside the project.
@@ -1711,6 +1718,9 @@ url="#exercise/TEST_R2"/></para></problem></exercise></section>""")
          and not any(whole in told for told in (said(first)[0], said(pictureless)[0],
                                                 fetched.stdout + fetched.stderr)
                      for whole in (ROOT, os.path.realpath(ROOT), work, os.path.realpath(work)))),
+        ("and unpacked by hand, the fetch it names is given that one book of the two",
+         lambda: shlex.split(hand_line.partition("util/fetch-exercises.py, given: ")[2])
+         == ["--book=tiny-asked", os.path.join(project, "upstream", "osbooks two")]),
         ("after which the part, emptied and unpacked again, has them, and nothing is said",
          lambda: after.returncode == 0 and not said(after)
          and "Which shop?" in put_in and "Which day?" in put_in
