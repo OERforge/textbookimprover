@@ -2117,7 +2117,36 @@ def unpack_upstream(base, part, check_only=False, status=False, empty_only=False
             "them). The run reads the folder as it is.")
 
 
-def identity_check(base, parts, draft=False):
+def refuse_before_clean(base, parts, args):
+    """What would stop the run whatever output/ holds, asked before
+    --clean empties it: a --part the project doesn't have, settings that
+    can't be read, inputs that aren't the manifest's (identity_check), and
+    a part to be unpacked from a fetched commit, which is in output/ too.
+    Each came once the outputs were gone, so a run that said it had built
+    nothing had deleted the last build (measured, 2026-12-25). What only
+    the reading of a part's sources finds still comes after."""
+    import inputs
+    kept = " --clean emptied nothing, so output/ is as it was."
+    if args.part and args.part not in parts:
+        die(f"--part {args.part}: the project's parts are "
+            f"{', '.join(parts) or 'none'}. Nothing was converted.{kept}")
+    try:
+        inputs.targets(base, *inputs.schemas(), allow_unknown=args.allow_unknown_keys)
+    except oerconfig.ConfigError as exc:
+        die(projectpaths.lines(exc, "", "Stopping: the configuration could not be read. "
+                               f"Nothing was converted.{kept}"))
+    for part in parts if not args.part else [args.part]:
+        named = part_setting(base, part, "from")
+        if isinstance(named, dict) and "address" in named and not (
+                os.path.isdir(P(base).sources(part)) and os.listdir(P(base).sources(part))):
+            die(f"src/{part}/ holds nothing, and the commit it's unpacked from is in output/ "
+                f"(output/work/fetched/{part}/), which --clean empties. Run without --clean, "
+                "which unpacks it and builds, or with --rebuild too, to build every target "
+                f"again. Nothing was converted.{kept}")
+    identity_check(base, parts, args.draft, ahead=kept)
+
+
+def identity_check(base, parts, draft=False, ahead=""):
     """The identity check: where a manifest (ti-archive.yaml) is at the
     project's top, the project's inputs compared with those it records,
     which stops the run where they differ under its identifier and
@@ -2125,7 +2154,13 @@ def identity_check(base, parts, draft=False):
     it, unless draft. A part whose folder is empty is unpacked from its
     upstream file first, as its run would. What was found is kept for the
     build record (RUN_INPUTS) and set for the programs the run starts,
-    for the colophon (projectarchive.announce)."""
+    for the colophon (projectarchive.announce).
+
+    ahead is the check made before --clean empties output/
+    (refuse_before_clean), and the words a stop ends with: it stops or
+    says nothing, keeps nothing, and unpacks nothing, since the record of
+    an unpacking is in output/ too. A part still to be unpacked is left
+    out of that comparison, and in the one made after."""
     import inputs
     import projectarchive
     global RUN_INPUTS
@@ -2136,15 +2171,21 @@ def identity_check(base, parts, draft=False):
         die(f"{projectarchive.NAME} at the project's top is in a later version of its "
             f"format than this TextbookImprover reads: {exc}. Upgrade TextbookImprover to "
             "build this project; this one would take every file for changed. Nothing was "
-            "built.")
+            f"built.{ahead}")
     except projectarchive.Problem as exc:
         die(f"{projectarchive.NAME} at the project's top can't be read as its manifest: "
             f"{exc}. TextbookImprover writes it when a project is packed, and it's what a "
             "run compares the book's inputs with; take it out of the project's folder to "
-            "build without the comparison. Nothing was built.")
-    if kept is None and not draft:
+            f"build without the comparison. Nothing was built.{ahead}")
+    if kept is None and not draft or ahead and draft:
         return
-    for part in parts:
+    waiting = [f"src/{part}/" for part in parts if part_upstream(base, part) is not None
+               and not (os.path.isdir(P(base).sources(part))
+                        and os.listdir(P(base).sources(part)))] if ahead else []
+    if waiting:
+        files = [f for f in kept["files"] if not f["path"].startswith(tuple(waiting))]
+        kept = dict(kept, files=files, digests=projectarchive.digests(files))
+    for part in [] if ahead else parts:
         # Only what the manifest needs: a part that holds its sources is
         # compared with its upstream file by its own run.
         unpack_upstream(base, part, empty_only=True)
@@ -2156,13 +2197,15 @@ def identity_check(base, parts, draft=False):
         # The settings stop the run once a part reads them, saying why.
         return
     said = projectarchive.check(kept, now, draft, carries)
+    if ahead and not said.stop:
+        return
     try:
         report = projectarchive.write_changes(base, said.changes)
     except OSError as exc:
         report = None
         say(f"NOTE: {projectarchive.CHANGES} wasn't written: {exc}.")
     if said.stop:
-        die(said.stop)
+        die(said.stop + ahead)
     if said.note:
         say(said.note)
     elif draft:
@@ -11603,6 +11646,7 @@ def main():
         projectpaths.claim_output(base)
         projectpaths.lock(base)
         if args.clean:
+            refuse_before_clean(base, parts, args)
             # Emptied by the run that holds the lock, before anything is
             # put in it; a part's run that a project's run started finds
             # it emptied.

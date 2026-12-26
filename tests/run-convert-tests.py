@@ -6005,6 +6005,140 @@ def case_built_beside(work):
     ]
 
 
+def case_clean_refused(work):
+    """--clean asks what would stop the run before it empties output/:
+    inputs that aren't the manifest's, a setting that isn't one or a file
+    of settings that isn't YAML, and a --part the project doesn't have
+    each stop it with the last build whole, but for the list of what
+    changed, and the run saying so. A draft, the release itself, and a
+    part whose emptied folder is unpacked again are built, the folder's
+    being empty no change; and a setting --allow-unknown-keys lets by is
+    let by here too."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def run(*options, program="convert.py", folder=BIN):
+        done = subprocess.run(["python3", os.path.join(folder, program), *options], cwd=work,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC"))
+        return done.returncode, done.stdout + done.stderr
+
+    def build(*options):
+        return run("--no-sandbox", "--quick", "--quiet", *options)
+
+    def held():
+        """What output/ holds, each file with its bytes, but the list of
+        what changed and the run's own work folder."""
+        top = os.path.join(work, "output")
+        out = {}
+        for here, _folders, files in os.walk(top):
+            for name in files:
+                path = os.path.join(here, name)
+                inner = os.path.relpath(path, top).replace(os.sep, "/")
+                if not inner.startswith("work/") and not inner.endswith("archive-changes.csv"):
+                    with open(path, "rb") as fh:
+                        out[inner] = fh.read()
+        return out
+
+    settings = "targets:\n  html:\n    format: html\n"
+    write("project.yaml", "project:\n  identifier: org.example.clean\n  title: Clean\n"
+          "  version: '1.0'\n  license: CC-BY-4.0\n  parts:\n    book:\n      kind: book\n"
+          "      from: upstream/book.zip\n")
+    write("conversion.yaml", settings)
+    os.makedirs(os.path.join(work, "src", "book"))
+    os.makedirs(os.path.join(work, "upstream"))
+    with zipfile.ZipFile(os.path.join(work, "upstream", "book.zip"), "w") as z:
+        z.writestr("one.md", "# One\n\nText.\n")
+    page = os.path.join(work, "src", "book", "one.md")
+    first = build()
+    manifest = run("-d", work, program="write-manifest.py", folder=os.path.join(ROOT, "util"))
+    was, refused, keeps = held(), {}, {}
+
+    def refuse(name, *options):
+        refused[name] = build("--clean", *options)
+        keeps[name] = held() == was
+
+    write("src/book/one.md", "# One\n\nText, changed.\n")
+    refuse("changed")
+    listed = os.path.isfile(os.path.join(work, "output", "reports", "archive-changes.csv"))
+    write("src/book/one.md", "# One\n\nText.\n")
+    write("conversion.yaml", settings.replace("format: html", "format: htm"))
+    refuse("format")
+    write("conversion.yaml", settings + "    hue: red\n")
+    refuse("unknown")
+    write("conversion.yaml", "targets: [\n")
+    refuse("not YAML")
+    write("conversion.yaml", settings)
+    refuse("part", "--part", "nope")
+    # The folder emptied, and a sidecar the release doesn't have.
+    os.remove(page)
+    write("sidecars/book/image-alt.csv", "Image,Alt\nx.png,X\n")
+    refuse("emptied and changed")
+    still_empty = not os.path.exists(page)
+    os.remove(os.path.join(work, "sidecars", "book", "image-alt.csv"))
+    emptied = build("--clean")
+    unpacked = os.path.isfile(page)
+    write("conversion.yaml", settings + "    hue: red\n")
+    allowed = build("--clean", "--draft", "--allow-unknown-keys")
+    write("conversion.yaml", settings)
+    write("src/book/one.md", "# One\n\nText, changed.\n")
+    draft = build("--clean", "--draft")
+    drafted = held()
+    # A part to be unpacked from a commit fetched into output/.
+    was = drafted
+    write("project.yaml", read(work, "project.yaml").replace(
+        "from: upstream/book.zip", "from: {address: 'https://git.example.org/a/b.git', "
+        f"commit: '{'0123456789' * 4}', unpacker: jekyll}}"))
+    os.remove(page)
+    write("output/work/fetched/book/_config.yml", "title: Fetched\n")
+    refuse("fetched", "--draft")
+    fetched_kept = os.path.isfile(os.path.join(work, "output", "work", "fetched", "book",
+                                               "_config.yml"))
+    done = "--clean: output/ is emptied"
+    return [
+        ("the first run builds, and its manifest is written",
+         lambda: first[0] == 0 and manifest[0] == 0 and "html/one.html" in was
+         or fail(first[1][-500:] + manifest[1][-300:])),
+        ("a changed source under --clean stops the run with output/ as it was, and the change "
+         "is listed there",
+         lambda: refused["changed"][0] != 0 and keeps["changed"] and listed
+         and "The book's inputs have changed" in refused["changed"][1]
+         and "--clean emptied nothing, so output/ is as it was." in refused["changed"][1]
+         or fail(refused["changed"][1][-900:])),
+        ("so do a format that isn't one, a setting that isn't one, settings that aren't YAML, "
+         "and a part the project doesn't have",
+         lambda: all(refused[name][0] != 0 and keeps[name] and done not in refused[name][1]
+                     and "--clean emptied nothing" in refused[name][1]
+                     for name in ("format", "unknown", "not YAML", "part"))
+         and "'htm'" in refused["format"][1] and "'hue'" in refused["unknown"][1]
+         and "--part nope" in refused["part"][1]
+         or fail(str({name: (code, keeps[name], text[-300:])
+                      for name, (code, text) in refused.items()}))),
+        ("a part's emptied folder isn't a change, and another change beside it stops the run "
+         "before the folder is filled",
+         lambda: emptied[0] == 0 and unpacked and done in emptied[1]
+         and refused["emptied and changed"][0] != 0 and keeps["emptied and changed"]
+         and still_empty and "1 file(s): sidecars/book/image-alt.csv" in refused[
+             "emptied and changed"][1]
+         or fail(emptied[1][-600:] + refused["emptied and changed"][1][-600:])),
+        ("a part still to be unpacked from a fetched commit stops it, the commit kept",
+         lambda: refused["fetched"][0] != 0 and keeps["fetched"] and fetched_kept
+         and "which --clean empties. Run without --clean" in refused["fetched"][1]
+         or fail(refused["fetched"][1][-600:])),
+        ("a draft is built from nothing, and so is one with a setting --allow-unknown-keys "
+         "lets by",
+         lambda: draft[0] == 0 and done in draft[1] and b"changed" in drafted["html/one.html"]
+         and allowed[0] == 0 and done in allowed[1]
+         or fail(draft[1][-500:] + allowed[1][-500:])),
+    ]
+
+
 def case_wcag_browser(work):
     """--wcag in the run's sandbox looks for Playwright's Chromium where
     Playwright installs it, in the person's cache, and not in the cache
@@ -20843,6 +20977,7 @@ CASES = [
     ("names a run makes itself, a Markdown target's files and a Word file's media",
      case_names_made_here),
     ("a picture named by URL stops the run", case_remote_pictures),
+    ("--clean on a run that would stop, output/ kept", case_clean_refused),
     ("--wcag's browser, looked for where Playwright installs it", case_wcag_browser),
     ("two books in one project, each a course of its own", case_two_books),
     ("an HTML source", case_html_source),

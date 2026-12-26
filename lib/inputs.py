@@ -166,11 +166,12 @@ def parts(root):
     return {name: None for name in found}
 
 
-def targets(root, schema=None, project_schema=None):
+def targets(root, schema=None, project_schema=None, allow_unknown=True):
     """Each target conversion.yaml declares, as (name, Resolved, part),
     or the one html target a project that declares none has. Raises
     oerconfig.ConfigError where the settings can't be read, as a run
-    stops on them."""
+    stops on them, and with allow_unknown false where they hold a key the
+    schema doesn't."""
     if schema is None:
         schema, project_schema = schemas()
     documents = _documents(root, schema, project_schema)
@@ -180,7 +181,7 @@ def targets(root, schema=None, project_schema=None):
     found = []
     for name in oerconfig.target_names(documents) or [None]:
         resolved = oerconfig.resolve(schema, project_schema, documents, target=name,
-                                     allow_unknown=True)
+                                     allow_unknown=allow_unknown)
         part = str(resolved["part"] or "").strip() or default
         found.append((name or "html", resolved, part))
     return found
