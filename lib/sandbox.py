@@ -62,6 +62,7 @@ import signal
 import subprocess
 import sys
 
+import playwrightenv
 import projectpaths
 import texreads
 import texwarm
@@ -439,6 +440,10 @@ def named_folders(environment):
     return found
 
 
+# The variable that names the browser Ace's Puppeteer starts.
+ACE_BROWSER = "PUPPETEER_EXECUTABLE_PATH"
+
+
 def browsers_folder(environ=None, home=None):
     """The folder Playwright keeps its browsers in (docs/installation.md),
     by its real path, which is what shown shows: the one
@@ -449,14 +454,59 @@ def browsers_folder(environ=None, home=None):
     the run's own (environment), where Playwright looked, found no
     browser, and had the run say to install the one that was there
     (measured, 2026-12-25)."""
+    written = browsers_written(environ, home)
+    folder = os.path.realpath(written) if written else None
+    return folder if folder and os.path.isdir(folder) else None
+
+
+def browsers_written(environ=None, home=None):
+    """That folder as it's written, a link in it not followed; None where
+    the variable is 0."""
     environ = os.environ if environ is None else environ
     named = environ.get("PLAYWRIGHT_BROWSERS_PATH")
     if named == "0":
         return None
     cache = environ.get("XDG_CACHE_HOME") or os.path.join(
         home or os.path.expanduser("~"), ".cache")
-    folder = os.path.realpath(named or os.path.join(cache, "ms-playwright"))
-    return folder if os.path.isdir(folder) else None
+    return named or os.path.join(cache, "ms-playwright")
+
+
+def browsers_left(environ=None, home=None, inside=None):
+    """Why a run doesn't start Playwright's Chromium, or None: someone but
+    the person and root could have changed it (playwrightenv's
+    browsers_unfit, of the folder it's kept in). Inside a run's sandbox
+    (within, or inside given) the folders above that one aren't the
+    machine's own, and bubblewrap shows root's files as nobody's, so the
+    run that made the sandbox has asked, and its answer is in the
+    environment it made (environment). Outside, playwrightenv.BROWSERS
+    naming that folder has nothing asked of it."""
+    environ = os.environ if environ is None else environ
+    if within() if inside is None else inside:
+        return environ.get(playwrightenv.BROWSER_LEFT) or None
+    folder = browsers_folder(environ, home)
+    if folder is None:
+        return None
+    # The person's word for this folder, and for no other.
+    vouched = environ.get(playwrightenv.BROWSERS)
+    if vouched and os.path.realpath(os.path.expanduser(vouched)) == folder:
+        return None
+    return playwrightenv.browsers_unfit(folder, browsers_written(environ, home))
+
+
+def ace_browser_left(environ=None, home=None, inside=None):
+    """The same for the browser Ace is given, PUPPETEER_EXECUTABLE_PATH's,
+    where that's one in Playwright's folder, as the installation page has
+    it; None for any other, which is the person's own naming of a program,
+    as one on the path is."""
+    environ = os.environ if environ is None else environ
+    if within() if inside is None else inside:
+        return environ.get(playwrightenv.ACE_BROWSER_LEFT) or None
+    named, folder = environ.get(ACE_BROWSER), browsers_folder(environ, home)
+    if not named or folder is None:
+        return None
+    if not (os.path.realpath(named) + os.sep).startswith(folder + os.sep):
+        return None
+    return browsers_left(environ, home, inside=False)
 
 
 def tex_folders():
@@ -534,11 +584,22 @@ def environment(base, kind, extra=(), browser=False):
     and the caches in folders of the run's own (own_tex), since TeX's own
     tree is read-only inside and a tree an earlier run wrote isn't to be
     read. browser says the run starts Playwright's Chromium (--wcag): the
-    folder it's in (browsers_folder) is named, so that shown shows it."""
+    folder it's in (browsers_folder) is named, so that shown shows it;
+    unless someone else could have changed it (browsers_left), when it's
+    neither named nor shown, and why is, for the checks inside to say."""
     kept = kept_environment(extra)
     kept.update(own_tex(base))
+    for name in (playwrightenv.BROWSER_LEFT, playwrightenv.ACE_BROWSER_LEFT):
+        kept.pop(name, None)
     folder = browsers_folder() if browser else None
-    if folder:
+    left = browsers_left(inside=False) if folder else None
+    if left:
+        kept.pop("PLAYWRIGHT_BROWSERS_PATH", None)
+        kept[playwrightenv.BROWSER_LEFT] = left
+        if ace_browser_left(inside=False):
+            kept.pop(ACE_BROWSER, None)
+            kept[playwrightenv.ACE_BROWSER_LEFT] = left
+    elif folder:
         kept["PLAYWRIGHT_BROWSERS_PATH"] = folder
     kept["XDG_CACHE_HOME"] = run_folder(base, "cache")
     kept[INSIDE] = kind

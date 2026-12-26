@@ -54,6 +54,7 @@ import fakeverapdf  # noqa: E402
 import findings as findings_lib  # noqa: E402
 import outputcheck  # noqa: E402
 import pandocversion  # noqa: E402
+import playwrightenv  # noqa: E402
 import pdfcheck  # noqa: E402
 
 GOOD = """<!DOCTYPE html><html lang="en"><head><title>A page</title></head>
@@ -862,6 +863,8 @@ def browser_problem():
         from playwright.sync_api import sync_playwright
     except ImportError:
         return "Playwright isn't installed (docs/installation.md says how to install both)"
+    if browserwhy.left():
+        return browserwhy.left()
     try:
         with sync_playwright() as play:
             play.chromium.launch().close()
@@ -1323,7 +1326,16 @@ def axe_cases(work):
     # Chromium that doesn't start: a folder of browsers with none in it.
     empty = os.path.join(work, "no-browsers")
     os.makedirs(empty)
+    # Closed to others whatever this person's umask, since one that isn't
+    # is passed over before Playwright looks in it; and one that isn't.
+    os.chmod(empty, 0o755)
     absent = run("--wcag", pages[0], PLAYWRIGHT_BROWSERS_PATH=empty)
+    opened = os.path.join(work, "open-browsers")
+    os.makedirs(opened)
+    os.chmod(opened, 0o777)
+    passed_over = run("--wcag", pages[0], PLAYWRIGHT_BROWSERS_PATH=opened)
+    all_the_same = run("--wcag", pages[0], PLAYWRIGHT_BROWSERS_PATH=opened,
+                       TEXTBOOKIMPROVER_BROWSERS=opened)
     setup = run("--wcag")
     # Everything else in one run: the suite's pages, the hostile page, the
     # dark one, an EPUB, and the presentation with its tampered copies.
@@ -1439,6 +1451,20 @@ def axe_cases(work):
          lambda: "axe's WCAG checks not run on the pages: Playwright's Chromium doesn't start ("
                  in absent and "playwright install --with-deps --only-shell chromium" in absent
          or fail("got: " + absent)),
+        ("one someone else could have changed isn't started: a line saying why, naming the "
+         "folder, and where the lines that close it are",
+         lambda: "axe's WCAG checks not run on the pages: Playwright's Chromium isn't started: "
+                 "it's someone else's, or open for anyone to write in, or for a group with "
+                 f"others in it ({playwrightenv.named(opened)}). The installation page has the "
+                 "lines that close one to others (docs/installation.md, Closing the environment "
+                 "to others). TEXTBOOKIMPROVER_BROWSERS, set to the folder Playwright keeps its "
+                 "browsers in, has one started all the same." in passed_over
+                 and "doesn't start" not in passed_over or fail("got: " + passed_over)),
+        ("and with that variable naming the folder Playwright looks in it all the same, and "
+         "says there's no Chromium there",
+         lambda: "isn't started" not in all_the_same
+         and "axe's WCAG checks not run on the pages: Playwright's Chromium doesn't start ("
+             in all_the_same or fail("got: " + all_the_same)),
         ("with nothing to check, the probes alone: a page, and a presentation of "
          "TextbookImprover's",
          lambda: re.search(r"axe-core 4\.14\.1 ran its 63 rules for WCAG 2\.1 AA on a probe "

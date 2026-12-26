@@ -76,6 +76,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import bags  # noqa: E402
 import findings as findings_lib  # noqa: E402
+import playwrightenv
 import projectpaths
 import sandbox
 
@@ -301,8 +302,15 @@ def placement(no_sandbox=False):
     """Where Ace runs, a dict: "kind" "within" (in a run's sandbox
     already), "plain" (none, with no_sandbox), "bwrap" (a sandbox of its
     own, sandbox.apart), or "refused" (none could be had, or the run's is
-    Landlock's, where Ace can't reach its browser), with "why" for the last
+    Landlock's, where Ace can't reach its browser; or, with "left", the
+    browser it's given is Playwright's Chromium and someone else could
+    have changed that, sandbox.ace_browser_left), with "why" for the last
     and "line", the summary's line saying so."""
+    left = sandbox.ace_browser_left()
+    if left:
+        return {"kind": "refused", "line": "", "left": True, "why": (
+            f"{sandbox.ACE_BROWSER} names Playwright's Chromium, which isn't started: {left}. "
+            f"{playwrightenv.CLOSES}. {playwrightenv.ALL_THE_SAME}")}
     here = sandbox.within()
     if here == "bwrap":
         return {"kind": "within", "line": ""}
@@ -324,7 +332,10 @@ def placement(no_sandbox=False):
 
 
 def refused_line(how):
-    """Why Ace didn't run where it had no sandbox."""
+    """Why Ace didn't run where it had no sandbox, or where its browser
+    isn't one to start."""
+    if how.get("left"):
+        return how["why"]
     fix = ("install bubblewrap, and on Ubuntu 24.04 its AppArmor profile "
            "(docs/installation.md, Requirements)")
     if sandbox.within() == "landlock":

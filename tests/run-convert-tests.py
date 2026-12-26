@@ -6168,11 +6168,26 @@ def case_wcag_browser(work):
     cache = os.path.realpath(os.path.join(os.path.dirname(work),
                                           os.path.basename(work) + "-cache"))
     os.makedirs(os.path.join(cache, "ms-playwright"))
+    # Closed to others whatever this person's umask: a folder of browsers
+    # that isn't is passed over before the sandbox is made.
+    for folder in (cache, os.path.join(cache, "ms-playwright")):
+        os.chmod(folder, 0o755)
     environ = {k: v for k, v in os.environ.items() if k != "PLAYWRIGHT_BROWSERS_PATH"}
-    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quiet", "--wcag"],
-                          cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                          env=dict(environ, XDG_CACHE_HOME=cache))
+
+    def run(*more):
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quiet", "--wcag",
+                               *more], cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, env=dict(environ, XDG_CACHE_HOME=cache))
+    done = run()
     said = done.stdout + done.stderr
+    # And the same folder once anyone can write in it.
+    os.chmod(os.path.join(cache, "ms-playwright"), 0o777)
+    opened = run("--rebuild")
+    said_opened = opened.stdout + opened.stderr
+    environ["TEXTBOOKIMPROVER_BROWSERS"] = os.path.join(cache, "ms-playwright")
+    worded = run("--rebuild")
+    said_worded = worded.stdout + worded.stderr
+    import playwrightenv
     if "No sandbox can be had here" in said:
         return [("--wcag's browser", lambda: print("  skip  no sandbox here") is None)]
     return [
@@ -6180,6 +6195,21 @@ def case_wcag_browser(work):
          lambda: done.returncode == 0
          and f"Executable doesn't exist at {os.path.join(cache, 'ms-playwright')}{os.sep}" in said
          or fail(said[-1500:])),
+        ("and doesn't where someone else could have changed it: the folder isn't shown inside, "
+         "Playwright looks nowhere, and the line says why",
+         lambda: opened.returncode == 0 and "Executable doesn't exist" not in said_opened
+         and "axe's WCAG checks not run on the pages: Playwright's Chromium isn't started: it's "
+             "someone else's, or open for anyone to write in, or for a group with others in it "
+             f"({playwrightenv.named(os.path.join(cache, 'ms-playwright'))}). The installation "
+             "page has the lines that close one to others (docs/installation.md, Closing the "
+             "environment to others). TEXTBOOKIMPROVER_BROWSERS, set to the folder Playwright "
+             "keeps its browsers in, has one started all the same." in said_opened
+         or fail(said_opened[-1500:])),
+        ("and does again with TEXTBOOKIMPROVER_BROWSERS naming the folder, shown inside as "
+         "before",
+         lambda: worded.returncode == 0 and "isn't started" not in said_worded
+         and f"Executable doesn't exist at {os.path.join(cache, 'ms-playwright')}{os.sep}"
+             in said_worded or fail(said_worded[-1500:])),
     ]
 
 

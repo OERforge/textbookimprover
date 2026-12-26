@@ -79,7 +79,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import lockedbrowser  # noqa: E402
 import outputcheck  # noqa: E402
+import playwrightenv  # noqa: E402
 import revealtarget  # noqa: E402
+import sandbox  # noqa: E402
 import wcag  # noqa: E402
 from findings import Finding  # noqa: E402
 
@@ -273,6 +275,12 @@ def check(pages=(), epubs=(), *, version=wcag.DEFAULT_VERSION, level=wcag.DEFAUL
     limits = dict(LIMITS, **(limits or {}))
     if importlib.util.find_spec("playwright") is None:
         return [], [f"{NOT_RUN} on the pages: Playwright isn't installed ({INSTALL})."]
+    # Before any worker starts it: a Chromium someone else could have
+    # changed isn't started.
+    left = sandbox.browsers_left()
+    if left:
+        return [], [f"{NOT_RUN} on the pages: Playwright's Chromium isn't started: {left}. "
+                    f"{playwrightenv.CLOSES}. {playwrightenv.ALL_THE_SAME}."]
     axe, problem, note = locate_axe(policy)
     if problem:
         return [], [f"WARNING: {NOT_RUN} on the pages: {problem}"]

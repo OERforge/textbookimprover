@@ -41,6 +41,19 @@ TEXTBOOKIMPROVER_VENV names one kept elsewhere, of any release, and set
 to nothing has none looked for. No setting of a project's names one: a
 project from elsewhere could name a Python of its own.
 
+Playwright's Chromium isn't in the environment: Playwright keeps its
+browsers in a folder of the person's cache, or where a variable of its
+own says (sandbox.browsers_folder), and a run starts the one it finds
+there, for axe-core's checks and, where PUPPETEER_EXECUTABLE_PATH names
+it, for Ace's. So that folder is asked what the environment is
+(browsers_unfit): whose it and every file and folder in it are, and who
+can write in them and in the folders it's in. One someone else could
+have changed isn't started, and the check that wanted it says why.
+BROWSERS, set to that folder, is the person's word that it's one to
+start all the same, as VARIABLE is for an environment; it vouches for
+the folder it names and no other, and doesn't say where Playwright
+looks. Neither is for a service that takes books from strangers.
+
 A program looks once, and nothing it starts looks again: the output check
 a run starts is given the run's pages, and not the project they're in.
 What a program is given is every file and folder its options name, one it
@@ -213,6 +226,23 @@ def within(folder):
             yield os.path.join(top, name)
 
 
+def open_within(folder):
+    """The first file or folder in folder (within) that's someone else's,
+    or that others can write, a link asked whose it is alone; or None. One
+    gone since it was listed, as the file Python writes a module's
+    bytecode to before giving it its name is, is passed by: runs at once
+    each ask, and nothing can be written over where nothing is."""
+    for path in within(folder):
+        try:
+            found = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if found.st_uid not in (0, os.geteuid()) \
+                or not stat.S_ISLNK(found.st_mode) and others_write(found):
+            return path
+    return None
+
+
 def open_to_others(folder):
     """The path by which someone but this person and root could put a
     program of theirs where the environment in folder is started, or None:
@@ -259,17 +289,9 @@ def open_to_others(folder):
         found = os.stat(path)
         if found.st_uid not in (0, os.geteuid()) or others_write(found):
             return path
-    for path in within(folder):
-        try:
-            found = os.lstat(path)
-        except FileNotFoundError:
-            # Gone since it was listed, as the file Python writes a module's
-            # bytecode to before giving it its name is: runs at once each
-            # ask, and nothing can be written over where nothing is.
-            continue
-        if found.st_uid not in (0, os.geteuid()) \
-                or not stat.S_ISLNK(found.st_mode) and others_write(found):
-            return path
+    inside = open_within(folder)
+    if inside is not None:
+        return inside
     for path in folders_above(folder):
         found = os.stat(path)
         if os.lstat(path).st_uid not in (0, os.geteuid()) \
@@ -310,8 +332,54 @@ def lacking(has):
 
 
 # Why an environment someone else could put a program in isn't used, before
-# the path that says so.
+# the path that says so; and where the lines that close one are.
 OPEN = "it's someone else's, or open for anyone to write in, or for a group with others in it"
+CLOSES = ("The installation page has the lines that close one to others "
+          "(docs/installation.md, Closing the environment to others)")
+# The variable that names a folder of Playwright's browsers to start from
+# all the same, and the words for it after a line that says one isn't.
+BROWSERS = "TEXTBOOKIMPROVER_BROWSERS"
+ALL_THE_SAME = (f"{BROWSERS}, set to the folder Playwright keeps its browsers in, has one "
+                "started all the same")
+# What a run tells the part of it in its sandbox, where the folders above
+# the browsers' aren't the machine's own to ask: why Playwright's Chromium
+# isn't to be started, for axe-core and for Ace.
+BROWSER_LEFT = "TEXTBOOKIMPROVER_BROWSER_LEFT"
+ACE_BROWSER_LEFT = "TEXTBOOKIMPROVER_ACE_BROWSER_LEFT"
+
+
+def browsers_open_to_others(folder, written=None):
+    """The path by which someone but this person and root could change a
+    browser in folder, where Playwright keeps them, or None: the folder,
+    by its real path and as it's written (a link there has to be the
+    person's or root's, as one at PLACE has); a folder either is in, as
+    far as the home folder or the top (open_above); and every file and
+    folder in it (open_within), the browsers' own libraries among them.
+    Raises OSError where one can't be asked."""
+    for path in dict.fromkeys(os.path.abspath(p) for p in (written, folder) if p):
+        if os.lstat(path).st_uid not in (0, os.geteuid()):
+            return path
+        found = os.stat(path)
+        if found.st_uid not in (0, os.geteuid()) or others_write(found):
+            return path
+        above = open_above(path)
+        if above is not None:
+            return above
+    return open_within(folder)
+
+
+def browsers_unfit(folder, written=None):
+    """Why Playwright's Chromium, kept in folder, isn't started, with the
+    path that says so, from the home folder where it's in it; or None.
+    One that can't be asked isn't started either."""
+    try:
+        path = browsers_open_to_others(folder, written)
+    except OSError:
+        path = written or folder
+    if path is None:
+        return None
+    path = named(path)
+    return f"{OPEN} ({path if path.isprintable() else ascii(path)})"
 
 
 def unfit(folder, given):
@@ -389,9 +457,7 @@ def find(given=(), notes=None):
         # The path is the first found of what can be very many, every file
         # of the environment being asked, so the line says where the lines
         # that close them all are.
-        closes = (" The installation page has the lines that close one to others "
-                  "(docs/installation.md, Closing the environment to others)."
-                  if why.startswith(OPEN) else "")
+        closes = f" {CLOSES}." if why.startswith(OPEN) else ""
         notes.append(f"NOTE: the virtual environment at {PLACE} isn't used: {why}.{closes} "
                      f"{VARIABLE} names one to use all the same.")
     return None, None

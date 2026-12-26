@@ -6106,6 +6106,8 @@ def browser_problem():
         from playwright.sync_api import sync_playwright
     except ImportError:
         return "Playwright isn't installed (docs/installation.md says how to install both)"
+    if browserwhy.left():
+        return browserwhy.left()
     try:
         with sync_playwright() as play:
             play.chromium.launch().close()

@@ -5631,8 +5631,14 @@ def check_sandbox_browser():
     os.makedirs(os.path.join(base, "output"))
     home, other, named = (os.path.join(work, n) for n in ("home", "cache", "named"))
     kept_in = os.path.join(home, ".cache", "ms-playwright")
-    for folder in (kept_in, os.path.join(other, "ms-playwright"), named):
-        os.makedirs(folder)
+    # Closed to others whatever this person's umask and group, since a
+    # run names no folder of browsers that someone else could write in.
+    was_umask = os.umask(0o022)
+    try:
+        for folder in (kept_in, os.path.join(other, "ms-playwright"), named):
+            os.makedirs(folder)
+    finally:
+        os.umask(was_umask)
     link = os.path.join(work, "link")
     os.symlink(named, link)
     asked = sandbox.browsers_folder
@@ -5671,6 +5677,319 @@ def check_sandbox_browser():
         ("a run with --wcag names it inside and shows it, and one without does neither",
          lambda: inside.get("PLAYWRIGHT_BROWSERS_PATH") == kept_in and holds(shown)
          and "PLAYWRIGHT_BROWSERS_PATH" not in without and not holds(shown_without)),
+    ]
+
+
+def check_browsers_folder():
+    """A run doesn't start a Chromium someone else could have changed
+    (playwrightenv.browsers_unfit, sandbox.browsers_left): the folder
+    Playwright keeps its browsers in is asked whose it and everything in
+    it are, and who can write in them and in the folders it's in, on
+    folders whose modes are set here in home folders of the check's own.
+    Inside a run's sandbox the answer is the one the run put in the
+    environment it made. axe-core's worker isn't started, nor Ace where
+    it's given that browser, and each says why."""
+    import importlib.util
+    from types import SimpleNamespace
+    import acecheck
+    import axecheck
+    import playwrightenv
+    import sandbox
+
+    def fail(message):
+        raise AssertionError(message)
+    work = os.path.realpath(scratch("browsers-"))
+    names = ("HOME", "XDG_CACHE_HOME", "PLAYWRIGHT_BROWSERS_PATH", sandbox.ACE_BROWSER,
+             playwrightenv.BROWSER_LEFT, playwrightenv.ACE_BROWSER_LEFT, sandbox.INSIDE,
+             playwrightenv.BROWSERS)
+
+    def made(name, modes=(), link=False):
+        """A home folder under name whose cache has a folder of browsers,
+        a program in it, or with link a link there to one kept beside the
+        home folder; each path of modes, from name's folder, of its mode.
+        Made closed to others whatever this person's umask."""
+        top = os.path.join(work, name)
+        home = os.path.join(top, "home")
+        place = os.path.join(home, ".cache", "ms-playwright")
+        kept = os.path.join(top, "kept") if link else place
+        was_umask = os.umask(0o022)
+        try:
+            os.makedirs(os.path.join(kept, "chromium-1", "chrome-linux"))
+            os.makedirs(os.path.join(home, ".cache"), exist_ok=True)
+            os.makedirs(os.path.join(top, "project", "output"))
+            with open(os.path.join(kept, "chromium-1", "chrome-linux", "chrome"), "w",
+                      encoding="utf-8"):
+                pass
+            if link:
+                os.symlink(kept, place)
+        finally:
+            os.umask(was_umask)
+        for path, mode in dict(modes).items():
+            os.chmod(os.path.join(top, path), mode)
+        return home
+
+    def with_home(home, call, **variables):
+        """call() with that home folder and those variables, and none of
+        the others this check sets."""
+        was = {name: os.environ.get(name) for name in names}
+        try:
+            for name in names:
+                os.environ.pop(name, None)
+            os.environ.update(HOME=home, **variables)
+            return call()
+        finally:
+            for name, value in was.items():
+                os.environ.pop(name, None)
+                if value is not None:
+                    os.environ[name] = value
+
+    def asked(name, modes=(), link=False, **variables):
+        """What a run outside any sandbox says of that folder."""
+        home = made(name, modes, link)
+        return with_home(home, lambda: sandbox.browsers_left(inside=False), **variables)
+
+    inside = "home/.cache/ms-playwright"
+    program = f"{inside}/chromium-1/chrome-linux/chrome"
+    got = {
+        "closed": asked("closed"),
+        "a file": asked("file", {program: 0o666}),
+        "a folder in it": asked("folder", {f"{inside}/chromium-1": 0o777}),
+        "itself": asked("itself", {inside: 0o777}),
+        "above": asked("above", {"home/.cache": 0o777}),
+        "above, sticky": asked("sticky", {"home/.cache": 0o1777}),
+        "home": asked("home", {"home": 0o777}),
+        "a link": asked("link", link=True),
+        "a link, where it leads": asked("link-open", {"kept": 0o777}, link=True),
+        "a link, above where it leads": asked("link-above", {".": 0o777}, link=True),
+        "zero": asked("zero", {inside: 0o777}, PLAYWRIGHT_BROWSERS_PATH="0"),
+    }
+    named_one = made("named", {"kept": 0o777}, link=True)
+    got["named"] = with_home(named_one, lambda: sandbox.browsers_left(inside=False),
+                             PLAYWRIGHT_BROWSERS_PATH=os.path.join(work, "named", "kept"))
+    got["none"] = with_home(os.path.join(work, "nobody"),
+                            lambda: sandbox.browsers_left(inside=False))
+    # A link in it that leads to a folder anyone can write in: asked whose
+    # the link is, and not followed.
+    linked = made("in-link")
+    os.mkdir(os.path.join(work, "in-link", "open"))
+    os.chmod(os.path.join(work, "in-link", "open"), 0o777)
+    os.symlink(os.path.join(work, "in-link", "open"),
+               os.path.join(linked, ".cache", "ms-playwright", "chromium"))
+    got["a link in it"] = with_home(linked, lambda: sandbox.browsers_left(inside=False))
+    # Someone else's file in it, and a folder of it that can't be listed.
+    theirs = made("theirs")
+    target = os.path.join(theirs, ".cache", "ms-playwright", "chromium-1", "chrome-linux",
+                          "chrome")
+    plain_lstat, plain_scan = os.lstat, os.scandir
+
+    def not_mine(path, *rest, **more):
+        found = plain_lstat(path, *rest, **more)
+        if str(path) != target:
+            return found
+        return SimpleNamespace(st_mode=found.st_mode, st_uid=65533, st_gid=found.st_gid)
+
+    def not_listed(path, *rest, **more):
+        if str(path) == os.path.dirname(target):
+            raise PermissionError(13, "Permission denied", str(path))
+        return plain_scan(path, *rest, **more)
+    os.lstat = not_mine
+    try:
+        got["theirs"] = with_home(theirs, lambda: sandbox.browsers_left(inside=False))
+    finally:
+        os.lstat = plain_lstat
+    os.scandir = not_listed
+    try:
+        got["unread"] = with_home(theirs, lambda: sandbox.browsers_left(inside=False))
+    finally:
+        os.scandir = plain_scan
+    # And a link at the folder's place that's someone else's, what it
+    # leads to the person's own.
+    their_link = os.path.join(work, "link", "home", ".cache", "ms-playwright")
+
+    def link_not_mine(path, *rest, **more):
+        found = plain_lstat(path, *rest, **more)
+        if str(path) != their_link:
+            return found
+        return SimpleNamespace(st_mode=found.st_mode, st_uid=65533, st_gid=found.st_gid)
+    os.lstat = link_not_mine
+    try:
+        got["a link theirs"] = with_home(os.path.join(work, "link", "home"),
+                                         lambda: sandbox.browsers_left(inside=False))
+    finally:
+        os.lstat = plain_lstat
+
+    def said(path):
+        return f"{playwrightenv.OPEN} ({path})"
+    # The person's word for a folder: the folder itself, as it's written
+    # or where a link leads, and no other, nor nothing.
+    worded = os.path.join(work, "itself", "home", ".cache", "ms-playwright")
+    linked_to = os.path.join(work, "link-open", "kept")
+
+    def word(name, value):
+        return with_home(os.path.join(work, name, "home"),
+                         lambda: sandbox.browsers_left(inside=False),
+                         **{playwrightenv.BROWSERS: value})
+    words = {
+        "the folder": word("itself", worded),
+        "from the home folder": word("itself", "~/.cache/ms-playwright"),
+        "a link's name": word("link-open", os.path.join(work, "link-open", "home", ".cache",
+                                                        "ms-playwright")),
+        "where a link leads": word("link-open", linked_to),
+        "another folder": word("itself", os.path.join(work, "closed", "home", ".cache",
+                                                      "ms-playwright")),
+        "the folder it's in": word("itself", os.path.dirname(worded)),
+        "nothing": word("itself", ""),
+    }
+    # In a run's sandbox, and in the environment a run makes for it.
+    open_home = os.path.join(work, "itself", "home")
+    closed_home = os.path.join(work, "closed", "home")
+    their_word = with_home(open_home, lambda: (
+        sandbox.browsers_left(inside=True), sandbox.ace_browser_left(inside=True)))
+    our_word = with_home(closed_home, lambda: (
+        sandbox.browsers_left(inside=True), sandbox.ace_browser_left(inside=True)),
+        **{playwrightenv.BROWSER_LEFT: "said by the run",
+           playwrightenv.ACE_BROWSER_LEFT: "said of Ace"})
+
+    def environment(home, **variables):
+        base = os.path.join(os.path.dirname(home), "project")
+        return with_home(home, lambda: (
+            lambda kept: (kept, sandbox.shown(base, kept, home=home)[0]))(
+                sandbox.environment(base, "bubblewrap", browser=True)), **variables)
+    its_program = os.path.join(open_home, ".cache", "ms-playwright", "chromium-1",
+                               "chrome-linux", "chrome")
+    left_out, shown_out = environment(open_home, **{sandbox.ACE_BROWSER: its_program})
+    other_browser, _shown = environment(open_home, **{sandbox.ACE_BROWSER: sys.executable})
+    open_folder = os.path.join(open_home, ".cache", "ms-playwright")
+    named_out, named_shown = environment(closed_home, PLAYWRIGHT_BROWSERS_PATH=open_folder)
+    # The suites' own gate, and that each suite that starts a browser asks it.
+    gate = (with_home(open_home, browserwhy.left), with_home(closed_home, browserwhy.left))
+    gated = {}
+    for name in ("run-check-tests.py", "run-decks-tests.py", "run-audit-tests.py"):
+        with open(os.path.join(HERE, name), encoding="utf-8") as fh:
+            gated[name] = fh.read().count(
+                "    if browserwhy.left():\n        return browserwhy.left()\n    try:\n"
+                "        with sync_playwright() as play:\n"
+                "            play.chromium.launch().close()\n")
+    worded_in, worded_shown = environment(open_home, **{
+        playwrightenv.BROWSERS: worded, sandbox.ACE_BROWSER: its_program})
+    forged, shown_in = environment(closed_home, **{
+        playwrightenv.BROWSER_LEFT: "forged", playwrightenv.ACE_BROWSER_LEFT: "forged",
+        sandbox.ACE_BROWSER: its_program.replace(open_home, closed_home)})
+
+    def holds(paths, folder):
+        return any(folder == p or folder.startswith(p + os.sep) for p in paths)
+    # axe-core's worker, and Ace: neither started.
+    page = os.path.join(work, "page.html")
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write("<!DOCTYPE html><title>A page</title><p>Words.</p>")
+    started = []
+    spec, worker = importlib.util.find_spec, axecheck.run_worker
+    importlib.util.find_spec = lambda name, *rest: (
+        sys if name == "playwright" else spec(name, *rest))
+    axecheck.run_worker = lambda *given: started.append("axe") or ([], False, "")
+    try:
+        axe = with_home(open_home, lambda: axecheck.check([page]))
+        axe_inside = with_home(closed_home, lambda: axecheck.check([page]), **{
+            playwrightenv.BROWSER_LEFT: "forged"})
+    finally:
+        importlib.util.find_spec, axecheck.run_worker = spec, worker
+    log = os.path.join(work, "ace-started")
+    stand_in = os.path.join(work, "ace")
+    with open(stand_in, "w", encoding="utf-8") as fh:
+        fh.write(f"#!/bin/sh\necho started >> {shlex.quote(log)}\n")
+    os.chmod(stand_in, 0o755)
+    ace = with_home(open_home, lambda: (
+        lambda how: (how, acecheck.run([stand_in], page, how=how)))(acecheck.placement()),
+        **{sandbox.ACE_BROWSER: its_program})
+    ace_other = with_home(open_home, acecheck.placement, **{sandbox.ACE_BROWSER: sys.executable})
+    ace_closed = with_home(closed_home, acecheck.placement, **{
+        sandbox.ACE_BROWSER: its_program.replace(open_home, closed_home)})
+    why = said("~/.cache/ms-playwright")
+    return [
+        ("a folder of browsers closed to others is one to start, a link to one too, and so is "
+         "one in a sticky folder; where there's none, or the variable is 0, nothing is asked",
+         lambda: got["closed"] is got["a link"] is got["above, sticky"] is got["none"]
+         is got["zero"] is None or fail(repr(got))),
+        ("one isn't where anyone can write a file in it, a folder in it, the folder itself, a "
+         "folder it's in, or the home folder, each named from the home folder",
+         lambda: got["a file"] == said("~/.cache/ms-playwright/chromium-1/chrome-linux/chrome")
+         and got["a folder in it"] == said("~/.cache/ms-playwright/chromium-1")
+         and got["itself"] == why and got["above"] == said("~/.cache")
+         and got["home"] == said("~") or fail(repr(got))),
+        ("nor a link to one anyone can write in, or kept in a folder anyone can, nor one the "
+         "variable names that's so, named whole outside the home folder",
+         lambda: got["a link, where it leads"] == why
+         and got["a link, above where it leads"] == said(os.path.join(work, "link-above"))
+         and got["named"] == said(os.path.join(work, "named", "kept")) or fail(repr(got))),
+        ("nor one with a file that's someone else's, or a folder that can't be listed, or "
+         "that's a link someone else's; a link in it is asked whose it is, and not followed",
+         lambda: got["theirs"] == said("~/.cache/ms-playwright/chromium-1/chrome-linux/chrome")
+         and got["unread"] == why and got["a link in it"] is None
+         and got["a link theirs"] == why or fail(repr(got))),
+        ("TEXTBOOKIMPROVER_BROWSERS naming the folder, as it's written or where a link "
+         "leads, has it started all the same; naming another, the folder it's in, or nothing "
+         "doesn't; and a run then names and shows it inside, Ace's browser with it",
+         lambda: words["the folder"] is words["from the home folder"] is words["a link's name"]
+         is words["where a link leads"] is None
+         and words["another folder"] == words["the folder it's in"] == words["nothing"] == why
+         and worded_in.get("PLAYWRIGHT_BROWSERS_PATH") == worded
+         and worded_in.get(sandbox.ACE_BROWSER) == its_program
+         and playwrightenv.BROWSER_LEFT not in worded_in
+         and playwrightenv.ACE_BROWSER_LEFT not in worded_in and holds(worded_shown, worded)
+         or fail(repr((words, worded_in)))),
+        ("inside a run's sandbox the answer is what the run's environment says, for axe-core "
+         "and for Ace, whatever the folder is there",
+         lambda: their_word == (None, None) and our_word == ("said by the run", "said of Ace")
+         or fail(repr((their_word, our_word)))),
+        ("a run with --wcag neither names nor shows such a folder inside, and says why there; "
+         "Ace's browser goes with it where it's in that folder, and stays where it isn't",
+         lambda: "PLAYWRIGHT_BROWSERS_PATH" not in left_out
+         and left_out.get(playwrightenv.BROWSER_LEFT) == why
+         and left_out.get(playwrightenv.ACE_BROWSER_LEFT) == why
+         and sandbox.ACE_BROWSER not in left_out
+         and not holds(shown_out, os.path.join(open_home, ".cache", "ms-playwright"))
+         and other_browser.get(sandbox.ACE_BROWSER) == sys.executable
+         and playwrightenv.ACE_BROWSER_LEFT not in other_browser
+         and "PLAYWRIGHT_BROWSERS_PATH" not in named_out
+         and named_out.get(playwrightenv.BROWSER_LEFT) == said(open_folder)
+         and not holds(named_shown, open_folder)
+         or fail(repr((left_out, other_browser, named_out)))),
+        ("one closed to others is named and shown, and a word of the kind in the person's "
+         "own environment isn't passed on",
+         lambda: forged.get("PLAYWRIGHT_BROWSERS_PATH")
+         == os.path.join(closed_home, ".cache", "ms-playwright")
+         and playwrightenv.BROWSER_LEFT not in forged
+         and playwrightenv.ACE_BROWSER_LEFT not in forged and sandbox.ACE_BROWSER in forged
+         and holds(shown_in, os.path.join(closed_home, ".cache", "ms-playwright"))
+         or fail(repr(forged))),
+        ("axe-core's worker isn't started for it, the line saying why and where the lines that "
+         "close it are; outside a sandbox a word in the environment decides nothing",
+         lambda: axe == ([], [
+             f"axe's WCAG checks not run on the pages: Playwright's Chromium isn't started: "
+             f"it's someone else's, or open for anyone to write in, or for a group with others "
+             "in it (~/.cache/ms-playwright). The installation page has the lines that close "
+             "one to others (docs/installation.md, Closing the environment to others). "
+             "TEXTBOOKIMPROVER_BROWSERS, set to the folder Playwright keeps its browsers in, "
+             "has one started all the same."])
+         and started == ["axe"] and axe_inside != axe or fail(repr((axe, started, axe_inside)))),
+        ("nor Ace, given that browser: its placement is refused with why, nothing started; "
+         "given another browser, or that one closed to others, it isn't",
+         lambda: ace[0].get("kind") == "refused" and ace[0].get("left") is True
+         and ace[1] == {"error": "PUPPETEER_EXECUTABLE_PATH names Playwright's Chromium, which "
+                        "isn't started: it's someone else's, or open for anyone to write in, or "
+                        "for a group with others in it (~/.cache/ms-playwright). The "
+                        "installation page has the lines that close one to others "
+                        "(docs/installation.md, Closing the environment to others). "
+                        "TEXTBOOKIMPROVER_BROWSERS, set to the folder Playwright keeps its "
+                        "browsers in, has one started all the same"}
+         and not os.path.exists(log) and not ace_other.get("left")
+         and not ace_closed.get("left") or fail(repr((ace, ace_other, ace_closed)))),
+        ("and a suite doesn't start it either: each suite that starts a browser asks first, "
+         "and skips with the same words",
+         lambda: gate == (f"Playwright's Chromium isn't started: {why}. {playwrightenv.CLOSES}"
+                          f". {playwrightenv.ALL_THE_SAME}", None)
+         and gated == {"run-check-tests.py": 1, "run-decks-tests.py": 1,
+                       "run-audit-tests.py": 1} or fail(repr((gate, gated)))),
     ]
 
 
@@ -36511,6 +36830,8 @@ GROUPS = [
     ("lib/mergeprojects.py, two versions of a project merged", check_merge_projects),
     ("lib/fetching.py, the fetch step: files a thin archive lists by URL", check_fetching),
     ("lib/fetching.py, what's run apart ended with it", check_run_apart_ends),
+    ("Playwright's Chromium, a folder someone else could put a program in",
+     check_browsers_folder),
     ("lib/fetchnet.py, where a fetch may go, and git held to it", check_fetch_addresses),
     ("lib/renaming.py, pages given new names and the files written for them",
      check_renaming),

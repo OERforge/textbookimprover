@@ -1,5 +1,6 @@
 """What a suite's skip adds where Playwright's Chromium doesn't start: where
-Playwright looked for it, when a variable says so.
+Playwright looked for it, when a variable says so. And why a suite doesn't
+start one a run wouldn't (left).
 
 Playwright keeps its browsers in ms-playwright/ under ~/.cache, or under
 XDG_CACHE_HOME where that's set, or in the folder PLAYWRIGHT_BROWSERS_PATH
@@ -25,6 +26,23 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import os
+import sys
+
+
+def left():
+    """Why a suite doesn't start Playwright's Chromium, or None: a run
+    wouldn't either, someone else being able to change it
+    (lib/sandbox.py's browsers_left), so a check that waits on a run's
+    browser would fail, and one that starts the browser itself would
+    start what a run won't."""
+    lib = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import playwrightenv
+    import sandbox
+    why = sandbox.browsers_left()
+    return (f"Playwright's Chromium isn't started: {why}. {playwrightenv.CLOSES}. "
+            f"{playwrightenv.ALL_THE_SAME}") if why else None
 
 
 def looked_in(environ=None):

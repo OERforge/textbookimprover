@@ -42,6 +42,7 @@ BIN = os.path.join(ROOT, "bin")
 FIXTURES = os.path.join(HERE, "fixtures")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
+import browserwhy  # noqa: E402
 import findings as fl  # noqa: E402
 import laidout  # noqa: E402
 import outputcheck  # noqa: E402
@@ -1198,6 +1199,8 @@ def browser_problem():
         from playwright.sync_api import sync_playwright
     except ImportError:
         return "Playwright isn't installed"
+    if browserwhy.left():
+        return browserwhy.left()
     try:
         with sync_playwright() as play:
             play.chromium.launch().close()
