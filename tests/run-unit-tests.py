@@ -35650,9 +35650,11 @@ def check_playwright_env_others():
     """An environment someone else could put a program in isn't one to
     start (playwrightenv.open_to_others): asked of the environment's own
     folders and files, and of the folders it's in as far as the home
-    folder, by its name and by its links, on environments whose modes are
-    set here, with stand-ins for the machine's list of people and groups
-    and for who owns a file."""
+    folder, by its name and by its links, and of what its Python is a link
+    to, each link on the way and the folders each is in, on environments
+    whose modes are set here, with stand-ins for the machine's list of
+    people and groups and for who owns a file or a link; and the line that
+    says one isn't used names the path from the home folder."""
     import grp
     import pwd
     from types import SimpleNamespace
@@ -35663,23 +35665,49 @@ def check_playwright_env_others():
     others = SimpleNamespace(gr_name="jo", gr_mem=[])
     person = SimpleNamespace(pw_name="jo", pw_gid=group)
 
+    lines = {}
+
     def asked(name, modes=(), at="venv", link=None, whose=None, **groups):
         """The path open_to_others names, from the home folder's, of an
         environment made at a place in it, or at link with a link there;
         each path in modes, from its folder, of its mode and group, and
-        each in whose of its owner."""
+        each in whose of its owner. Its Python is a link to one in the
+        home folder: by a second link (by), by a link to the folder it's
+        in (through), written from its own folder (relative), or to
+        nothing (gone); links has the owner of a link itself."""
         top = os.path.join(work, name)
         home = os.path.join(top, "home")
         real = os.path.join(top, link) if link else os.path.join(home, at)
         packages = os.path.join(real, "lib", "python3.12", "site-packages")
+        # The Python its own is a link to, as a virtual environment's is:
+        # in the home folder too, so that no folder of the machine's own
+        # is asked.
+        python = os.path.join(home, "pythons", "bin", "python3.12")
         was_umask = os.umask(0o022)
         try:
             os.makedirs(os.path.join(real, "bin"))
             os.makedirs(packages)
             os.makedirs(home, exist_ok=True)
-            with open(os.path.join(real, "pyvenv.cfg"), "w", encoding="utf-8"):
-                pass
-            os.symlink(sys.executable, os.path.join(real, "bin", "python3"))
+            os.makedirs(os.path.dirname(python))
+            for path in (os.path.join(real, "pyvenv.cfg"), python):
+                with open(path, "w", encoding="utf-8"):
+                    pass
+            led = python
+            if groups.get("by"):
+                led = os.path.join(home, groups["by"])
+                os.makedirs(os.path.dirname(led))
+                os.symlink(python, led)
+            if groups.get("through"):
+                led = os.path.join(home, groups["through"], "python3.12")
+                os.makedirs(os.path.dirname(os.path.dirname(led)))
+                os.symlink(os.path.dirname(python), os.path.dirname(led))
+            own = os.path.join(real, "bin", "python3")
+            os.symlink(os.path.relpath(led, os.path.dirname(own)) if groups.get("relative")
+                       else led, own)
+            if groups.get("gone"):
+                os.remove(python)
+                if groups["gone"] == "folder":
+                    os.rmdir(os.path.dirname(python))
             if link:
                 os.makedirs(os.path.dirname(os.path.join(home, at)), exist_ok=True)
                 os.symlink(real, os.path.join(home, at))
@@ -35690,14 +35718,14 @@ def check_playwright_env_others():
         stat, lstat, gid, uid = os.stat, os.lstat, grp.getgrgid, pwd.getpwuid
         was = os.environ.get("HOME")
 
-        def as_told(real):
+        def as_told(real, owners):
             """What os.stat or os.lstat finds, its group the made-up one
-            and its owner whose's."""
+            and its owner as owners has it."""
             def statted(path, *rest, **more):
                 found = real(path, *rest, **more)
                 if not str(path).startswith(work):
                     return found
-                owner = (whose or {}).get(os.path.relpath(str(path), top), found.st_uid)
+                owner = owners.get(os.path.relpath(str(path), top), found.st_uid)
                 return SimpleNamespace(st_mode=found.st_mode, st_uid=owner, st_gid=group)
             return statted
 
@@ -35714,12 +35742,16 @@ def check_playwright_env_others():
             return person
         try:
             os.environ["HOME"] = home
-            os.stat, os.lstat = as_told(stat), as_told(lstat)
+            os.stat = as_told(stat, whose or {})
+            os.lstat = as_told(lstat, {**(whose or {}), **groups.get("links", {})})
             grp.getgrgid, pwd.getpwuid = grouped, known
             path = playwrightenv.open_to_others(os.path.join(home, at))
             why = playwrightenv.unfit(os.path.join(home, at), [])
+            shown = path and ("~" + path[len(home):] if (path + os.sep).startswith(home + os.sep)
+                              else path)
+            lines[name] = why
             if (path is None) == str(why).startswith("it's someone else's") \
-                    or path and not why.endswith(f"({path})"):
+                    or path and not why.endswith(f"({shown})"):
                 return f"unfit says {why}"
         finally:
             os.stat, os.lstat, grp.getgrgid, pwd.getpwuid = stat, lstat, gid, uid
@@ -35757,7 +35789,74 @@ def check_playwright_env_others():
         "a link": asked("link", {"data": 0o777}, link="data/environments/ti"),
         "a link in it": asked("link-in", {"home/.local": 0o777}, at=deep,
                               link="data/environments/ti"),
-        "a link, closed": asked("link-closed", link="data/environments/ti")}
+        "a link, closed": asked("link-closed", link="data/environments/ti"),
+        "its Python's": asked("python-open", {"home/pythons/bin/python3.12": 0o777}),
+        "its Python's folder": asked("python-folder", {"home/pythons/bin": 0o777}),
+        "its Python's folder, above": asked("python-above", {"home/pythons": 0o775},
+                                            theirs={"gr_name": "users"}),
+        "its Python's folder, sticky": asked("python-sticky", {"home/pythons/bin": 0o1777}),
+        "its Python theirs": asked("python-theirs",
+                                   whose={"home/pythons/bin/python3.12": 65533}),
+        "its Python root's": asked("python-roots", whose={
+            "home/pythons/bin/python3.12": 0, "home/pythons/bin": 0, "home/pythons": 0}),
+        "its Python gone": asked("python-gone", gone=True),
+        "its Python gone, open": asked("python-gone-open", {"home/pythons/bin": 0o777},
+                                       gone=True),
+        "its Python gone, sticky": asked("python-gone-sticky", {"home/pythons/bin": 0o1777},
+                                         gone=True),
+        "its Python's folder gone": asked("python-folder-gone", {"home/pythons": 0o1777},
+                                          gone="folder"),
+        "by a link": asked("by", by="links/py"),
+        "by a link, open": asked("by-open", {"home/links": 0o777}, by="links/py"),
+        "by a link, sticky": asked("by-sticky", {"home/links": 0o1777}, by="links/py"),
+        "by a link theirs": asked("by-theirs", {"home/links": 0o1777}, by="links/py",
+                                  links={"home/links/py": 65533}),
+        "by a link, its Python's": asked("by-python", {"home/pythons/bin/python3.12": 0o777},
+                                         by="links/py"),
+        "by a linked folder": asked("through", through="opt/bin"),
+        "by a linked folder, open": asked("through-open", {"home/opt": 0o777},
+                                          through="opt/bin"),
+        "by a linked folder theirs": asked("through-theirs", {"home/opt": 0o1777},
+                                           through="opt/bin", links={"home/opt/bin": 65533}),
+        "by a linked folder, open above": asked("through-above", {"home/pythons": 0o777},
+                                                through="opt/bin"),
+        "its Python gone, sticky above": asked("python-gone-above", {"home": 0o1777},
+                                               gone=True),
+        "by a relative link": asked("relative", relative=True),
+        "by a relative link, open": asked("relative-open", {"home/pythons/bin": 0o777},
+                                          relative=True)}
+
+    def unfit_in(name, looks=None):
+        """What unfit says of the environment asked() made under name, with
+        the machine's own os.stat, or looks in its place."""
+        home = os.path.join(work, name, "home")
+        looked, was = os.stat, os.environ.get("HOME")
+        os.environ["HOME"], os.stat = home, looks or looked
+        try:
+            return playwrightenv.unfit(os.path.join(home, "venv"), [])
+        finally:
+            os.stat = looked
+            if was is None:
+                del os.environ["HOME"]
+            else:
+                os.environ["HOME"] = was
+
+    # Two that can't be asked: a folder of it this person may not look in,
+    # and a Python that's a link to a link to itself.
+    asked("unasked")
+    plain = os.stat
+
+    def kept_out(path, *rest, **more):
+        if str(path) == os.path.join(work, "unasked", "home", "venv", "lib"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return plain(path, *rest, **more)
+    unasked = unfit_in("unasked", kept_out)
+    asked("looped")
+    round_home = os.path.join(work, "looped", "home")
+    os.remove(os.path.join(round_home, "venv", "bin", "python3"))
+    for name, to in (("venv/bin/python3", "a"), ("a", "b"), ("b", "a")):
+        os.symlink(os.path.join(round_home, to), os.path.join(round_home, name))
+    looped = unfit_in("looped")
     return [
         ("one its group can write in is used where the group is the person's alone, and not "
          "where it has someone else in it, is everyone's, or isn't known",
@@ -35777,6 +35876,48 @@ def check_playwright_env_others():
         ("a link's by the folders it's in and the ones it leads through",
          lambda: got["a link"] == "data" and got["a link in it"] == "home/.local"
          and got["a link, closed"] is None or fail(repr(got))),
+        ("nor one whose Python is a link to a file others can write, or someone else's, or in "
+         "a folder others can write in, unless it's sticky; root's is used",
+         lambda: got["its Python's"] == got["its Python theirs"]
+         == "home/pythons/bin/python3.12" and got["its Python's folder"] == "home/pythons/bin"
+         and got["its Python's folder, above"] == "home/pythons"
+         and got["its Python's folder, sticky"] is None and got["its Python root's"] is None
+         or fail(repr(got))),
+        ("one whose Python is a link to nothing is left for the asking, which finds no "
+         "Playwright in it; unless someone else could make the file, in a sticky folder too, "
+         "or the folder that isn't there either",
+         lambda: got["its Python gone"] is None and lines["python-gone"] == ""
+         and got["its Python gone, open"] == got["its Python gone, sticky"] == "home/pythons/bin"
+         and got["its Python's folder gone"] == "home/pythons"
+         and got["its Python gone, sticky above"] is None
+         or fail(repr((got, lines["python-gone"])))),
+        ("the line names a folder in the home folder from it, and the home folder as ~, with "
+         "no whole path; one elsewhere, whole",
+         lambda: lines["above"].endswith("(~/.local)") and lines["part-6"].endswith("(~)")
+         and lines["python-folder"].endswith("(~/pythons/bin)")
+         and not any(work in lines[name] for name in ("above", "part-6", "python-folder"))
+         and lines["link"].endswith(f"({os.path.join(work, 'link', 'data')})")
+         or fail(repr({n: lines[n] for n in ("above", "part-6", "python-folder", "link")}))),
+        ("each link on the way to its Python is asked as the Python is: one in a folder "
+         "others can write in, one that's someone else's in a sticky folder, and the Python "
+         "at the end; a link in a sticky folder, and one written from its own folder, are "
+         "followed",
+         lambda: got["by a link"] is None and got["by a link, sticky"] is None
+         and got["by a link, open"] == "home/links"
+         and got["by a link theirs"] == "home/links/py"
+         and got["by a link, its Python's"] == "home/pythons/bin/python3.12"
+         and got["by a relative link"] is None
+         and got["by a relative link, open"] == "home/pythons/bin" or fail(repr(got))),
+        ("and a folder on the way that's a link, as it's written and where it leads: one in "
+         "a folder others can write in, one that's someone else's, and one that leads under "
+         "a folder others can write in",
+         lambda: got["by a linked folder"] is None and got["by a linked folder, open"] == "home/opt"
+         and got["by a linked folder theirs"] == "home/opt/bin"
+         and got["by a linked folder, open above"] == "home/pythons" or fail(repr(got))),
+        ("one that can't be asked, a folder of it closed to this person or its Python a link "
+         "that leads round to itself, isn't used",
+         lambda: all(str(why).startswith("it's someone else's") and str(why).endswith("(~/venv)")
+                     for why in (unasked, looped)) or fail(repr((unasked, looped)))),
     ]
 
 

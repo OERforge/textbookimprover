@@ -21,8 +21,9 @@ Python has, since a run without one leaves something out (without
 pikepdf, a PDF's metadata), and its Python is of this Python's release: a
 run under another, as for the oldest supported, stays under it. And it's
 code that runs, so it's used only if it's the person's own or root's,
-no one else can write in it or in a folder it's in (open_to_others), and
-it neither holds a file or folder the program is given nor is in one: a
+no one else can write in it, in what its Python is a link to, or in a
+folder either is in (open_to_others), and it neither holds a file or
+folder the program is given nor is in one: a
 book from elsewhere, extracted or cloned as ~/venv or into the home
 folder itself, could hold a Python of its own. One with Playwright that
 isn't used is said, with why.
@@ -52,6 +53,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import errno
 import glob
 import importlib.util
 import os
@@ -148,6 +150,45 @@ def folders_above(folder):
             yield start
 
 
+def led_to(python):
+    """The names the system follows from an environment's Python to the
+    file it starts, in order: what each link on the way names, first as
+    the link is written and then by the folder that's really in. The last
+    is the file, or the name of one that isn't there; there's none where
+    the Python is a file itself. Raises OSError for links without end."""
+    names, here = [], python
+    for _ in range(41):
+        if not os.path.islink(here):
+            return names
+        written = os.path.join(os.path.dirname(here), os.readlink(here))
+        here = os.path.join(os.path.realpath(os.path.dirname(written)),
+                            os.path.basename(written))
+        names += [written, here]
+    raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), python)
+
+
+def open_above(name):
+    """The folder above name, as far as the home folder or the top, by
+    which someone but this person and root could change what name leads
+    to, or None: one that's someone else's, a link among them, or that
+    others can write in, the sticky bit aside. Where name isn't there,
+    the sticky bit is no help to the nearest folder that is, since whoever
+    can write in that one can make what's missing."""
+    homes = {way(os.path.expanduser("~")) for way in (os.path.abspath, os.path.realpath)}
+    here, gone = os.path.abspath(name), not os.path.lexists(name)
+    while here not in homes and os.path.dirname(here) != here:
+        here = os.path.dirname(here)
+        if not os.path.lexists(here):
+            continue
+        found = os.stat(here)
+        if os.lstat(here).st_uid not in (0, os.geteuid()) \
+                or found.st_uid not in (0, os.geteuid()) \
+                or others_write(found) and (gone or not found.st_mode & stat.S_ISVTX):
+            return here
+        gone = False
+    return None
+
+
 def open_to_others(folder):
     """The path by which someone but this person and root could put a
     program of theirs where the environment in folder is started, or None:
@@ -155,12 +196,25 @@ def open_to_others(folder):
     folder, its bin/, its Python, its settings, the folders its packages
     are in, and the folders it's in itself (folders_above), where whoever
     can write can put another in its place. In a folder with the sticky
-    bit, as /tmp has, they can't. Raises OSError where one can't be asked."""
+    bit, as /tmp has, they can't. Its Python is a link to the one the
+    environment was made with, and that file is what's started: each name
+    on the way to it (led_to) is asked as the environment's own Python is,
+    with the folders it's in (open_above), since one closed to others
+    whose Python led into a folder anyone could write in was used, and
+    what stood there started (measured, 2026-12-26). Raises OSError where
+    one can't be asked."""
     python = python_in(folder)
     found = os.lstat(python)
     if found.st_uid not in (0, os.geteuid()) \
             or not stat.S_ISLNK(found.st_mode) and others_write(found):
         return python
+    led = led_to(python)
+    for name in led:
+        if os.path.lexists(name):
+            found = os.lstat(name)
+            if found.st_uid not in (0, os.geteuid()) \
+                    or not stat.S_ISLNK(found.st_mode) and others_write(found):
+                return name
     packages = glob.glob(os.path.join(glob.escape(folder), "lib", "*", "site-packages"))
     for path in (folder, os.path.dirname(python),
                  *(p for p in (os.path.join(folder, "pyvenv.cfg"), os.path.join(folder, "lib"))
@@ -174,7 +228,22 @@ def open_to_others(folder):
         if found.st_uid not in (0, os.geteuid()) \
                 or others_write(found) and not found.st_mode & stat.S_ISVTX:
             return path
+    for name in led:
+        path = open_above(name)
+        if path is not None:
+            return path
     return None
+
+
+def named(path):
+    """A path as a message names it: from the home folder, as ~, where it's
+    in it by its name or by where its links lead, so that what a run says
+    doesn't tell where the home folder is; as it is elsewhere."""
+    for home in dict.fromkeys(way(os.path.expanduser("~"))
+                              for way in (os.path.abspath, os.path.realpath)):
+        if home != os.sep and (path == home or path.startswith(home.rstrip(os.sep) + os.sep)):
+            return "~" + path[len(home.rstrip(os.sep)):]
+    return path
 
 
 def beside(folder, path):
@@ -200,6 +269,7 @@ def unfit(folder, given):
     except OSError:
         path = folder
     if path is not None:
+        path = named(path)
         return ("it's someone else's, or open for anyone to write in, or for a group with "
                 f"others in it ({path if path.isprintable() else ascii(path)})")
     if any(beside(folder, path) for path in given):
