@@ -453,6 +453,11 @@ def _iptc_sets(data):
 STANDALONE = set(range(0xD0, 0xD8)) | {0x01, 0xD8}
 
 
+# Where a JPEG's scan ends: a marker that isn't a restart, a stuffed
+# byte, or fill before a marker.
+JPEG_SCAN_END = re.compile(rb"\xff[^\x00\xd0-\xd7\xff]")
+
+
 def strip_jpeg(data, level="private", keep=()):
     """A JPEG's bytes with what the level takes out taken out, and what
     went. The compressed picture, its tables, and its frame are copied
@@ -486,16 +491,12 @@ def strip_jpeg(data, level="private", keep=()):
         segment = data[at:end]
         if marker == 0xDA:
             # The scan: copied with the entropy-coded data after it, up to
-            # the next marker that isn't a restart or a stuffed byte.
-            scan_end = end
-            while scan_end + 1 < len(data):
-                if data[scan_end] == 0xFF and data[scan_end + 1] not in \
-                        (0x00, *range(0xD0, 0xD8), 0xFF):
-                    break
-                scan_end += 1
-            else:
-                scan_end = len(data)
-            out += data[at:scan_end]
+            # the next marker that isn't a restart or a stuffed byte. By a
+            # pattern: a byte at a time, each megabyte of a photograph
+            # took some 0.07 s of every build (measured, 2026-12-25).
+            found = JPEG_SCAN_END.search(data, end)
+            scan_end = found.start() if found else len(data)
+            out += memoryview(data)[at:scan_end]
             at = scan_end
             continue
         new = segment
@@ -560,20 +561,26 @@ def strip_png(data, level="private", keep=()):
     if not data.startswith(PNG_SIGNATURE):
         raise ValueError("not a PNG")
     out, removed, at = bytearray(PNG_SIGNATURE), [], len(PNG_SIGNATURE)
+    # A chunk that's kept is copied once, from the picture's own bytes: a
+    # large picture is nearly all one chunk.
+    view = memoryview(data)
     while at + 12 <= len(data):
         length = struct.unpack(">I", data[at:at + 4])[0]
         kind = data[at + 4:at + 8]
         end = at + 12 + length
         if end > len(data):
             raise ValueError("a PNG chunk longer than the file")
-        body = data[at + 8:at + 8 + length]
-        whole = data[at:end]
-        at = end
-        if kind in PNG_DRAWN or not (kind[:1].islower()):
+        whole, start, at = view[at:end], at, end
+        if kind in PNG_DRAWN or not (kind[:1].islower()) \
+                or kind in PNG_PRIVATE and level != "bare":
             out += whole
-        elif kind in PNG_PRIVATE and level != "bare":
-            out += whole
-        elif kind in (b"tEXt", b"zTXt", b"iTXt"):
+            if kind == b"IEND":
+                if at < len(data):
+                    removed.append(f"{len(data) - at} bytes after the picture's end")
+                break
+            continue
+        body = data[start + 8:start + 8 + length]
+        if kind in (b"tEXt", b"zTXt", b"iTXt"):
             keyword = body[:body.find(b"\x00")] if b"\x00" in body else body[:79]
             if kind == b"iTXt" and keyword == b"XML:com.adobe.xmp":
                 # keyword, compression flag and method, language, and the
@@ -607,11 +614,7 @@ def strip_png(data, level="private", keep=()):
                 removed.append("PNG tIME")
         else:
             removed.append(f"PNG {kind.decode('latin-1', 'replace')}")
-        if kind == b"IEND":
-            if at < len(data):
-                removed.append(f"{len(data) - at} bytes after the picture's end")
-            break
-    return bytes(out), removed
+    return data if out == data else bytes(out), removed
 
 
 # ---- GIF ----

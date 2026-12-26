@@ -3582,7 +3582,30 @@ def check_metastrip():
                 metastrip.strip(name, damaged, "private")
         except Exception:
             broken += 1
+    # A picture's compressed data, holding every pair of bytes that isn't
+    # a marker's (a stuffed byte, a restart, fill before a marker), and a
+    # comment after it, then a second scan: what's copied and what goes.
+    scan = b"\xff\xda\x00\x02"
+    coded = b"\x01\x00\n\xff\x00\xd9\xff\xd0\xfe\xff\xd7\xda\xff\xff\xff\x00\x02"
+    scans = b"\xff\xd8" + scan + coded + b"\xff" + comment + scan + coded + b"\xff\xd9"
+    photograph = b"\xff\xd8" + comment + scan + bytes(range(255)) * 400000 + b"\xff\xd9"
+    drawn = b"\x89PNG\r\n\x1a\n" + b"".join(
+        struct.pack(">I", len(body)) + kind + body + b"\0\0\0\0"
+        for kind, body in ((b"IHDR", bytes(13)), (b"IDAT", b"x" * 50), (b"IEND", b"")))
     return [
+        ("a JPEG's compressed data copied to the marker that ends it, past stuffed bytes, "
+         "restarts, and fill, in each of its scans, and what's between them taken out",
+         lambda: metastrip.strip("a.jpg", scans, "private")
+         == (b"\xff\xd8" + scan + coded + b"\xff" + scan + coded + b"\xff\xd9", ["comment"])
+         or fail(repr(metastrip.strip("a.jpg", scans, "private")))),
+        ("and in time for a large photograph",
+         lambda: timed(lambda: metastrip.strip("a.jpg", photograph, "private")[1], 2)
+         == ["comment"]),
+        ("a PNG with nothing to take out given back as it is, and what follows its end said "
+         "and taken out",
+         lambda: metastrip.strip("a.png", drawn, "private") == (drawn, [])
+         and metastrip.strip("a.png", drawn + b"more", "private")
+         == (drawn, ["4 bytes after the picture's end"])),
         ("the camera, its serial number, the software, the dates, the position, IPTC's "
          "city, Photoshop's thumbnail, the comment, the bytes after the end, and XMP's "
          "history taken out; the orientation, resolution, artist, copyright, color space, "
