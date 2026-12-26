@@ -528,7 +528,10 @@ PEAK_MEMORY = textwrap.dedent("""
                 return int([line for line in fh if line.startswith("VmHWM")][0].split()[1]) >> 10
         except (OSError, IndexError, ValueError):
             import resource
-            return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss >> 10
+            import sys
+            # Kilobytes, but bytes on macOS.
+            peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            return peak >> (20 if sys.platform == "darwin" else 10)
 """)
 
 
