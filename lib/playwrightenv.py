@@ -279,6 +279,11 @@ def lacking(has):
             and (name in NEEDS or importlib.util.find_spec(name) is not None)]
 
 
+# Why an environment someone else could put a program in isn't used, before
+# the path that says so.
+OPEN = "it's someone else's, or open for anyone to write in, or for a group with others in it"
+
+
 def unfit(folder, given):
     """Why the environment in folder isn't used, None where it is, or ""
     where it has no Playwright, so that there's nothing to say of it. A
@@ -294,8 +299,7 @@ def unfit(folder, given):
         path = folder
     if path is not None:
         path = named(path)
-        return ("it's someone else's, or open for anyone to write in, or for a group with "
-                f"others in it ({path if path.isprintable() else ascii(path)})")
+        return f"{OPEN} ({path if path.isprintable() else ascii(path)})"
     if any(beside(folder, path) for path in given):
         return ("it holds what this was given, or is in it, so its programs could have come "
                 "with the book")
@@ -352,7 +356,12 @@ def find(given=(), notes=None):
     if why is None:
         return folder, f"the virtual environment at {PLACE}"
     if why:
-        notes.append(f"NOTE: the virtual environment at {PLACE} isn't used: {why}. "
+        # The path is the first found of what can be many, so the line says
+        # where the lines that close them all are.
+        closes = (" The installation page has the lines that close one to others "
+                  "(docs/installation.md, Closing the environment to others)."
+                  if why.startswith(OPEN) else "")
+        notes.append(f"NOTE: the virtual environment at {PLACE} isn't used: {why}.{closes} "
                      f"{VARIABLE} names one to use all the same.")
     return None, None
 

@@ -35507,12 +35507,20 @@ def check_playwright_env():
             got.append((found(), why))
         homes(documented=both)
         os.chmod(documented, 0o777)
-        got.append((found(), "it's someone else's, or open for anyone to write in"))
+        opened = found()
+        got.append((opened, "it's someone else's, or open for anyone to write in, or for a "
+                    f"group with others in it ({playwrightenv.PLACE}). The installation page has "
+                    "the lines that close one to others (docs/installation.md, Closing the "
+                    "environment to others). TEXTBOOKIMPROVER_VENV names one to use all the "
+                    "same."))
+        if not opened[1].endswith("all the same."):
+            return fail(repr(opened))
         homes()
         got.append((found(), ""))
         return all(done == (0, "") if not why else done[0] == 0 and done[1].startswith(
             f"NOTE: the virtual environment at {playwrightenv.PLACE} isn't used: {why}")
-                   and "\n" not in done[1] for done, why in got) or fail(repr(got))
+                   and "\n" not in done[1] and ("or open for anyone" in why)
+                   == ("lines that close" in done[1]) for done, why in got) or fail(repr(got))
 
     def no_python():
         """The place with no Python in it, as a folder and as a link to
