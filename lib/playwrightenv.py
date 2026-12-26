@@ -21,10 +21,11 @@ Python has, since a run without one leaves something out (without
 pikepdf, a PDF's metadata), and its Python is of this Python's release: a
 run under another, as for the oldest supported, stays under it. And it's
 code that runs, so it's used only if it's the person's own or root's,
-isn't open for anyone to write in, and neither holds a file or folder the
-program is given nor is in one: a book from elsewhere, extracted or
-cloned as ~/venv or into the home folder itself, could hold a Python of
-its own. One with Playwright that isn't used is said, with why.
+no one else can write in it or in a folder it's in (open_to_others), and
+it neither holds a file or folder the program is given nor is in one: a
+book from elsewhere, extracted or cloned as ~/venv or into the home
+folder itself, could hold a Python of its own. One with Playwright that
+isn't used is said, with why.
 TEXTBOOKIMPROVER_VENV names one kept elsewhere, of any release, and set
 to nothing has none looked for. No setting of a project's names one: a
 project from elsewhere could name a Python of its own.
@@ -51,6 +52,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import glob
 import importlib.util
 import os
 import stat
@@ -101,18 +103,78 @@ def ask(folder):
     return done.stdout.decode("utf-8", "replace").split()
 
 
-def trusted(folder):
-    """Whether what's in folder is for this person to run: the folder, its
-    bin/, and the way in to its Python are theirs or root's, and neither
-    folder is open for anyone to write in."""
+def private(group, owner):
+    """Whether a group is one person's alone, so that what it may write in
+    is no more open than what they may: the primary group of owner, or of
+    root, of that one's own name, with no one else listed in it. Ubuntu
+    and Debian give each person such a group, and with it folders the group
+    may write in (umask 002). A group that everyone has for their primary
+    one (users, or staff on macOS) lists none of them, so it's told by its
+    name, as pam_umask tells it; someone else given a person's own group
+    for their primary one isn't seen."""
+    import grp
+    import pwd
     try:
-        for path in (folder, os.path.join(folder, "bin")):
-            found = os.stat(path)
-            if found.st_uid not in (0, os.geteuid()) or found.st_mode & stat.S_IWOTH:
-                return False
-        return os.lstat(python_in(folder)).st_uid in (0, os.geteuid())
-    except OSError:
+        found = grp.getgrgid(group)
+    except KeyError:
         return False
+    for person in {owner, 0}:
+        try:
+            who = pwd.getpwuid(person)
+        except KeyError:
+            continue
+        if who.pw_gid == group and who.pw_name == found.gr_name \
+                and set(found.gr_mem) <= {who.pw_name, "root"}:
+            return True
+    return False
+
+
+def others_write(found):
+    """Whether someone but the person and root can write in what os.stat
+    found, by its mode: its group can, and isn't theirs alone, or anyone
+    can. An access list (setfacl) isn't asked."""
+    return bool(found.st_mode & stat.S_IWOTH
+                or found.st_mode & stat.S_IWGRP and not private(found.st_gid, os.geteuid()))
+
+
+def folders_above(folder):
+    """The folders that folder is in, as it's named and as its links lead,
+    each as far as the home folder, or the top where it isn't in that."""
+    home = os.path.expanduser("~")
+    for start, last in ((os.path.abspath(folder), os.path.abspath(home)),
+                        (os.path.realpath(folder), os.path.realpath(home))):
+        while start != last and os.path.dirname(start) != start:
+            start = os.path.dirname(start)
+            yield start
+
+
+def open_to_others(folder):
+    """The path by which someone but this person and root could put a
+    program of theirs where the environment in folder is started, or None:
+    one that's someone else's, or that others can write in, among the
+    folder, its bin/, its Python, its settings, the folders its packages
+    are in, and the folders it's in itself (folders_above), where whoever
+    can write can put another in its place. In a folder with the sticky
+    bit, as /tmp has, they can't. Raises OSError where one can't be asked."""
+    python = python_in(folder)
+    found = os.lstat(python)
+    if found.st_uid not in (0, os.geteuid()) \
+            or not stat.S_ISLNK(found.st_mode) and others_write(found):
+        return python
+    packages = glob.glob(os.path.join(glob.escape(folder), "lib", "*", "site-packages"))
+    for path in (folder, os.path.dirname(python),
+                 *(p for p in (os.path.join(folder, "pyvenv.cfg"), os.path.join(folder, "lib"))
+                   if os.path.lexists(p)),
+                 *sorted(packages + [os.path.dirname(p) for p in packages])):
+        found = os.stat(path)
+        if found.st_uid not in (0, os.geteuid()) or others_write(found):
+            return path
+    for path in folders_above(folder):
+        found = os.stat(path)
+        if found.st_uid not in (0, os.geteuid()) \
+                or others_write(found) and not found.st_mode & stat.S_ISVTX:
+            return path
+    return None
 
 
 def beside(folder, path):
@@ -133,8 +195,13 @@ def lacking(has):
 def unfit(folder, given):
     """Why the environment in folder isn't used, None where it is, or ""
     where it has no Playwright, so that there's nothing to say of it."""
-    if not trusted(folder):
-        return "it's someone else's, or open for anyone to write in"
+    try:
+        path = open_to_others(folder)
+    except OSError:
+        path = folder
+    if path is not None:
+        return ("it's someone else's, or open for anyone to write in, or for a group with "
+                f"others in it ({path if path.isprintable() else ascii(path)})")
     if any(beside(folder, path) for path in given):
         return ("it holds what this was given, or is in it, so its programs could have come "
                 "with the book")

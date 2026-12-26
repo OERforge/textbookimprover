@@ -35286,11 +35286,16 @@ def check_playwright_env():
     both, plain = " ".join([release, "playwright yaml", *packages]), f"{release} yaml"
 
     def homes(**held):
-        """The home folder with an environment at each place named."""
+        """The home folder with an environment at each place named, no
+        one else's to write in whatever this person's umask and group."""
         shutil.rmtree(home, ignore_errors=True)
-        os.makedirs(home)
-        for place, said in held.items():
-            environment({"documented": documented, "playbooks": playbooks}[place], said)
+        was = os.umask(0o022)
+        try:
+            os.makedirs(home)
+            for place, said in held.items():
+                environment({"documented": documented, "playbooks": playbooks}[place], said)
+        finally:
+            os.umask(was)
 
     def found(**env):
         """What run-all.sh is told: the exit, and the folder or why not."""
@@ -35489,13 +35494,13 @@ def check_playwright_env():
             if os.fspath(path) != python:
                 return found
             return os.stat_result(found[:4] + (found.st_uid + 1,) + found[5:])
-        mine = playwrightenv.trusted(documented)
+        mine = playwrightenv.open_to_others(documented)
         os.lstat = another
         try:
-            theirs = playwrightenv.trusted(documented)
+            theirs = playwrightenv.open_to_others(documented)
         finally:
             os.lstat = real
-        return mine is True and theirs is False or fail(repr((mine, theirs)))
+        return mine is None and theirs == python or fail(repr((mine, theirs)))
 
     def run_all():
         """run-all.sh, on a python3 with no Playwright that writes down
@@ -35557,6 +35562,140 @@ def check_playwright_env():
         ("nor is one the person's whose python3 is someone else's file", its_python),
         ("run-all.sh runs every suite under it, as when it's active, says so, and stops at one "
          "named that can't be used", run_all),
+    ]
+
+
+def check_playwright_env_others():
+    """An environment someone else could put a program in isn't one to
+    start (playwrightenv.open_to_others): asked of the environment's own
+    folders and files, and of the folders it's in as far as the home
+    folder, by its name and by its links, on environments whose modes are
+    set here, with stand-ins for the machine's list of people and groups
+    and for who owns a file."""
+    import grp
+    import pwd
+    from types import SimpleNamespace
+
+    import playwrightenv
+    work = os.path.realpath(scratch())
+    me, group = os.geteuid(), 4321
+    others = SimpleNamespace(gr_name="jo", gr_mem=[])
+    person = SimpleNamespace(pw_name="jo", pw_gid=group)
+
+    def asked(name, modes=(), at="venv", link=None, whose=None, **groups):
+        """The path open_to_others names, from the home folder's, of an
+        environment made at a place in it, or at link with a link there;
+        each path in modes, from its folder, of its mode and group, and
+        each in whose of its owner."""
+        top = os.path.join(work, name)
+        home = os.path.join(top, "home")
+        real = os.path.join(top, link) if link else os.path.join(home, at)
+        packages = os.path.join(real, "lib", "python3.12", "site-packages")
+        was_umask = os.umask(0o022)
+        try:
+            os.makedirs(os.path.join(real, "bin"))
+            os.makedirs(packages)
+            os.makedirs(home, exist_ok=True)
+            with open(os.path.join(real, "pyvenv.cfg"), "w", encoding="utf-8"):
+                pass
+            os.symlink(sys.executable, os.path.join(real, "bin", "python3"))
+            if link:
+                os.makedirs(os.path.dirname(os.path.join(home, at)), exist_ok=True)
+                os.symlink(real, os.path.join(home, at))
+        finally:
+            os.umask(was_umask)
+        for path, mode in dict(modes).items():
+            os.chmod(os.path.join(top, path), mode)
+        stat, lstat, gid, uid = os.stat, os.lstat, grp.getgrgid, pwd.getpwuid
+        was = os.environ.get("HOME")
+
+        def as_told(real):
+            """What os.stat or os.lstat finds, its group the made-up one
+            and its owner whose's."""
+            def statted(path, *rest, **more):
+                found = real(path, *rest, **more)
+                if not str(path).startswith(work):
+                    return found
+                owner = (whose or {}).get(os.path.relpath(str(path), top), found.st_uid)
+                return SimpleNamespace(st_mode=found.st_mode, st_uid=owner, st_gid=group)
+            return statted
+
+        def grouped(number):
+            if number != group:
+                return gid(number)
+            return SimpleNamespace(**{**vars(others), **groups.get("theirs", {})})
+
+        def known(number):
+            if number != me:
+                return uid(number)
+            if groups.get("unknown"):
+                raise KeyError(number)
+            return person
+        try:
+            os.environ["HOME"] = home
+            os.stat, os.lstat = as_told(stat), as_told(lstat)
+            grp.getgrgid, pwd.getpwuid = grouped, known
+            path = playwrightenv.open_to_others(os.path.join(home, at))
+            why = playwrightenv.unfit(os.path.join(home, at), [])
+            if (path is None) == str(why).startswith("it's someone else's") \
+                    or path and not why.endswith(f"({path})"):
+                return f"unfit says {why}"
+        finally:
+            os.stat, os.lstat, grp.getgrgid, pwd.getpwuid = stat, lstat, gid, uid
+            if was is None:
+                del os.environ["HOME"]
+            else:
+                os.environ["HOME"] = was
+        return path and os.path.relpath(path, top)
+
+    everywhere = {f"home/venv{part}": 0o775 for part in
+                  ("", "/bin", "/lib", "/lib/python3.12", "/lib/python3.12/site-packages")}
+    everywhere["home/venv/pyvenv.cfg"] = 0o664
+    everywhere["home"] = 0o775
+    parts = {number: asked(f"part-{number}", {path: 0o777})
+             for number, path in enumerate(everywhere)}
+    theirs = {path: asked(f"theirs-{number}", whose={path: 65533})
+              for number, path in enumerate([*everywhere, "home/venv/bin/python3"])}
+    roots = {path: 0 for path in theirs}
+    deep = ".local/opt/textbookimprover-venv"
+    got = {
+        "own": asked("own", everywhere),
+        "listed": asked("listed", everywhere, theirs={"gr_mem": ["jo", "sam"]}),
+        "alone": asked("alone", everywhere, theirs={"gr_mem": ["jo", "root"]}),
+        "shared": asked("shared", everywhere, theirs={"gr_name": "users"}),
+        "unknown": asked("unknown", everywhere, unknown=True),
+        "closed": asked("closed", theirs={"gr_name": "users"}),
+        "root's": asked("roots", whose=roots),
+        "a link above theirs": asked("link-theirs", whose={"data": 65533},
+                                     link="data/environments/ti"),
+        "above": asked("above", {"home/.local": 0o777}, at=deep),
+        "above, a group": asked("above-group", {"home/.local/opt": 0o775}, at=deep,
+                                theirs={"gr_name": "users"}),
+        "sticky": asked("sticky", {"home/.local": 0o1777, "home": 0o1777}, at=deep),
+        "beyond home": asked("beyond", {".": 0o777}),
+        "a link": asked("link", {"data": 0o777}, link="data/environments/ti"),
+        "a link in it": asked("link-in", {"home/.local": 0o777}, at=deep,
+                              link="data/environments/ti"),
+        "a link, closed": asked("link-closed", link="data/environments/ti")}
+    return [
+        ("one its group can write in is used where the group is the person's alone, and not "
+         "where it has someone else in it, is everyone's, or isn't known",
+         lambda: got["own"] is got["alone"] is got["closed"] is None
+         and got["listed"] == got["shared"] == got["unknown"] == "home/venv"
+         or fail(repr(got))),
+        ("nor one with a folder, or its settings, anyone can write in, each named",
+         lambda: parts == dict(enumerate(everywhere)) or fail(repr(parts))),
+        ("nor one with any of them, its Python, or a folder it's in someone else's, and root's "
+         "is",
+         lambda: all(path == named for path, named in theirs.items()) and got["root's"] is None
+         and got["a link above theirs"] == "data" or fail(repr((theirs, got)))),
+        ("nor one in a folder others can write in, as far as the home folder, unless it's "
+         "sticky",
+         lambda: got["above"] == "home/.local" and got["above, a group"] == "home/.local/opt"
+         and got["sticky"] is None and got["beyond home"] is None or fail(repr(got))),
+        ("a link's by the folders it's in and the ones it leads through",
+         lambda: got["a link"] == "data" and got["a link in it"] == "home/.local"
+         and got["a link, closed"] is None or fail(repr(got))),
     ]
 
 
@@ -36189,6 +36328,8 @@ GROUPS = [
     ("the filled-in samples of project.yaml and conversion.yaml", check_filled_in_samples),
     ("run-all.sh, on stand-ins for its suites", check_run_all),
     ("Playwright's virtual environment, for run-all.sh and --wcag", check_playwright_env),
+    ("lib/playwrightenv.py, an environment someone else could put a program in",
+     check_playwright_env_others),
     ("the portability test's scan of f-strings", check_portability_scan),
     ("a deprecated setting, packaging.yaml's source_dir", check_deprecated_settings),
     ("a <base> and a refresh, found by both of the active-content check's readings",
