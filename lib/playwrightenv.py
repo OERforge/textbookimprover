@@ -200,6 +200,19 @@ def open_above(name):
     return None
 
 
+def within(folder):
+    """Each file and folder in an environment, in the same order each
+    time, a link given as itself and not followed. Raises OSError where a
+    folder of it can't be read, unless it's gone since it was listed."""
+    def stop(error):
+        if not isinstance(error, FileNotFoundError):
+            raise error
+    for top, folders, files in os.walk(folder, onerror=stop):
+        folders.sort()
+        for name in sorted(folders + files):
+            yield os.path.join(top, name)
+
+
 def open_to_others(folder):
     """The path by which someone but this person and root could put a
     program of theirs where the environment in folder is started, or None:
@@ -216,8 +229,14 @@ def open_to_others(folder):
     link itself, as one at PLACE to an environment kept elsewhere is, and
     so can a folder above it: whose the link is is asked as well as whose
     the folder it leads to is, since a link that's someone else's, in a
-    sticky folder, can be led elsewhere once it's been asked. Raises
-    OSError where one can't be asked."""
+    sticky folder, can be led elsewhere once it's been asked. And every
+    file and folder in the environment is asked (within), its packages'
+    code among them, since a file a group can write needs no folder's
+    leave to be written over: with each folder named here closed, a new
+    environment's files were still a shared group's to write, pip's code
+    among them, and the environment was used (measured, 2026-12-26). A
+    link in it is asked as itself, not what it leads to. Raises OSError
+    where one can't be asked."""
     python = python_in(folder)
     found = os.lstat(python)
     if found.st_uid not in (0, os.geteuid()) \
@@ -239,6 +258,17 @@ def open_to_others(folder):
                  *sorted(packages + [os.path.dirname(p) for p in packages])):
         found = os.stat(path)
         if found.st_uid not in (0, os.geteuid()) or others_write(found):
+            return path
+    for path in within(folder):
+        try:
+            found = os.lstat(path)
+        except FileNotFoundError:
+            # Gone since it was listed, as the file Python writes a module's
+            # bytecode to before giving it its name is: runs at once each
+            # ask, and nothing can be written over where nothing is.
+            continue
+        if found.st_uid not in (0, os.geteuid()) \
+                or not stat.S_ISLNK(found.st_mode) and others_write(found):
             return path
     for path in folders_above(folder):
         found = os.stat(path)
@@ -356,8 +386,9 @@ def find(given=(), notes=None):
     if why is None:
         return folder, f"the virtual environment at {PLACE}"
     if why:
-        # The path is the first found of what can be many, so the line says
-        # where the lines that close them all are.
+        # The path is the first found of what can be very many, every file
+        # of the environment being asked, so the line says where the lines
+        # that close them all are.
         closes = (" The installation page has the lines that close one to others "
                   "(docs/installation.md, Closing the environment to others)."
                   if why.startswith(OPEN) else "")

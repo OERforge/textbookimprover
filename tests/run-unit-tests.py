@@ -35522,6 +35522,23 @@ def check_playwright_env():
                    and "\n" not in done[1] and ("or open for anyone" in why)
                    == ("lines that close" in done[1]) for done, why in got) or fail(repr(got))
 
+    def a_file():
+        """One whose folders are closed and one file of whose packages
+        anyone can write: passed over, the file named, with where the
+        lines that close it are."""
+        homes(documented=both)
+        inside = os.path.join(documented, "lib", f"python{release}", "site-packages", "pkg",
+                              "mod.py")
+        script(inside, "")
+        os.chmod(inside, 0o666)
+        got = found()
+        return got == (0, f"NOTE: the virtual environment at {playwrightenv.PLACE} isn't used: "
+                       "it's someone else's, or open for anyone to write in, or for a group with "
+                       f"others in it ({playwrightenv.PLACE}/lib/python{release}/site-packages/"
+                       "pkg/mod.py). The installation page has the lines that close one to "
+                       "others (docs/installation.md, Closing the environment to others). "
+                       "TEXTBOOKIMPROVER_VENV names one to use all the same.") or fail(repr(got))
+
     def no_python():
         """The place with no Python in it, as a folder and as a link to
         nothing, each beside a ~/venv that writes down every start."""
@@ -35781,6 +35798,8 @@ def check_playwright_env():
         ("~/venv is never started, to be asked what it has either, and is said with the two "
          "ways to have one used, anew at the place or by a link there, each of which does",
          never_by_name),
+        ("one with a file in it that anyone can write, its folders closed, is passed over, "
+         "the line naming the file and where the lines that close one are", a_file),
         ("the place with no Python in it, a folder or a link to nothing, is said as that, and "
          "a ~/venv beside it isn't started or said", no_python),
         ("where the home folder isn't known, no folder named ~ in the working folder is looked "
@@ -35836,7 +35855,9 @@ def check_playwright_env_others():
         each in whose of its owner. Its Python is a link to one in the
         home folder: by a second link (by), by a link to the folder it's
         in (through), written from its own folder (relative), or to
-        nothing (gone); links has the owner of a link itself."""
+        nothing (gone); links has the owner of a link itself. inside is
+        a folder beside the home folder that a link among its packages
+        leads to."""
         top = os.path.join(work, name)
         home = os.path.join(top, "home")
         real = os.path.join(top, link) if link else os.path.join(home, at)
@@ -35851,7 +35872,9 @@ def check_playwright_env_others():
             os.makedirs(packages)
             os.makedirs(home, exist_ok=True)
             os.makedirs(os.path.dirname(python))
-            for path in (os.path.join(real, "pyvenv.cfg"), python):
+            os.makedirs(os.path.join(packages, "pkg"))
+            for path in (os.path.join(real, "pyvenv.cfg"), python,
+                         os.path.join(packages, "pkg", "mod.py")):
                 with open(path, "w", encoding="utf-8"):
                     pass
             led = python
@@ -35866,6 +35889,9 @@ def check_playwright_env_others():
             own = os.path.join(real, "bin", "python3")
             os.symlink(os.path.relpath(led, os.path.dirname(own)) if groups.get("relative")
                        else led, own)
+            if groups.get("inside"):
+                os.makedirs(os.path.join(top, groups["inside"], "pkg"))
+                os.symlink(os.path.join(top, groups["inside"]), os.path.join(packages, "linked"))
             if groups.get("gone"):
                 os.remove(python)
                 if groups["gone"] == "folder":
@@ -35933,7 +35959,22 @@ def check_playwright_env_others():
               for number, path in enumerate([*everywhere, "home/venv/bin/python3"])}
     roots = {path: 0 for path in theirs}
     deep = ".local/opt/textbookimprover-venv"
+    package = "home/venv/lib/python3.12/site-packages/pkg"
+    kept = "data/environments/ti/lib/python3.12/site-packages/pkg"
     got = {
+        "a file in it, the group its own": asked("file-own", {f"{package}/mod.py": 0o664}),
+        "a file in it, a group's": asked("file-group", {f"{package}/mod.py": 0o664},
+                                         theirs={"gr_name": "users"}),
+        "a file in it, anyone's": asked("file-open", {f"{package}/mod.py": 0o646}),
+        "a file in it theirs": asked("file-theirs", whose={f"{package}/mod.py": 65533}),
+        "a folder in it, a group's": asked("folder-group", {package: 0o775},
+                                           theirs={"gr_name": "users"}),
+        "a file in it, by a link": asked("file-link", {f"{kept}/mod.py": 0o666},
+                                         link="data/environments/ti"),
+        "a link in it to anyone's": asked("in-link", {"shared": 0o777, "shared/pkg": 0o777},
+                                          inside="shared"),
+        "a link in it theirs": asked("in-link-theirs", inside="shared",
+                                     links={f"{os.path.dirname(package)}/linked": 65533}),
         "own": asked("own", everywhere),
         "listed": asked("listed", everywhere, theirs={"gr_mem": ["jo", "sam"]}),
         "alone": asked("alone", everywhere, theirs={"gr_mem": ["jo", "root"]}),
@@ -36017,6 +36058,35 @@ def check_playwright_env_others():
             raise PermissionError(13, "Permission denied", str(path))
         return plain(path, *rest, **more)
     unasked = unfit_in("unasked", kept_out)
+    closed = unfit_in("closed")
+    # And one with a folder among its packages that can't be listed.
+    asked("unread")
+    lists = os.scandir
+
+    def not_listed(path, *rest, **more):
+        if str(path) == os.path.join(work, "unread", "home", "venv", "lib", "python3.12",
+                                     "site-packages", "pkg"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return lists(path, *rest, **more)
+    os.scandir = not_listed
+    try:
+        unread = unfit_in("unread")
+    finally:
+        os.scandir = lists
+    # And one a file of which is gone between being listed and being asked.
+    asked("gone-since")
+    links = os.lstat
+
+    def vanishes(path, *rest, **more):
+        if str(path).endswith(os.path.join("gone-since", "home", "venv", "lib", "python3.12",
+                                           "site-packages", "pkg", "mod.py")):
+            raise FileNotFoundError(2, "No such file or directory", str(path))
+        return links(path, *rest, **more)
+    os.lstat = vanishes
+    try:
+        gone_since = unfit_in("gone-since")
+    finally:
+        os.lstat = links
     asked("looped")
     round_home = os.path.join(work, "looped", "home")
     os.remove(os.path.join(round_home, "venv", "bin", "python3"))
@@ -36039,6 +36109,20 @@ def check_playwright_env_others():
          "sticky",
          lambda: got["above"] == "home/.local" and got["above, a group"] == "home/.local/opt"
          and got["sticky"] is None and got["beyond home"] is None or fail(repr(got))),
+        ("every file and folder in it is asked too, its packages' code among them: one a "
+         "group with others in it or anyone can write, or that's someone else's, in an "
+         "environment that's a link too, named by the link; one its own group can write is "
+         "the person's",
+         lambda: got["a file in it, the group its own"] is None
+         and got["a file in it, a group's"] == got["a file in it, anyone's"]
+         == got["a file in it theirs"] == f"{package}/mod.py"
+         and got["a folder in it, a group's"] == package
+         and got["a file in it, by a link"] == f"{package}/mod.py" or fail(repr(got))),
+        ("a link in it is asked whose it is, as itself: what it leads to isn't looked in, so "
+         "that one to a folder elsewhere has nothing walked but the environment",
+         lambda: got["a link in it to anyone's"] is None
+         and got["a link in it theirs"] == f"{os.path.dirname(package)}/linked"
+         or fail(repr(got))),
         ("a link's by the folders it's in and the ones it leads through",
          lambda: got["a link"] == "data" and got["a link in it"] == "home/.local"
          and got["a link, closed"] is None or fail(repr(got))),
@@ -36084,10 +36168,15 @@ def check_playwright_env_others():
          lambda: got["by a linked folder"] is None and got["by a linked folder, open"] == "home/opt"
          and got["by a linked folder theirs"] == "home/opt/bin"
          and got["by a linked folder, open above"] == "home/pythons" or fail(repr(got))),
-        ("one that can't be asked, a folder of it closed to this person or its Python a link "
-         "that leads round to itself, isn't used",
+        ("one that can't be asked, a folder of it closed to this person, to be asked or to "
+         "be listed, or its Python a link that leads round to itself, isn't used",
          lambda: all(str(why).startswith("it's someone else's") and str(why).endswith("(~/venv)")
-                     for why in (unasked, looped)) or fail(repr((unasked, looped)))),
+                     for why in (unasked, unread, looped))
+         or fail(repr((unasked, unread, looped)))),
+        ("and one a file of which is gone between being listed and being asked, as one Python "
+         "is compiling is, isn't taken for that",
+         lambda: not str(gone_since).startswith("it's someone else's") and gone_since == closed
+         or fail(repr((gone_since, closed)))),
     ]
 
 
