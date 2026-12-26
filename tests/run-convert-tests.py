@@ -6012,8 +6012,9 @@ def case_clean_refused(work):
     each stop it with the last build whole, but for the list of what
     changed, and the run saying so. A draft, the release itself, and a
     part whose emptied folder is unpacked again are built, the folder's
-    being empty no change; and a setting --allow-unknown-keys lets by is
-    let by here too."""
+    being empty no change; a setting --allow-unknown-keys lets by is let by
+    here too; and a revision, which the comparison notes and doesn't stop,
+    is noted once, by the comparison made after the emptying."""
     def fail(message):
         raise AssertionError(message)
 
@@ -6090,8 +6091,11 @@ def case_clean_refused(work):
     write("src/book/one.md", "# One\n\nText, changed.\n")
     draft = build("--clean", "--draft")
     drafted = held()
+    # Another version with the changed source: a note, and no stop.
+    write("project.yaml", read(work, "project.yaml").replace("version: '1.0'", "version: '1.1'"))
+    revision = build("--clean")
     # A part to be unpacked from a commit fetched into output/.
-    was = drafted
+    was = held()
     write("project.yaml", read(work, "project.yaml").replace(
         "from: upstream/book.zip", "from: {address: 'https://git.example.org/a/b.git', "
         f"commit: '{'0123456789' * 4}', unpacker: jekyll}}"))
@@ -6136,6 +6140,12 @@ def case_clean_refused(work):
          lambda: draft[0] == 0 and done in draft[1] and b"changed" in drafted["html/one.html"]
          and allowed[0] == 0 and done in allowed[1]
          or fail(draft[1][-500:] + allowed[1][-500:])),
+        ("a revision is built from nothing, the comparison's note said once, after the "
+         "emptying",
+         lambda: revision[0] == 0 and done in revision[1]
+         and revision[1].count("so it's built as a revision of it.") == 1
+         and revision[1].index(done) < revision[1].index("so it's built as a revision of it.")
+         or fail(revision[1][-700:])),
     ]
 
 
