@@ -8268,8 +8268,11 @@ def case_two_books_licenses(work):
     does; a part's upstream file is unpacked before the first part is
     built, so its pages are there to be named; an entry that names a file
     of the part's own, and no page of it, is never left to another part,
-    so one that names such a file in each of two parts stops both; and one
-    left to a part no target builds is said to be checked by no run."""
+    so one that names such a file in each of two parts stops both; one
+    left to a part no target builds is said to be checked by no run; and a
+    part whose upstream file is there and can't be unpacked (not a zip, a
+    zip with a file's bytes changed, not a tar) stops in words, its folder
+    holding nothing again, and the first part is built."""
     def fail(message):
         raise AssertionError(message)
 
@@ -8350,6 +8353,24 @@ def case_two_books_licenses(work):
     put(shared, "src/book/extra/ex-1.md")
     shared_run = build(shared)
     unbuilt_run = build(project("unbuilt", ["one", "ex-1"], books, targets="\n"))
+    # An upstream file that is there and can't be unpacked.
+    whole = io.BytesIO()
+    with zipfile.ZipFile(whole, "w") as z:
+        z.writestr("ex-1.md", "# Exercises\n\nText.\n")
+        z.writestr("ex-2.md", "# More\n\nText to change.\n")
+    broken, broken_runs = {}, {}
+    for name, file, data in (
+            ("notzip", "workbook.zip", b"A line of text.\n"),
+            ("damaged", "workbook.zip",
+             whole.getvalue().replace(b"Text to change.", b"TEXT TO CHANGE.", 1)),
+            ("nottar", "workbook.tar.gz", b"A line of text.\n")):
+        broken[name] = project(name, ["one"], "    book: {kind: book}\n"
+                               f"    workbook: {{kind: book, from: upstream/{file}}}\n")
+        os.makedirs(os.path.join(broken[name], "src", "workbook"))
+        os.makedirs(os.path.join(broken[name], "upstream"))
+        with open(os.path.join(broken[name], "upstream", file), "wb") as fh:
+            fh.write(data)
+        broken_runs[name] = build(broken[name])
     left = "names no page of the part {}, and is left to {}, whose page it names."
     return [
         ("an entry for a page of each of two books builds both, each page with its own "
@@ -8412,6 +8433,25 @@ def case_two_books_licenses(work):
          + " No target builds workbook, so no run checks that it's a page there."
          in unbuilt_run[1] and "No target builds" not in each_run[1] + piece_run[1]
          or fail(unbuilt_run[1][-800:] + each_run[1][-800:])),
+        ("a part whose upstream file is there and can't be unpacked stops in words, said once, "
+         "with no traceback, its folder holding nothing again, and the first part is built",
+         lambda: all(
+             run[0] != 0 and "Traceback" not in run[1]
+             and run[1].count(" for the part workbook failed: ") == 1
+             and "src/workbook/ holds nothing, as it did. Nothing was converted." in run[1]
+             and "The part workbook is left out of this run, which goes on to the others."
+             in run[1]
+             and os.listdir(os.path.join(broken[name], "src", "workbook")) == []
+             and credits(broken[name], "html") == {"one.html": ["Work 1"]}
+             for name, run in broken_runs.items())
+         and "upstream/workbook.zip for the part workbook failed: it isn't a zip." in
+         broken_runs["notzip"][1]
+         and "failed: it's damaged (Bad CRC-32 for file 'ex-2.md')." in broken_runs["damaged"][1]
+         and "upstream/workbook.tar.gz for the part workbook failed: it isn't a tar, or it's "
+         "damaged." in broken_runs["nottar"][1]
+         or fail(str({name: (run[0], os.listdir(os.path.join(broken[name], "src", "workbook")),
+                             credits(broken[name], "html"), run[1][-500:])
+                      for name, run in broken_runs.items()}))),
     ]
 
 

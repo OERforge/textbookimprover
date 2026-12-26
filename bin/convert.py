@@ -1886,14 +1886,35 @@ def fetched_upstream(base, part, named, what):
 def run_unpacker(base, part, upstream, into=None):
     """Unpack a part's upstream file into its sources' folder, which is
     empty, or, with into, as a part of a project made there for the
-    record's sake. Stops the run when the unpacker does."""
+    record's sake. Stops the run when the unpacker does, and where a plain
+    archive isn't one or is damaged: the reading raised, so the run ended
+    in a traceback, and what it had written before that stayed in the
+    folder, which a later run with the file put right read as it was, in
+    place of unpacking (measured, 2026-12-25). What such an archive wrote
+    is taken out, so the folder holds nothing again."""
+    import tarfile
     import unpacking
     name, real, unpacker, options = upstream
     project = into or base
     if unpacker == "archive":
         sources = os.path.join(project, "src", part) if into else P(base).sources(part)
         os.makedirs(sources, exist_ok=True)
-        notes = (extract_tar if real.lower().endswith(TAR_ENDINGS) else extract_zip)(real, sources)
+        empty = not os.listdir(sources)
+        try:
+            notes = (extract_tar if real.lower().endswith(TAR_ENDINGS)
+                     else extract_zip)(real, sources)
+        except (tarfile.TarError, *bags.UNREAD_ZIP) as error:
+            for entry in os.scandir(sources) if empty else ():
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path, ignore_errors=True)
+                else:
+                    os.remove(entry.path)
+            die(f"Unpacking {name} for the part {part} failed: "
+                + ("it isn't a tar, or it's damaged" if isinstance(error, tarfile.TarError)
+                   else f"it can't be unpacked here ({error.strerror})"
+                   if isinstance(error, OSError) and error.errno else bags.why_unread(error))
+                + ". " + (f"src/{part}/ holds nothing, as it did. " if empty and not into else "")
+                + "Nothing was converted.")
         if browser_save(sources):
             # An archive of pages a browser saved is a capture of a site,
             # like a WARC: unpack-site.py strips the site's chrome and
@@ -11827,13 +11848,23 @@ def main():
     elif len(wanted) > 1 or untargeted:
         # Each part is there before the first is built, where a part's run
         # looks for the pages of another that the project's licenses name
-        # (left_to_other_parts).
+        # (left_to_other_parts). One that can't be unpacked stops as its own
+        # run would, here, and the others are built, as they were when each
+        # part was unpacked by its own run.
+        stopped = {}
         if not (args.check_only or args.src_status) and project_setting(base, "licenses"):
             for name, kind in parts.items():
                 if kind != "files" and part_setting(base, name, "licenses") is None \
                         and upstream_here(base, name):
-                    unpack_upstream(base, name, empty_only=True)
-        worst = 0
+                    try:
+                        unpack_upstream(base, name, empty_only=True)
+                    except SystemExit as exc:
+                        stopped[name] = exc.code if isinstance(exc.code, int) else 1
+                        say(f"The part {name} is left out of this run, which goes on to "
+                            "the others.")
+        worst = max(stopped.values(), default=0)
+        wanted = [name for name in wanted if name not in stopped]
+        untargeted = [name for name in untargeted if name not in stopped]
         for name in part_order(base, wanted):
             say(projectpaths.lines("", f"Part {name} (src/{name}/):"))
             done = subprocess.run([sys.executable, os.path.abspath(__file__),
