@@ -263,6 +263,7 @@ A book says much more about itself ([Metadata](docs/metadata.md)): its people by
 
 ### Fixed
 
+- **A Markdown page of HTML tags never closed took the square of them to read** (`bin/markdown-html.lua`). Each opening tag's end was looked for to the end of the page: 20,000 `<h2>`, 160 KB, took over five minutes, and take 2.5 seconds now. Which tags are paired is unchanged.
 - **A run warns of a ShareAlike original given in words** ([Licenses that limit adapting](docs/adapting.md#licenses-that-limit-adapting), `lineage.shares_alike`). An original under `CC BY-SA 4.0`, `Attribution-ShareAlike 4.0 International`, or its deed's address, adapted under another license, had no warning, only one under `CC-BY-SA-4.0` did; and a book under `CC BY-SA 4.0` was warned of beside an original under `CC-BY-SA-4.0`, the same license.
 - **Taking the metadata out of a photograph is some ninety times as fast** (`metastrip.strip_jpeg`): a JPEG of 14 MB took 0.9 seconds of each build that copies it, and takes 0.01. A large PNG takes less memory.
 - **An import leaves out a `page-names.csv` row whose name a run wouldn't take** ([Importing pages from another book](docs/archives.md#importing-pages-from-another-book)), and its report says so. It was added to this book's, where every run then said it isn't a usable name.

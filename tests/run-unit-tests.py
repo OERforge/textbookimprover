@@ -8360,6 +8360,28 @@ def check_raw_figures():
          or fail(repr(outside))),
     ]
 
+def check_html_pairs():
+    """markdown-html.lua, a raw tag put with its end tag in a Markdown
+    page: the nearest one open of its name, one never closed or never
+    opened left out, whatever stands between; and a page of tags never
+    closed read in time."""
+    def headings(text):
+        done = subprocess.run(
+            ["pandoc", "-f", os.path.join(ROOT, "bin", "markdown-reader.lua"), "-t", "native",
+             "--lua-filter=" + os.path.join(ROOT, "bin", "markdown-html.lua")],
+            input=text, capture_output=True, text=True)
+        return done.returncode or re.findall(r'\bHeader\s+\d\s+\([^()]*\)\s+\[ Str "(\w+)" \]',
+                                             done.stdout)
+    paired = headings("</h2>\n\n<section>\n\n<h3>Two</h3>\n\n</p>\n\n</section>\n\n"
+                      "<h3>Three</h4>\n\n<h2>\n\nlost\n\n<h2>One</h2>\n\n<h2>Next</h2>\n")
+    return [
+        ("each tag with the end tag that's its own, and none for one that has none",
+         lambda: paired == ["Two", "One", "Next"] or fail(repr(paired))),
+        ("ten thousand tags never closed, read in time",
+         lambda: timed(lambda: headings("<h2>\n\nw\n\n" * 10000), 20) == []),
+    ]
+
+
 def check_import_cuts():
     """lib/importpages.py's Cuts, what another book cuts its pages into: a
     name its page-names.csv gives a piece is kept only where a run would
@@ -36094,6 +36116,7 @@ GROUPS = [
     ("lib/renaming.py, pages given new names and the files written for them",
      check_renaming),
     ("lib/importpages.py, the files copied with a page checked apart", check_import_files_apart),
+    ("markdown-html.lua, a raw tag and its end tag", check_html_pairs),
     ("lib/importpages.py, what another book cuts its pages into", check_import_cuts),
     ("lib/importpages.py, chosen pages of another book taken into a part",
      check_import_pages),

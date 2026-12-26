@@ -208,8 +208,27 @@ local function put_notes_back(list, first, last)
   return found == last - first + 1 and out or nil
 end
 
+-- {opening tag's place in list: its closing tag's}, a closing tag's
+-- being the nearest one of its name before it still open. In one pass:
+-- looked for from each opening tag in turn, a page of tags never closed
+-- cost the square of them (20,000, 160 KB, over five minutes).
+local function pairs_of(list)
+  local ends, open = {}, {}
+  for i, el in ipairs(list) do
+    local name, closing = nil, nil
+    if is_raw(el) then name, closing = tag_of(el) end
+    if name then
+      open[name] = open[name] or {}
+      if not closing then table.insert(open[name], i)
+      elseif #open[name] > 0 then ends[table.remove(open[name])] = i end
+    end
+  end
+  return ends
+end
+
 local function balance(list, inline)
   local out = inline and pandoc.Inlines({}) or pandoc.Blocks({})
+  local ends = pairs_of(list)
   local i, changed = 1, false
   while i <= #list do
     local el = list[i]
@@ -222,17 +241,8 @@ local function balance(list, inline)
         local new = read_html(pre and code_pre(el.text) or el.text, inline)
         if new then out:extend(new); done, changed = true, true end
       else
-        local depth, j = 1, i + 1
-        while j <= #list do
-          if is_raw(list[j]) then
-            local other, shut = tag_of(list[j])
-            if other == name and shut then depth = depth - 1
-            elseif other == name then depth = depth + 1 end
-            if depth == 0 then break end
-          end
-          j = j + 1
-        end
-        if j <= #list then
+        local j = ends[i]
+        if j then
           local middle = {}
           local raw_inside = false
           for k = i + 1, j - 1 do
@@ -253,7 +263,7 @@ local function balance(list, inline)
             end
           end
         end
-        if not done and j <= #list then
+        if not done and j then
           local middle = {}
           for k = i + 1, j - 1 do middle[#middle + 1] = list[k] end
           local first, last
