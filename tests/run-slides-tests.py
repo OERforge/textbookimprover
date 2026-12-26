@@ -4744,6 +4744,46 @@ def case_deck_languages(work):
         (drafted, said[-1200:])
 
 
+def case_unconverted(work):
+    """A deck its checks read and the conversion can't, here for a reader
+    made to stop on one, is named with why and fails the run, and the
+    others are converted; one the checks can't read is named by them
+    alone."""
+    if not pandoc_ok():
+        return
+    folder = project(os.path.join(work, "decks"))
+    for name in ("One.pptx", "Two.pptx", "Broken.pptx"):
+        clean_deck(place(folder, name))
+    with open(place(folder, "Broken.pptx"), "r+b") as fh:
+        fh.truncate(200)
+    with open(place(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  pages:\n    format: html\n")
+    stops = ("import runpy, sys\nsys.path.insert(0, sys.argv.pop(1))\nimport pptxsource\n"
+             "real = pptxsource.read\n\n\ndef read(path, *rest, **more):\n"
+             "    if path.endswith('Two.pptx'):\n        raise KeyError('a shape')\n"
+             "    return real(path, *rest, **more)\n\n\npptxsource.read = read\n"
+             "sys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
+    result = subprocess.run(
+        [sys.executable, "-c", stops, os.path.join(os.path.dirname(BIN), "lib"),
+         os.path.join(BIN, "convert.py"), "--no-sandbox", "--quiet", "--quick"],
+        cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    named = [line for line in result.stderr.splitlines() if line.startswith("ERROR: ")]
+    yield "a deck checked and not converted is named, with why, and one that can't be read " \
+        "once", len(named) == 2 and named[0].startswith("ERROR: Broken.pptx couldn't be read") \
+        and named[1].startswith("ERROR: Two.pptx was checked, and couldn't be converted") \
+        and "written: KeyError: 'a shape'." in named[1], result.stderr[-900:]
+    yield "the run fails, the other deck converted", result.returncode == 1 \
+        and os.path.isfile(place(folder, "pages", "One.html")) \
+        and not os.path.exists(place(folder, "pages", "Two.html")), result.stderr[-900:]
+    os.remove(place(folder, "Broken.pptx"))
+    result = subprocess.run(
+        [sys.executable, "-c", stops, os.path.join(os.path.dirname(BIN), "lib"),
+         os.path.join(BIN, "convert.py"), "--no-sandbox", "--quiet", "--quick"],
+        cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    yield "and it fails where every deck could be read", result.returncode == 1 \
+        and "ERROR: Two.pptx was checked" in result.stderr, result.stderr[-900:]
+
+
 def case_converting(work):
     """convert.py on a folder of PowerPoint decks with targets of other
     formats than source: each deck checked and copied as before, then
@@ -8167,6 +8207,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("a deck read for converting", case_reader),
          ("a Two Content or Comparison slide read as columns", case_reader_columns),
          ("convert.py converting decks", case_converting),
+         ("a deck checked that can't be converted", case_unconverted),
          ("convert.py converting decks, their math report", case_converting_math),
          ("a display paragraph of two equations", case_display_paragraph),
          ("a deck's math report with an old Pandoc, and a conversion that stops",

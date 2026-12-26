@@ -3261,6 +3261,9 @@ PPTX_RUN = False
 # PowerPoint file whose deck has no title.
 DECK_SOURCES = {}
 DECK_FORMATS = ("html", "pdf", "pptx", "revealjs", "markdown", "source")
+# The PowerPoint decks this run's checks read and its conversion couldn't
+# (read_pptx_to_json), which fail the run.
+DECKS_UNCONVERTED = []
 # The Pandoc whose PowerPoint writer keeps a table and the text around it
 # on one slide (3.10.1, #11433), which deck-pptx.lua's cutting of slides
 # follows; an older one cut such a slide into slides with no title.
@@ -5435,8 +5438,11 @@ def read_pptx_to_json(base, decks, env, work, paths):
     decisions its sidecars hold for its copy applied: alt text and the
     decorative mark, a table's headers, a slide's title, its reading
     order. A deck that can't be read was named by its checks; it's left
-    out here too. Returns the decks' page names."""
+    out here too. One they read and this can't, which is a fault here, is
+    named and fails the run (DECKS_UNCONVERTED). Returns the decks' page
+    names."""
     import deckrun
+    import pptxparse
     import pptxremediate
     import pptxsource
     alts = pptxremediate.alt_rows(paths.get("image_alt"))
@@ -5452,7 +5458,18 @@ def read_pptx_to_json(base, decks, env, work, paths):
             doc, record = pptxsource.read(deckrun.deck_path(base, name), base, work, alts, tables,
                                           titles, orders, api_version=version, env=env,
                                           lists=lists, most=LIMITS.document_size)
-        except Exception:               # its checks said why
+        except Exception as exc:
+            try:
+                pptxparse.read(deckrun.deck_path(base, name), most=LIMITS.document_size)
+            except Exception:           # its checks said why
+                continue
+            why = f"the run ran out of memory reading it{limits.memory_said()}." \
+                if isinstance(exc, MemoryError) else (
+                    f"{type(exc).__name__}: {exc}. That's likely a fault of TextbookImprover's "
+                    "and not the deck's: please report it.")
+            say(f"ERROR: {name} was checked, and couldn't be converted, so no page, PDF, or "
+                f"other output made from its slides was written: {why}")
+            DECKS_UNCONVERTED.append(name)
             continue
         with open(P(base).raw(stem), "w", encoding="utf-8") as fh:
             json.dump(doc, fh)
@@ -12297,6 +12314,7 @@ def main():
         stems += read_markdown_to_json(base, markdown, env, decks=DECK_RUN and not PPTX_RUN)
         if PPTX_RUN:
             stems += read_pptx_to_json(base, decks, env, work, paths)
+            pptx_code = pptx_code or (1 if DECKS_UNCONVERTED else 0)
         adoc_stems = read_asciidoc_to_json(base, adoc, env, imagesdir)
         resolve_asciidoc_xrefs(base, adoc_stems)
         stems += adoc_stems
