@@ -383,7 +383,8 @@ keys:
       page's license is its entries' and otherwise the book's: an HTML
       page and an EPUB's content document link to its deed (rel=license),
       and the book's rights say "except where otherwise noted" where any
-      differs. An entry that names no page stops the run. A part may have
+      differs. An entry that names no page stops the run, but one that
+      names a page of another part that takes these. A part may have
       its own list (parts), in place of the project's.
 
   based_on:

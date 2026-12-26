@@ -8257,6 +8257,124 @@ def case_two_books(work):
     ]
 
 
+def case_two_books_licenses(work):
+    """project.licenses in a project of two books, or a book and slides,
+    each part reading the project's entries where it has none of its own:
+    an entry for a page of one is left to it by the other, whose run says
+    so, a pattern and a piece's name too, and each page gets its own
+    entry's sentence; an entry that names no page of either stops both,
+    naming the other part looked in; one whose page is in a part with a
+    list of its own stops the part that reads it, since the other never
+    does; and a part's upstream file is unpacked before the first part is
+    built, so its pages are there to be named."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def project(name, entries, parts, targets=None, split=""):
+        folder = os.path.join(work, name)
+        files = {
+            "project.yaml": "project:\n  identifier: org.example.two\n  title: Two\n"
+                            "  license: CC-BY-4.0\n  licenses:\n" + "".join(
+                                f"    - {{pages: [{pages}], title: Work {n}, author: A. Writer, "
+                                "license: CC-BY-SA-4.0}\n" for n, pages in enumerate(entries, 1))
+                            + "  parts:\n" + parts,
+            "conversion.yaml": split + "targets:\n  html: {format: html, part: book}\n"
+                               + (targets or "  wb: {format: html, part: workbook}\n"),
+            "src/book/one.md": "# One\n\nText.\n\n## Intro\n\nMore.\n"}
+        if "from:" not in parts:
+            files["src/workbook/ex-1.md"] = "# Exercises\n\nText.\n"
+        for path, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(folder, path)), exist_ok=True)
+            with open(os.path.join(folder, path), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        return folder
+
+    def build(folder, *options):
+        done = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet",
+             *options], cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, SOURCE_DATE_EPOCH="1763251200", TZ="UTC"))
+        return done.returncode, done.stdout + done.stderr
+
+    def credits(folder, target):
+        top = os.path.join(folder, "output", target)
+        return {name: re.findall(r"Work \d", re.sub(r"<[^>]+>", "", read(top, name)))
+                for name in sorted(os.listdir(top)) if name.endswith(".html")} \
+            if os.path.isdir(top) else {}
+    books = "    book: {kind: book}\n    workbook: {kind: book}\n"
+    each = project("each", ["one", '"ex-*"'], books)
+    each_run = build(each)
+    alone_run = build(each, "--part", "book", "--rebuild")
+    piece = project("piece", ["one--intro"], books,
+                    split="defaults:\n  pages: {split_level: 2}\n")
+    piece_run = build(piece)
+    neither_run = build(project("neither", ["one", "ex-9"], books))
+    own_run = build(project("own", ["one", "ex-1"], "    book: {kind: book}\n"
+                            "    workbook: {kind: book, licenses: []}\n"))
+    # A part's own entry, which no other part reads.
+    mine_run = build(project("mine", ["one"], "    book: {kind: book, licenses: [{pages: [ex-1], "
+                             "title: Work 1, author: A. Writer, license: CC-BY-SA-4.0}]}\n"
+                             "    workbook: {kind: book}\n"))
+    slides = project("slides", ["one", "ex-1"],
+                     "    book: {kind: book}\n    workbook: {kind: slides}\n")
+    slides_run = build(slides)
+    waiting = project("waiting", ["one", "ex-1"], "    book: {kind: book}\n"
+                      "    workbook: {kind: book, from: upstream/workbook.zip}\n")
+    os.makedirs(os.path.join(waiting, "src", "workbook"))
+    os.makedirs(os.path.join(waiting, "upstream"))
+    with zipfile.ZipFile(os.path.join(waiting, "upstream", "workbook.zip"), "w") as z:
+        z.writestr("ex-1.md", "# Exercises\n\nText.\n")
+    unread_run = build(waiting, "--part", "book")
+    waiting_run = build(waiting)
+    # An upstream file that isn't there stops its own part's run alone.
+    gone = project("gone", ["one"], "    book: {kind: book}\n"
+                   "    workbook: {kind: book, from: upstream/workbook.zip}\n")
+    os.makedirs(os.path.join(gone, "src", "workbook"))
+    gone_run = build(gone)
+    left = "names no page of the part {}, and is left to {}, whose page it names."
+    return [
+        ("an entry for a page of each of two books builds both, each page with its own "
+         "entry's sentence alone",
+         lambda: each_run[0] == 0 and credits(each, "html") == {"one.html": ["Work 1"]}
+         and credits(each, "wb") == {"ex-1.html": ["Work 2"]}
+         or fail(str((credits(each, "html"), credits(each, "wb"))) + each_run[1][-800:])),
+        ("each part's run naming the entry it leaves to the other, once, a part built alone too",
+         lambda: each_run[1].count("NOTE: licenses' second entry (ex-*) "
+                                   + left.format("book", "workbook")) == 1
+         and each_run[1].count("NOTE: licenses' first entry (one) "
+                               + left.format("workbook", "book")) == 1
+         and alone_run[0] == 0 and "NOTE: licenses' second entry (ex-*)" in alone_run[1]
+         or fail(each_run[1][-1200:] + alone_run[1][-500:])),
+        ("an entry for a piece of the other's page is left to it",
+         lambda: piece_run[0] == 0 and credits(piece, "html")["one--intro.html"] == ["Work 1"]
+         and "(one--intro) " + left.format("workbook", "book") in piece_run[1]
+         or fail(piece_run[1][-800:])),
+        ("an entry that names a page of neither stops both, each naming the other part",
+         lambda: neither_run[0] != 0 and all(
+             "licenses' second entry names no page of this part (ex-9), nor of another that "
+             f"takes the project's licenses ({other})." in neither_run[1]
+             for other in ("book", "workbook")) or fail(neither_run[1][-1200:])),
+        ("and so do one whose page is in a part with a list of its own, which doesn't read it, "
+         "and a part's own entry for another's page",
+         lambda: own_run[0] != 0 and mine_run[0] != 0
+         and "licenses' second entry names no page of this part (ex-1). A page" in own_run[1]
+         and "licenses' first entry names no page of this part (ex-1). A page" in mine_run[1]
+         or fail(own_run[1][-800:] + mine_run[1][-800:])),
+        ("a deck an entry names has its credit, and the book leaves the entry to the slides",
+         lambda: slides_run[0] == 0 and credits(slides, "wb") == {"ex-1.html": ["Work 2"]}
+         and credits(slides, "html") == {"one.html": ["Work 1"]}
+         or fail(str(credits(slides, "wb")) + slides_run[1][-800:])),
+        ("a part still to be unpacked is unpacked before the first is built; built alone, the "
+         "first says the other holds nothing yet",
+         lambda: waiting_run[0] == 0 and credits(waiting, "wb") == {"ex-1.html": ["Work 2"]}
+         and unread_run[0] != 0 and "(workbook, which holds nothing yet)" in unread_run[1]
+         or fail(waiting_run[1][-800:] + unread_run[1][-500:])),
+        ("one whose upstream file isn't there stops, and the first is built",
+         lambda: gone_run[0] != 0 and gone_run[1].count("which isn't there") == 1
+         and credits(gone, "html") == {"one.html": ["Work 1"]} or fail(gone_run[1][-800:])),
+    ]
+
+
 def case_lowercase_names(work):
     """media.lowercase: each file a page names copied under its name in
     lowercase and named so, beside an html target's pages and in a
@@ -20980,6 +21098,7 @@ CASES = [
     ("--clean on a run that would stop, output/ kept", case_clean_refused),
     ("--wcag's browser, looked for where Playwright installs it", case_wcag_browser),
     ("two books in one project, each a course of its own", case_two_books),
+    ("two books' pages, each with its own license entry", case_two_books_licenses),
     ("an HTML source", case_html_source),
     ("an AsciiDoc source", case_asciidoc),
     ("two files, one page", case_stem_collisions),

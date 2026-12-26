@@ -1437,6 +1437,16 @@ def part_setting(base, part, key):
         return None
 
 
+def project_setting(base, key):
+    """What project.yaml says for one of the project's settings, or None."""
+    import yaml
+    try:
+        with open(P(base).project_file(), encoding="utf-8") as fh:
+            return (oerconfig.safe_load(fh) or {})["project"].get(key)
+    except (OSError, yaml.YAMLError, KeyError, TypeError, AttributeError):
+        return None
+
+
 # The unpacker for each name a part's from may give (oerconfig.UNPACKERS);
 # "archive" is a plain zip or tar, unpacked here.
 UNPACKER_SCRIPTS = {"cartridge": "unpack-cartridge.py", "cnx": "unpack-cnx.py",
@@ -2003,6 +2013,19 @@ def named_commit(base, part):
     commit = str(named["commit"])
     return commit, fetchsettings.repository_current(
         os.path.realpath(P(base).top()), part, str(named["address"]), commit)
+
+
+def upstream_here(base, part):
+    """Whether what a part's from names is there to be unpacked, its file
+    or the commit fetch-project.py fetched. A part it isn't there for is
+    left for its own run to stop on (part_upstream)."""
+    named = part_setting(base, part, "from")
+    if not named or oerconfig.from_problems(named, "from"):
+        return False
+    if isinstance(named, dict) and "address" in named:
+        return named_commit(base, part)[1]
+    name = str(named.get("file") if isinstance(named, dict) else named)
+    return os.path.exists(P(base).top(*name.replace("\\", "/").split("/")))
 
 
 def say_changed(found):
@@ -6976,6 +6999,55 @@ def license_inlines(entry):
     return out
 
 
+def other_parts_names(base):
+    """{part: the names its sources give its pages, or None where its folder
+    holds nothing}, for each other part a run builds that takes the
+    project's licenses, having none of its own. Names alone: a source's
+    without its extension, wherever it is in the part, since a LaTeX book's
+    chapters are in folders. What a page is cut into isn't among them."""
+    from names import safe_stem
+    endings = SOURCE_EXTENSIONS + DECK_EXTENSIONS + OTHER_DECK_EXTENSIONS + (".tex",)
+    out = {}
+    for part, kind in project_parts(base)[0].items():
+        if part == PART or kind == "files" or part_setting(base, part, "licenses") is not None:
+            continue
+        found, holds = set(), False
+        for _here, folders, files in os.walk(P(base).sources(part)):
+            folders[:] = [name for name in folders if not name.startswith(".")]
+            holds = holds or bool(files)
+            for name in files:
+                stem, ending = os.path.splitext(name)
+                if ending.lower() in endings:
+                    found.update((stem, safe_stem(stem)))
+        out[part] = found if holds else None
+    return out
+
+
+def left_to_other_parts(base, entries, missing):
+    """Of the project's licenses entries that name no page of this part
+    (missing, each by its place), those that name another's: ({place: the
+    parts whose pages it names}, the other parts it was looked for in, as
+    other_parts_names gives them). A part's run reads the project's entries
+    where it has none of its own, so in a project of two books an entry for
+    a page of one stopped the other's run. Such an entry is the other
+    part's, whose run stops where its pages, as they're built, have no such
+    page: so an entry that names nothing still stops a run. A piece's name
+    (ch03--intro) is looked for by its page's."""
+    import licenses
+    if part_setting(base, PART, "licenses") is not None:
+        return {}, {}
+    others = other_parts_names(base)
+    left = {}
+    for index in missing:
+        named = entries[index - 1]["pages"]
+        entry = {"pages": named + [n.split("--")[0] for n in named if n.find("--") > 0]}
+        found = [part for part, names in others.items()
+                 if any(licenses.names(entry, name) for name in names or ())]
+        if found:
+            left[index] = found
+    return left, others
+
+
 def add_license_statements(project, pages, decks=False):
     """Each entry of project.licenses (a part's own in its run) as its
     sentence at the end of the last of its pages in the book's order, or
@@ -6986,9 +7058,10 @@ def add_license_statements(project, pages, decks=False):
     deck is a file of its own. The pages pages.split_level cuts from a
     page are named by that page too (licenses.applied). An entry
     that names none of the pages stops the run, a page left without the
-    credit its license asks for being worse than no build. Returns the
-    pages given one, and what to say of the pieces an entry doesn't hold
-    for (pieces_said)."""
+    credit its license asks for being worse than no build, but one of the
+    project's that names another part's (left_to_other_parts). Returns the
+    pages given one, and what to say of such an entry and of the pieces an
+    entry doesn't hold for (pieces_said)."""
     import licenses
     entries = project.get("licenses") or []
     if not entries:
@@ -6996,14 +7069,28 @@ def add_license_statements(project, pages, decks=False):
     stems = [os.path.basename(p)[:-len(INTERMEDIATE)] for p in pages]
     sources = page_sources(pages)
     missing = licenses.unmatched(entries, stems, sources)
+    left, others = left_to_other_parts(PART_BASE, entries, missing) if missing else ({}, {})
+    said = []
     if missing:
         import people
-        die("ERROR: " + "; ".join(
-            f"{people.entry('licenses', index)} names no page of this part "
-            f"({', '.join(entries[index - 1]['pages'])})" for index in missing)
-            + ". A page is named as the run names it (its file's name without "
-            "the extension, what's cut from it with it, or a piece's own, ch03--intro), "
-            "or by a pattern (ch03-*).")
+
+        def called(index):
+            return (f"{people.entry('licenses', index)} "
+                    f"({', '.join(entries[index - 1]['pages'])})")
+        lost = [index for index in missing if index not in left]
+        if lost:
+            die("ERROR: " + "; ".join(
+                f"{people.entry('licenses', index)} names no page of this part "
+                f"({', '.join(entries[index - 1]['pages'])})" for index in lost)
+                + (", nor of another that takes the project's licenses ("
+                   + ", ".join(part + (", which holds nothing yet" if names is None else "")
+                               for part, names in others.items()) + ")" if others else "")
+                + ". A page is named as the run names it (its file's name without "
+                "the extension, what's cut from it with it, or a piece's own, ch03--intro), "
+                "or by a pattern (ch03-*).")
+        for index, parts in left.items():
+            said.append(f"NOTE: {called(index)} names no page of the part {PART}, and is left "
+                        f"to {licenses.names_joined(parts)}, whose page it names.")
     known = set(stems)
     order = [stem for stem in flatten_pages(unsaid_tree(project, pages)[0]) if stem in known]
     order += sorted(known - set(order))
@@ -7031,7 +7118,7 @@ def add_license_statements(project, pages, decks=False):
         doc["blocks"] = doc.get("blocks", []) + credits
         with open(by_stem[stem], "w", encoding="utf-8") as fh:
             json.dump(doc, fh, ensure_ascii=False)
-    return sorted(placed), pieces_said(project, order, sources)
+    return sorted(placed), said + pieces_said(project, order, sources)
 
 
 def pieces_said(project, order, sources):
@@ -11696,6 +11783,14 @@ def main():
                 f"{', '.join(parts) or 'none'}. Nothing was converted.")
         PART = args.part
     elif len(wanted) > 1 or untargeted:
+        # Each part is there before the first is built, where a part's run
+        # looks for the pages of another that the project's licenses name
+        # (left_to_other_parts).
+        if not (args.check_only or args.src_status) and project_setting(base, "licenses"):
+            for name, kind in parts.items():
+                if kind != "files" and part_setting(base, name, "licenses") is None \
+                        and upstream_here(base, name):
+                    unpack_upstream(base, name, empty_only=True)
         worst = 0
         for name in part_order(base, wanted):
             say(projectpaths.lines("", f"Part {name} (src/{name}/):"))
