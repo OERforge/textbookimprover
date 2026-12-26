@@ -11849,7 +11849,10 @@ def check_filekinds():
         "~$apter-1.docx": lock.ljust(162, b"\0"), "~$deck.pptx": lock.ljust(165, b" "),
         "~$empty.docx": b"", "chapter.docx": lock, "~$large.docx": lock.ljust(1025, b"\0"),
         "~$zip.docx": heads["zip"] + b"\0" * 100, "~$page.docx": heads["html"],
-        "~$tool.docx": heads["elf"] + b"\0" * 100}.items()}
+        "~$tool.docx": heads["elf"] + b"\0" * 100, "~$sheet.XLSX": lock.ljust(165, b"\0"),
+        "~$page.html": lock.ljust(162, b"\0"), "~$notes.md": lock.ljust(162, b"\0"),
+        "~$pic.png": lock.ljust(162, b"\0"), "~$words.txt": lock.ljust(162, b"\0"),
+        "~$none": lock.ljust(162, b"\0"), "~$empty.html": b""}.items()}
     said = filekinds.said("src/book/page.png", *found["page.png"])
     media = {kind: epubsource.sniff(heads[kind]) for kind in ("png", "jpeg", "gif", "webp",
                                                               "svg", "pdf", "html")}
@@ -11875,10 +11878,12 @@ def check_filekinds():
          "bytes, a deck, LaTeX beginning with %!TEX, a page, and a name the table doesn't know",
          lambda: not any(found[n] for n in ("real.png", "late.pdf", "deck.pptx", "book.tex",
                                             "page.html", "data.xyz")) or fail(str(found))),
-        ("the lock file Word or PowerPoint keeps beside one it has open is one, and one "
-         "without its name, larger, or of a kind that's known isn't",
+        ("the lock file Word, PowerPoint, or Excel keeps beside one it has open is one, and "
+         "one without its name, larger, of a kind that's known, or under a page's, a "
+         "picture's, or no Office file's name isn't",
          lambda: [n for n, is_one in locks.items() if is_one]
-         == ["~$apter-1.docx", "~$deck.pptx", "~$empty.docx"] or fail(str(locks))),
+         == ["~$apter-1.docx", "~$deck.pptx", "~$empty.docx", "~$sheet.XLSX"]
+         or fail(str(locks))),
         ("each is said by its name and its bytes",
          lambda: said == "src/book/page.png is named as a PNG picture, and its first bytes "
          "are a web page (HTML)" or fail(said)),

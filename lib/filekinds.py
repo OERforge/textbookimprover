@@ -216,13 +216,28 @@ def mismatch(path):
     return found, role, kinds
 
 
+# The names a lock file is kept beside: Word's, PowerPoint's, and Excel's
+# own formats and OpenDocument's, each a ZIP archive or an old Office file
+# by its first bytes, so that one of these names over other bytes is
+# opened as nothing.
+LOCKED = (".doc", ".docm", ".docx", ".dot", ".dotm", ".dotx", ".odp", ".ods", ".odt",
+          ".pot", ".potm", ".potx", ".pps", ".ppsm", ".ppsx", ".ppt", ".pptm", ".pptx",
+          ".xls", ".xlsb", ".xlsm", ".xlsx", ".xlt", ".xltm", ".xltx")
+
+
 def lock_file(path):
     """Whether path is the file Word, PowerPoint, or Excel keeps beside one
     it has open, which says who has it: ~$ and that one's name, with its
     extension, 162 or 165 bytes that begin with the length of a person's
     name. By its size and its bytes as well as its name, so that a file of
-    any kind known here isn't taken for one."""
-    if not os.path.basename(path).startswith("~$"):
+    any kind known here isn't taken for one. And only under an Office
+    file's name (LOCKED): a run reads a page by its name and copies a
+    finished one as it is, so a page named ~$x.md or _pt/~$x.html that
+    began with a NUL was passed over by the check of kinds and the report
+    of what a file can do, and was in the book, the second with the script
+    it held (measured, 2026-12-26)."""
+    name = os.path.basename(path)
+    if not name.startswith("~$") or os.path.splitext(name)[1].lower() not in LOCKED:
         return False
     try:
         return os.path.getsize(path) <= 1024 and sniff(read_head(path) or b"") in (None, "empty")
