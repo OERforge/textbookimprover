@@ -35496,6 +35496,24 @@ def check_playwright_env():
             f"NOTE: the virtual environment at {playwrightenv.PLACE} isn't used: {why}")
                    and "\n" not in done[1] for done, why in got) or fail(repr(got))
 
+    def no_python():
+        """The place with no Python in it, as a folder and as a link to
+        nothing, each beside a ~/venv that writes down every start."""
+        got = []
+        for make in (lambda: os.makedirs(documented),
+                     lambda: os.symlink(os.path.join(home, "gone"), documented)):
+            homes()
+            script(os.path.join(common, "bin", "python3"),
+                   f"#!/bin/sh\necho started >> {shlex.quote(log)}\necho '{both}'\n")
+            os.makedirs(os.path.dirname(documented))
+            make()
+            got.append(started([sys.executable, hides, os.path.join(lib, "playwrightenv.py")]))
+        lead = f"NOTE: the virtual environment at {playwrightenv.PLACE} isn't used: "
+        rest = ". TEXTBOOKIMPROVER_VENV names one to use all the same.\n"
+        return got == [(0, lead + "there's no Python in it (bin/python3)" + rest, []),
+                       (0, lead + "it's a link to a folder that isn't there" + rest, [])] \
+            or fail(repr(got))
+
     def names():
         homes(documented=both)
         environment(named, both.replace(release, "3.1", 1))
@@ -35708,6 +35726,8 @@ def check_playwright_env():
          "it or TEXTBOOKIMPROVER_VENV is set to nothing", finds),
         ("~/venv is never started, to be asked what it has either, and is said with how to say "
          "it's one's own, which has it used", never_by_name),
+        ("the place with no Python in it, a folder or a link to nothing, is said as that, and "
+         "a ~/venv beside it isn't started or said", no_python),
         ("one without Playwright, or without PyYAML or another package this Python has, of "
          "another release, or open for anyone to write in isn't used, and where it has Playwright "
          "why is said", passes_over),
@@ -35875,6 +35895,10 @@ def check_playwright_env_others():
         "a link in it": asked("link-in", {"home/.local": 0o777}, at=deep,
                               link="data/environments/ti"),
         "a link, closed": asked("link-closed", link="data/environments/ti"),
+        "a link theirs": asked("link-own", {"home/.local/opt": 0o1777}, at=deep,
+                               link="data/environments/ti", links={f"home/{deep}": 65533}),
+        "a link above it theirs": asked("link-above-own", {"home/.local": 0o1777}, at=deep,
+                                        links={"home/.local/opt": 65533}),
         "its Python's": asked("python-open", {"home/pythons/bin/python3.12": 0o777}),
         "its Python's folder": asked("python-folder", {"home/pythons/bin": 0o777}),
         "its Python's folder, above": asked("python-above", {"home/pythons": 0o775},
@@ -35961,6 +35985,10 @@ def check_playwright_env_others():
         ("a link's by the folders it's in and the ones it leads through",
          lambda: got["a link"] == "data" and got["a link in it"] == "home/.local"
          and got["a link, closed"] is None or fail(repr(got))),
+        ("and by whose the link is, its own or one above it, in a sticky folder too, where "
+         "what it leads to is the person's",
+         lambda: got["a link theirs"] == f"home/{deep}"
+         and got["a link above it theirs"] == "home/.local/opt" or fail(repr(got))),
         ("nor one whose Python is a link to a file others can write, or someone else's, or in "
          "a folder others can write in, unless it's sticky; root's is used",
          lambda: got["its Python's"] == got["its Python theirs"]

@@ -210,8 +210,12 @@ def open_to_others(folder):
     on the way to it (led_to) is asked as the environment's own Python is,
     with the folders it's in (open_above), since one closed to others
     whose Python led into a folder anyone could write in was used, and
-    what stood there started (measured, 2026-12-26). Raises OSError where
-    one can't be asked."""
+    what stood there started (measured, 2026-12-26). The folder can be a
+    link itself, as one at PLACE to an environment kept elsewhere is, and
+    so can a folder above it: whose the link is is asked as well as whose
+    the folder it leads to is, since a link that's someone else's, in a
+    sticky folder, can be led elsewhere once it's been asked. Raises
+    OSError where one can't be asked."""
     python = python_in(folder)
     found = os.lstat(python)
     if found.st_uid not in (0, os.geteuid()) \
@@ -225,6 +229,8 @@ def open_to_others(folder):
                     or not stat.S_ISLNK(found.st_mode) and others_write(found):
                 return name
     packages = glob.glob(os.path.join(glob.escape(folder), "lib", "*", "site-packages"))
+    if os.lstat(folder).st_uid not in (0, os.geteuid()):
+        return folder
     for path in (folder, os.path.dirname(python),
                  *(p for p in (os.path.join(folder, "pyvenv.cfg"), os.path.join(folder, "lib"))
                    if os.path.lexists(p)),
@@ -234,7 +240,8 @@ def open_to_others(folder):
             return path
     for path in folders_above(folder):
         found = os.stat(path)
-        if found.st_uid not in (0, os.geteuid()) \
+        if os.lstat(path).st_uid not in (0, os.geteuid()) \
+                or found.st_uid not in (0, os.geteuid()) \
                 or others_write(found) and not found.st_mode & stat.S_ISVTX:
             return path
     for name in led:
@@ -272,7 +279,13 @@ def lacking(has):
 
 def unfit(folder, given):
     """Why the environment in folder isn't used, None where it is, or ""
-    where it has no Playwright, so that there's nothing to say of it."""
+    where it has no Playwright, so that there's nothing to say of it. A
+    folder with no Python in it, or a link that leads to none, is said as
+    that: it's what a link made to the wrong place leaves."""
+    if not os.path.lexists(python_in(folder)):
+        return ("it's a link to a folder that isn't there"
+                if os.path.islink(folder) and not os.path.exists(folder)
+                else "there's no Python in it (bin/python3)")
     try:
         path = open_to_others(folder)
     except OSError:
