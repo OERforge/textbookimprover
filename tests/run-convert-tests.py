@@ -9048,6 +9048,64 @@ def case_linked_paths(work):
     ]
 
 
+def case_extension_unread(work):
+    """A file left out of the book for how its extension is written, in
+    capitals or as another of its format's own, is warned of by name, with
+    the one it would be read under: in the part's folder and the
+    pass-through one, and where nothing else is there to convert. Not a
+    repository's README, Word's lock file, or one beside a page of its
+    name; and in a folder of decks written in Markdown, only a deck."""
+    def fail(message):
+        raise AssertionError(message)
+    html = "targets:\n  html:\n    format: html\n"
+
+    def book(name, files, config=html):
+        """Whether the run went through, its warnings of such files, the
+        pages it made, and the end of what it said."""
+        where = place(work, name)
+        for path, text in files.items():
+            os.makedirs(os.path.dirname(place(where, path)), exist_ok=True)
+            with open(place(where, path), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        done = convert(where, config, fixtures=())
+        said = [line for line in (done.stdout + done.stderr).splitlines()
+                if "left out of the book" in line]
+        pages = place(where, "html")
+        return (done.returncode == 0, said,
+                sorted(n for n in os.listdir(pages) if n.endswith(".html"))
+                if os.path.isdir(pages) else [], done.stderr[-600:])
+
+    def warned(count, names):
+        return [f"WARNING: {count} file(s) here are left out of the book for how their "
+                f"extension is written: {names}. Rename each that's one of its pages."]
+    text = "# A page\n\nWords.\n"
+    mixed = book("mixed", {
+        "one.md": text, "two.MD": text, "form.HTM": "<p>A form.</p>", "one.HTML": "<p>One.</p>",
+        "README.MD": text, "~$two.DOCX": "\x02Jo\0", "_pt/three.HTML": "<p>x</p>",
+        "notes.txt": text})
+    alone = book("alone", {"One.MARKDOWN": text, "a.Adoc": "= A\n\nWords.\n"})
+    decks = book("decks", {"one.md": text, "two.MD": text, "three.HTML": "<p>x</p>"},
+                 "project:\n  kind: slides\n" + html)
+    whole = book("whole", {"one.md": text})
+    return [
+        ("a .MD, a .HTM, and a .HTML in _pt/ are named, with the names they'd be read under, "
+         "and the book is built without them",
+         lambda: mixed[:3] == (True, warned(3, (
+             "form.HTM (form.html would be read), two.MD (two.md would be read), "
+             "_pt/three.HTML (_pt/three.html would be read)")), ["one.html"])
+         or fail(repr(mixed))),
+        ("and so are they where nothing else is there, and the run stops",
+         lambda: alone[:2] == (False, warned(2, (
+             "One.MARKDOWN (One.md would be read), a.Adoc (a.adoc would be read)")))
+         or fail(repr(alone))),
+        ("among decks written in Markdown, only a deck",
+         lambda: decks[:2] == (True, warned(1, "two.MD (two.md would be read)"))
+         or fail(repr(decks))),
+        ("and a book with none has no such warning",
+         lambda: whole[:3] == (True, [], ["one.html"]) or fail(repr(whole))),
+    ]
+
+
 def case_stem_collisions(work):
     """Two files that would be one page stop the run, and an image's alt
     text isn't lent to a file that merely shares its stem. (An .md beside
@@ -21219,6 +21277,7 @@ CASES = [
     ("an HTML source", case_html_source),
     ("an AsciiDoc source", case_asciidoc),
     ("two files, one page", case_stem_collisions),
+    ("a file left out for how its extension is written", case_extension_unread),
     ("file names lowercased", case_lowercase_names),
     ("images scaled down to a set number of times the width shown", case_downsample),
     ("a photograph turned by its EXIF orientation", case_turned_pictures),

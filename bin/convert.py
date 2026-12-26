@@ -205,6 +205,8 @@ INCLUDE = re.compile(r"^include::([^\[\s]+\.(?:adoc|asciidoc|asc))\[", re.M)
 # LaTeX's log has no error to show.
 LATEXMK_SAID = 8
 SOURCE_EXTENSIONS = (".docx", ".md", ".html", ".adoc", ".asciidoc")
+# Other ways one is named, by the extension it's read under (say_unread).
+OTHER_EXTENSIONS = {".htm": ".html", ".xhtml": ".html", ".markdown": ".md"}
 # PowerPoint decks: sources of a slides run, not a book's pages (deckrun.py).
 DECK_EXTENSIONS = (".pptx",)
 # Decks a slides run saves as PowerPoint before it reads them (decksave.py).
@@ -1229,6 +1231,47 @@ def book_sources(base):
     return sorted(os.path.basename(p) for p in glob.glob(P(base).source("*"))
                   if os.path.isfile(p) and p.lower().endswith(SOURCE_EXTENSIONS)
                   and os.path.basename(p).lower() not in REPOSITORY_FILES)
+
+
+def unread_sources(base, pages, extensions=SOURCE_EXTENSIONS):
+    """The files among the part's sources that would be pages but for their
+    extension, as [(name, the name it would be read under)]: one written
+    with a capital in it (chapter-2.DOCX, as some systems and cameras name
+    files), or another of the format's own (chapter-2.htm), in the part's
+    folder or, for a finished page or Markdown, its pass-through one. A
+    run reads extensions in small letters, so each was left out of the
+    book with nothing said. Not a repository's files about itself, Word's
+    lock files, or one beside a page of its name (pages, the run's own),
+    which is likely what that was made from."""
+    found = []
+    passthrough = passthrough_dir(base)
+    for folder, read in ((P(base).sources(), extensions),
+                         (passthrough, (".html", ".md") if extensions is SOURCE_EXTENSIONS
+                          else ())):
+        for name in sorted(os.listdir(folder)) if folder else []:
+            path = os.path.join(folder, name)
+            stem, ext = os.path.splitext(name)
+            meant = OTHER_EXTENSIONS.get(ext.lower(), ext.lower())
+            if ext == meant or meant not in read or name.startswith((".", "~$")) \
+                    or (stem + meant).lower() in REPOSITORY_FILES \
+                    or page_name_of(name) in pages or not os.path.isfile(path):
+                continue
+            shown = os.path.relpath(path, P(base).sources()).replace(os.sep, "/")
+            found.append((shown, os.path.splitext(shown)[0] + meant))
+    return found
+
+
+def say_unread(base, pages, extensions=SOURCE_EXTENSIONS):
+    """Warn of the files left out of the book for how their extension is
+    written (unread_sources). A warning and not a stop, since a page can
+    link to such a file for its readers to download."""
+    found = unread_sources(base, pages, extensions)
+    if found:
+        say(f"WARNING: {len(found)} file(s) here are left out of the book for how their "
+            "extension is written: " + ", ".join(
+                f"{projectpaths.shown(name)} ({projectpaths.shown(meant)} would be read)"
+                for name, meant in found[:4])
+            + (", ..." if len(found) > 4 else "") + ". Rename each that's one of its pages.")
 
 
 def named_as_options(base):
@@ -12351,6 +12394,9 @@ def main():
                    "--report", reports["table_headers_report"],
                    "--resolved", env["TABLE_HEADERS_RESOLVED"],
                    "--resolved-html", os.path.join(work, "table-headers-html.json")], cwd=P(base).run_dir())
+        if not PPTX_RUN:
+            say_unread(base, {page_name_of(s + ".") for s in stems} | set(hand),
+                       (".md",) if DECK_RUN else SOURCE_EXTENSIONS)
         if not stems:
             import latexsource
             below = sorted(os.path.join(d, m) for d in os.listdir(P(base).sources())

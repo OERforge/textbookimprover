@@ -22,6 +22,8 @@ For three screen readers that haven't been tested on the HTML pages a run writes
 
 ## At a glance
 
+An extension is read as it's written here, in small letters. A run warns of a file it leaves out of the book for that alone, `chapter-2.DOCX`, `chapter-2.htm`, or `chapter-2.markdown`, with the name it would be read under. One beside a page of the same name isn't warned of, since it's likely what the page was made from.
+
 | Input | HTML | EPUB | Markdown | AsciiDoc | PDF | Word | LaTeX | Round trip to itself |
 |---|---|---|---|---|---|---|---|---|
 | Word (`.docx`) | TESTED | TESTED | TESTED | TESTED | TESTED | TESTED | NOT TESTED | TESTED, with losses (see [Word output](#word-output)) |
