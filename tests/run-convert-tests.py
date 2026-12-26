@@ -16995,7 +16995,10 @@ def case_cut_characters(work):
 def case_fidelity_epub(work):
     """fidelity.csv for an EPUB target, and a frame in Word: what the
     target filter turns into a link or text as it writes, but not in a
-    passage for another target, which it leaves out."""
+    passage for another target, which it leaves out. The remote chart is
+    one on this machine, at a port nothing answers: Pandoc asks for it for
+    the Word file, and a suite asks nothing of the network."""
+    chart = "https://127.0.0.1:9/chart.png"
     os.makedirs(work, exist_ok=True)
     with open(place(work, "handout.pdf"), "wb") as fh:
         fh.write(b"%PDF-1.4\n%%EOF\n")
@@ -17014,18 +17017,21 @@ def case_fidelity_epub(work):
     with open(place(work, "page.html"), "w", encoding="utf-8") as fh:
         fh.write('<!DOCTYPE html><html lang="en"><head><title>Page</title></head><body><h1>Page</h1>'
                  '<iframe src="https://www.youtube.com/embed/abc123" title="A lecture"></iframe>'
-                 '<p><img src="https://example.org/chart.png" alt="A remote chart"></p>'
+                 f'<p><img src="{chart}" alt="A remote chart"></p>'
                  '<p>The <a href="handout.pdf">handout</a>.</p></body></html>')
     with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  epub:\n    format: epub3\n  word:\n    format: docx\n")
     run = started([sys.executable, "-B", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick",
                    "--allow-remote-pictures"],
-                         cwd=work, capture_output=True, text=True)
+                  cwd=work, capture_output=True, text=True,
+                  # Pandoc asks a proxy for this machine's addresses too.
+                  env={name: value for name, value in os.environ.items()
+                       if not name.lower().endswith("_proxy")})
     report = read(work, "fidelity.csv") if exists(work, "fidelity.csv") else ""
     return [
         ("an EPUB reports a frame, a remote image, and a link to a local file, each by name",
          lambda: "epub,(book),frame,A lecture" in report
-         and "epub,(book),remote-image,https://example.org/chart.png" in report
+         and f"epub,(book),remote-image,{chart}" in report
          and "epub,(book),file-link,handout.pdf" in report),
         ("but not those in a passage for another target, a div or a span, which it leaves "
          "out",
