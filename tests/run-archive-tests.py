@@ -1863,6 +1863,14 @@ def case_import_piece_licenses(work):
          "page, isn't proposed: the piece by its heading's name, under the prefix",
          lambda: star[1].returncode == 0 and named(star) == [(["ot-ch3--second"], "CC0-1.0")]
          or fail(repr(named(star)) + said(star))),
+        ("and its row isn't added to this book's page-names.csv, the report saying so, where "
+         "one a run takes is",
+         lambda: not os.path.exists(os.path.join(star[0], "sidecars", "book", "page-names.csv"))
+         and 'sidecar row not added,page-names.csv,*,"cut from ot-ch3: not a name a run takes'
+         in read(os.path.join(star[0], "output", "reports", "book", "import-pages.csv"))
+         and "ot-ch3,,Second,,scarcity"
+         in read(os.path.join(renamed[0], "sidecars", "book", "page-names.csv"))
+         or fail(read(os.path.join(star[0], "output", "reports", "book", "import-pages.csv")))),
         ("the other book's targets unreadable, so its pieces unknown: stopped, saying which "
          "setting, nothing written",
          lambda: kept_out(unread, "targets can't be read, so what its pages are cut into "

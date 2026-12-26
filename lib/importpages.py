@@ -2250,7 +2250,14 @@ def _plan_sidecars(out, source, dest_top, ctx, texts, names_for):
                     made.append(row)
             elif name in ("languages.csv", "page-names.csv"):
                 named = page_name(key)
-                if named:
+                given = col(row, "name").strip() if name == "page-names.csv" else ""
+                if named and given and not bookcontents.SAFE_NAME.match(given):
+                    # A run says so of it each time, and names the page by
+                    # its heading (split-pages.py).
+                    out.rows.append(("", "sidecar row not added", name, given,
+                                     f"cut from {named}: not a name a run takes for a page "
+                                     "(letters, digits, . _ - only), so the heading's is used"))
+                elif named:
                     row[0] = named
                     made.append(row)
             elif name == "math-keep.csv":
