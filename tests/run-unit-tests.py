@@ -35872,6 +35872,56 @@ def check_fetched_commit():
     ]
 
 
+def check_share_alike():
+    """Whether a license is a ShareAlike one (lineage.shares_alike), and
+    whether two are the same (same_share_alike), each by its SPDX
+    identifier or as people write one, which the warning of a book under
+    another license than its original's asks."""
+    import lineage
+    taken = ["CC-BY-SA-4.0", "cc-by-nc-sa-3.0-us", "CC BY-SA 4.0", "CC BY-NC-SA 3.0 US",
+             "CC BY\u2011SA 4.0", "Attribution (BY\u2011SA) 4.0", "CC BY\u2013NC\u2013SA 4.0", "CC_BY_SA", "CC BY SA 4.0",
+             "Creative Commons BY SA", "Attribution-ShareAlike 3.0 Unported",
+             "Creative Commons Attribution-NonCommercial-Share Alike 2.5",
+             "https://creativecommons.org/licenses/by-sa/4.0/", " CC BY-SA\n4.0"]
+    others = ["CC-BY-4.0", "CC BY-NC 4.0", "CC BY-ND 4.0", "CC0-1.0", "All rights reserved", "",
+              None, "by SA Press, with permission", "Alike", "CC BY 4.0, South Africa (SA)"]
+    same = [("CC-BY-SA-4.0", "cc-by-sa-4.0"), ("CC BY-SA 4.0", "CC-BY-SA-4.0"),
+            ("CC-BY-NC-SA-3.0-US", "CC BY-NC-SA 3.0 US"),
+            ("Creative Commons Attribution-ShareAlike 4.0 International", "CC-BY-SA-4.0"),
+            ("https://creativecommons.org/licenses/by-sa/3.0/us/", "CC-BY-SA-3.0-US"),
+            ("CC BY-SA 3.0 Unported", "CC-BY-SA-3.0"), ("CC BY-SA 4.0 and later", "CC-BY-SA-4.0")]
+    apart = [("CC BY-SA 4.0", "CC-BY-4.0"), ("CC BY-SA 4.0", "CC-BY-NC-SA-4.0"),
+             ("CC BY-SA 3.0", "CC-BY-SA-4.0"), ("CC BY-SA 3.0", "CC-BY-SA-3.0-US"),
+             ("CC BY-SA", "CC-BY-SA-4.0"), ("CC BY-SA", "Attribution-ShareAlike"),
+             ("CC BY-SA 4.0", ""), ("CC BY-SA 4.0", None),
+             ("CC BY-SA 4.0", "CC BY-ND 4.0")]
+
+    def warned(theirs, mine):
+        return lineage.license_problems({"license": mine, "based_on": [
+            {"title": "Origins", "license": theirs}]})
+    long = ["BY " * 200000, "Share " * 200000, "BY-NC-" * 100000, "CC BY " * 100000,
+            "1.0 " * 200000]
+    return [
+        ("a ShareAlike license by its identifier, its short name, a hyphen as typeset or none, "
+         "its name in words, or its deed's address",
+         lambda: all(map(lineage.shares_alike, taken))
+         or fail(repr([t for t in taken if not lineage.shares_alike(t)]))),
+        ("no other license, nor other words",
+         lambda: not any(map(lineage.shares_alike, others))
+         or fail(repr([t for t in others if lineage.shares_alike(t)]))),
+        ("a book under its original's license isn't warned of, however either is written",
+         lambda: not any(warned(a, b) or warned(b, a) for a, b in same)
+         or fail(repr([p for p in same if warned(*p) or warned(*p[::-1])]))),
+        ("and one under another license, version, or port, or one whose version isn't said, is",
+         lambda: all(len(warned(a, b)) == 1 and "asks an adaptation" in warned(a, b)[0]
+                     for a, b in apart)
+         or fail(repr([p for p in apart if len(warned(*p)) != 1]))),
+        ("read in time however long",
+         lambda: timed(lambda: [(lineage.shares_alike(t), lineage.same_share_alike(t, "x"))
+                                for t in long], 3) is not None),
+    ]
+
+
 def check_no_derivatives():
     """Whether a license is a NoDerivatives one (lineage.no_derivatives),
     which an import, an adaptation, and a new version ask: by its SPDX
@@ -36425,6 +36475,7 @@ GROUPS = [
     ("a check that needs pikepdf, where it isn't installed", check_pikepdf_missing),
     ("a skip for a browser that doesn't start, where a variable says where it's looked for",
      check_browser_skip),
+    ("a ShareAlike license, by its identifier or in words", check_share_alike),
     ("a NoDerivatives license, by its identifier or in words", check_no_derivatives),
     ("the commit a fetch's record gives the record of an unpacking", check_fetched_commit),
     ("a command a message gives, by the program's path from TextbookImprover's folder",

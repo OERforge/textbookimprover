@@ -255,10 +255,12 @@ def credit_sentence(entry):
 
 
 def shares_alike(license_id):
-    """Whether a Creative Commons license asks an adaptation to carry it,
-    or a compatible one (ShareAlike)."""
-    found = licenses.CC.match(str(license_id or "").strip())
-    return bool(found) and found.group(1).upper().endswith("-SA")
+    """Whether a license asks an adaptation to carry it, or a compatible
+    one (ShareAlike), by its SPDX identifier or in words, as
+    no_derivatives reads one."""
+    text = licenses.one_line(license_id)
+    found = licenses.CC.match(text)
+    return found.group(1).upper().endswith("-SA") if found else bool(SHARE_ALIKE.search(text))
 
 
 # A NoDerivatives license in words: as Creative Commons writes one ("CC
@@ -290,6 +292,43 @@ def no_derivatives(license_id):
     return "-ND" in found.group(1).upper() if found else bool(NO_DERIVATIVES.search(text))
 
 
+# A ShareAlike license in words, as NO_DERIVATIVES has the other: "CC
+# BY-SA 4.0", "Attribution-ShareAlike", or its deed's address.
+SHARE_ALIKE = re.compile(
+    r"\bBY" + _HYPHEN + "(?:NC" + _BETWEEN + r")?SA\b"
+    r"|\b(?:CC|Creative Commons)" + _BETWEEN + "BY" + _BETWEEN + "(?:NC" + _BETWEEN
+    + r")?SA\b"
+    r"|\bShare(?:" + _HYPHEN + r"|\s)?Alike\b", re.I)
+_NONCOMMERCIAL = re.compile(r"\bNC\b|\bNon(?:" + _HYPHEN + r"|\s)?Commercial", re.I)
+# Its version, and after it a port's jurisdiction: "3.0 US", "3.0-us",
+# "3.0/us/".
+_VERSION = re.compile(r"(?<![\d.])([1-4]\.[05])(?![\d.])(?:" + _BETWEEN + r"([a-z]{2,3})\b)?",
+                      re.I)
+
+
+def _share_alike_parts(license_id):
+    """A ShareAlike license, however it's written, as (whether it's
+    NonCommercial, its version, its port's jurisdiction or ""), or None
+    where it names no version, or more than one, so that which license it
+    is can't be told."""
+    text = licenses.one_line(license_id)
+    # 4.0 has no ports, so the word after it is no jurisdiction's.
+    versions = {(version, "" if version == "4.0" else port.upper())
+                for version, port in _VERSION.findall(text)}
+    if not shares_alike(text) or len(versions) != 1:
+        return None
+    return (bool(_NONCOMMERCIAL.search(text)), *versions.pop())
+
+
+def same_share_alike(one, other):
+    """Whether two ShareAlike licenses are one, each by its identifier or
+    in words: "CC BY-SA 4.0" is CC-BY-SA-4.0."""
+    if licenses.one_line(one).upper() == licenses.one_line(other).upper():
+        return True
+    mine = _share_alike_parts(one)
+    return mine is not None and mine == _share_alike_parts(other)
+
+
 def license_problems(project):
     """Warnings for the book's license beside its originals': each
     ShareAlike original whose license differs from the book's, which the
@@ -309,7 +348,7 @@ def license_problems(project):
         if no_derivatives(theirs):
             out.append(f"based_on: {title} is under {theirs}, which doesn't allow an "
                        "adaptation of it to be shared")
-        elif shares_alike(theirs) and theirs.upper() != mine.upper():
+        elif shares_alike(theirs) and not same_share_alike(theirs, mine):
             out.append(f"based_on: {title} is under {theirs}, which asks an adaptation to "
                        f"carry the same license or a compatible one, and this book's is "
                        f"{mine or 'unset'}")
