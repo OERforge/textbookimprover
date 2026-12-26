@@ -3592,6 +3592,11 @@ def check_metastrip():
     drawn = b"\x89PNG\r\n\x1a\n" + b"".join(
         struct.pack(">I", len(body)) + kind + body + b"\0\0\0\0"
         for kind, body in ((b"IHDR", bytes(13)), (b"IDAT", b"x" * 50), (b"IEND", b"")))
+    # The same with its size on paper and its background, which stay but
+    # at bare.
+    sized = drawn[:33] + b"".join(
+        struct.pack(">I", len(body)) + kind + body + b"\0\0\0\0"
+        for kind, body in ((b"pHYs", bytes(9)), (b"bKGD", bytes(6)))) + drawn[33:]
     return [
         ("a JPEG's compressed data copied to the marker that ends it, past stuffed bytes, "
          "restarts, and fill, in each of its scans, and what's between them taken out",
@@ -3606,6 +3611,13 @@ def check_metastrip():
          lambda: metastrip.strip("a.png", drawn, "private") == (drawn, [])
          and metastrip.strip("a.png", drawn + b"more", "private")
          == (drawn, ["4 bytes after the picture's end"])),
+        ("the bytes given back are the picture's own, not a copy, where nothing is taken out",
+         lambda: metastrip.strip_png(drawn, "private")[0] is drawn
+         and metastrip.strip_png(sized, "bare")[0] is not sized),
+        ("a PNG's size on paper and its background stay at private and go at bare, each said",
+         lambda: metastrip.strip("a.png", sized, "private") == (sized, [])
+         and metastrip.strip("a.png", sized, "bare") == (drawn, ["PNG pHYs", "PNG bKGD"])
+         or fail(repr(metastrip.strip("a.png", sized, "bare")[1]))),
         ("the camera, its serial number, the software, the dates, the position, IPTC's "
          "city, Photoshop's thumbnail, the comment, the bytes after the end, and XMP's "
          "history taken out; the orientation, resolution, artist, copyright, color space, "
@@ -8363,20 +8375,29 @@ def check_raw_figures():
 def check_html_pairs():
     """markdown-html.lua, a raw tag put with its end tag in a Markdown
     page: the nearest one open of its name, one never closed or never
-    opened left out, whatever stands between; and a page of tags never
-    closed read in time."""
-    def headings(text):
-        done = subprocess.run(
+    opened left out, whatever stands between, and never another name's
+    end tag; and a page of tags never closed read in time."""
+    def read(text):
+        return subprocess.run(
             ["pandoc", "-f", os.path.join(ROOT, "bin", "markdown-reader.lua"), "-t", "native",
              "--lua-filter=" + os.path.join(ROOT, "bin", "markdown-html.lua")],
             input=text, capture_output=True, text=True)
+
+    def headings(text):
+        done = read(text)
         return done.returncode or re.findall(r'\bHeader\s+\d\s+\([^()]*\)\s+\[ Str "(\w+)" \]',
                                              done.stdout)
+    # A tag with an end tag of another name after it: neither is the
+    # other's, so each stays as it was written.
+    apart = [re.findall(r'RawBlock \(Format "html"\) "([^"]*)"', read(text).stdout)
+             for text in ("<h2>\n\n</div>\n\nOne\n", "<p>\n\n</h3>\n\n<h2>\n")]
     paired = headings("</h2>\n\n<section>\n\n<h3>Two</h3>\n\n</p>\n\n</section>\n\n"
                       "<h3>Three</h4>\n\n<h2>\n\nlost\n\n<h2>One</h2>\n\n<h2>Next</h2>\n")
     return [
         ("each tag with the end tag that's its own, and none for one that has none",
          lambda: paired == ["Two", "One", "Next"] or fail(repr(paired))),
+        ("a tag is never put with the end tag of another name",
+         lambda: apart == [["<h2>", "</div>"], ["<p>", "</h3>", "<h2>"]] or fail(repr(apart))),
         ("ten thousand tags never closed, read in time",
          lambda: timed(lambda: headings("<h2>\n\nw\n\n" * 10000), 20) == []),
     ]
@@ -8436,6 +8457,35 @@ def check_import_cuts():
             return ip.Cuts(top, "book", pages, {}, must=must).levels
         except oerconfig.ConfigError as error:
             return str(error)
+    # A page of a book whose licenses have a pattern, and a stand-in for a
+    # reading of its headings that stops, as one out of time does.
+    both = scratch("import-unread-")
+    book, mine = os.path.join(both, "other"), os.path.join(both, "mine")
+    for folder in (book, mine):
+        os.makedirs(os.path.join(folder, "src", "book"))
+    with open(os.path.join(book, "src", "book", "ch1.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\n## Photos\n\nWords.\n")
+    with open(os.path.join(mine, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  identifier: org.example.mine\n  title: Mine\n"
+                 "  license: CC-BY-4.0\n")
+    theirs = {"title": "Other", "license": "CC-BY-4.0", "licenses": [
+        {"pages": ["*--drawings"], "title": "Drawings", "author": "Lou Fourth",
+         "license": "CC-BY-ND-4.0"}]}
+
+    def refused(stops):
+        def stopped(path, ext):
+            raise ip.Stop("a stand-in for a reading that stops")
+        held, reading = ip.CONFINED, ip.read_as_cut
+        ip.confine(sandboxed=False)
+        if stops:
+            ip.read_as_cut = stopped
+        try:
+            return ip.plan(ip.Source(book, None, theirs, "other"), mine, "book", "book",
+                           ["ch1"], "ot").refused
+        except ip.Stop as error:
+            return str(error)
+        finally:
+            ip.CONFINED, ip.read_as_cut = held, reading
     return [
         ("a name page-names.csv gives a piece kept where a run would take it, and no other: "
          "no pattern, no folder, no leading hyphen or dot",
@@ -8478,6 +8528,11 @@ def check_import_cuts():
         ("targets that can't be read: no levels, or with must the settings' own words",
          lambda: unread(False) == set() and "split_level" in str(unread(True))
          and isinstance(unread(True), str) or fail(repr((unread(False), unread(True))))),
+        ("a page whose headings can't be read as a run reads them is refused, where the "
+         "other book's entries have a pattern, and one that's read isn't",
+         lambda: refused(True) == [("ch1.md", "its headings can't be read, as a run reads "
+                                    "them: a stand-in for a reading that stops")]
+         and refused(False) == [] or fail(repr((refused(True), refused(False))))),
     ]
 
 
