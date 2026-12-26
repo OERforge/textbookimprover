@@ -14,19 +14,27 @@ runs under, and a worker of another Python isn't there to start.
 tests/run-all.sh puts the environment first on the PATH for its run,
 asking this file, run as a program, which it is.
 
-The environment is looked for in PLACES, in the home folder. ~/venv is a
-common name, so one found is used only if it holds Playwright, PyYAML,
-which a run can't start without, and each other of PACKAGES that this
-Python has, since a run without one leaves something out (without
-pikepdf, a PDF's metadata), and its Python is of this Python's release: a
-run under another, as for the oldest supported, stays under it. And it's
-code that runs, so it's used only if it's the person's own or root's,
-no one else can write in it, in what its Python is a link to, or in a
-folder either is in (open_to_others), and it neither holds a file or
-folder the program is given nor is in one: a
-book from elsewhere, extracted or cloned as ~/venv or into the home
-folder itself, could hold a Python of its own. One with Playwright that
-isn't used is said, with why.
+The environment is looked for in one place in the home folder, PLACE, and
+what's there is run, so the place is what says it's the person's: nothing
+goes there by chance, and whoever can write under ~/.local has a program
+of theirs run already (Ubuntu puts ~/.local/bin on the PATH, and Python
+reads its packages under ~/.local/lib). ~/venv, a common name, says
+nothing of the kind: an archive extracted in the home folder can hold a
+venv/ beside its book, and a repository can be named venv. So one there
+is never started, not to be asked what it has either. The person is told
+how to say once that it's theirs: a link to it at PLACE.
+
+One found is used only if it holds Playwright, PyYAML, which a run can't
+start without, and each other of PACKAGES that this Python has, since a
+run without one leaves something out (without pikepdf, a PDF's metadata),
+and its Python is of this Python's release: a run under another, as for
+the oldest supported, stays under it. And it's code that runs, so it's
+used only if it's the person's own or root's, no one else can write in
+it, in what its Python is a link to, or in a folder either is in
+(open_to_others), and it neither holds a file or folder the program is
+given nor is in one: a link at PLACE can lead to where a book from
+elsewhere is, which could hold a Python of its own. One with Playwright
+that isn't used is said, with why.
 TEXTBOOKIMPROVER_VENV names one kept elsewhere, of any release, and set
 to nothing has none looked for. No setting of a project's names one: a
 project from elsewhere could name a Python of its own.
@@ -62,9 +70,10 @@ import subprocess
 import sys
 
 VARIABLE = "TEXTBOOKIMPROVER_VENV"
-# Where docs/installation.md makes it, and where textbookimprover-ansible
-# does.
-PLACES = ("~/venv", "~/.local/opt/textbookimprover-venv")
+# Where docs/installation.md and textbookimprover-ansible make it.
+PLACE = "~/.local/opt/textbookimprover-venv"
+# A common name for one, which is said and never started.
+COMMON = "~/venv"
 NEEDS = ("playwright", "yaml")
 # The packages from elsewhere that the programs import where they're
 # installed (docs/installation.md).
@@ -313,16 +322,22 @@ def find(given=(), notes=None):
             notes.append(f"WARNING: {name} has no {' and no '.join(missing)}, which this "
                          "Python has, so what needs it is left out.")
         return folder, name
-    for place in PLACES:
-        folder = os.path.expanduser(place)
-        if not os.path.isabs(folder) or not os.path.lexists(python_in(folder)):
-            continue
-        why = unfit(folder, given)
-        if why is None:
-            return folder, f"the virtual environment at {place}"
-        if why:
-            notes.append(f"NOTE: the virtual environment at {place} isn't used: {why}. "
-                         f"{VARIABLE} names one to use all the same.")
+    folder = os.path.expanduser(PLACE)
+    if not os.path.isabs(folder):
+        return None, None
+    if not os.path.lexists(folder):
+        if os.path.lexists(python_in(os.path.expanduser(COMMON))):
+            notes.append(f"NOTE: {COMMON} isn't used, or started, since a book from elsewhere can "
+                         "hold a folder of that name. If it's the virtual environment you made "
+                         f"for Playwright, say so once: mkdir -p {os.path.dirname(PLACE)} && "
+                         f"ln -s {COMMON} {PLACE}")
+        return None, None
+    why = unfit(folder, given)
+    if why is None:
+        return folder, f"the virtual environment at {PLACE}"
+    if why:
+        notes.append(f"NOTE: the virtual environment at {PLACE} isn't used: {why}. "
+                     f"{VARIABLE} names one to use all the same.")
     return None, None
 
 

@@ -116,7 +116,7 @@ The options `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processe
 
 - `TEXTBOOKIMPROVER_VENV`
 
-  The virtual environment Playwright is in, for `--wcag`, when it is not `~/venv`. Set to nothing, none is looked for.
+  The virtual environment Playwright is in, for `--wcag`, when it is not `~/.local/opt/textbookimprover-venv`. Set to nothing, none is looked for.
 
 # EXAMPLES
 

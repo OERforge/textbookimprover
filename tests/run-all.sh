@@ -9,9 +9,10 @@
 #                                    # as Pandoc 3.9 would (tests/pandoc39/pandoc)
 #
 # There's no virtual environment to activate: where python3 has no
-# Playwright, the one docs/installation.md makes, ~/venv, is used, and a
-# line says so. TEXTBOOKIMPROVER_VENV names another, and set to nothing
-# has none used (lib/playwrightenv.py).
+# Playwright, the one docs/installation.md makes,
+# ~/.local/opt/textbookimprover-venv, is used, and a line says so.
+# TEXTBOOKIMPROVER_VENV names another, and set to nothing has none used
+# (lib/playwrightenv.py).
 #
 # Exits non-zero if anything failed, so it works as a pre-commit hook or a
 # CI step. Each suite is independent and runs even if another failed,

@@ -35367,8 +35367,8 @@ def check_playwright_env():
     lib = os.path.join(os.path.dirname(HERE), "lib")
     release = "%d.%d" % sys.version_info[:2]
     import playwrightenv
-    documented = os.path.join(home, "venv")
-    playbooks = os.path.join(home, ".local", "opt", "textbookimprover-venv")
+    documented = os.path.join(home, ".local", "opt", "textbookimprover-venv")
+    common = os.path.join(home, "venv")
     named = os.path.join(work, "named")
 
     def script(path, text):
@@ -35434,7 +35434,7 @@ def check_playwright_env():
         try:
             os.makedirs(home)
             for place, said in held.items():
-                environment({"documented": documented, "playbooks": playbooks}[place], said)
+                environment({"documented": documented, "common": common}[place], said)
         finally:
             os.umask(was)
 
@@ -35448,11 +35448,31 @@ def check_playwright_env():
         return started([sys.executable, hides, program, book, "--wcag", "b c"], **env)
 
     def finds():
-        homes(documented=both, playbooks=both)
-        first = found(), found(HAS_PLAYWRIGHT="1"), found(TEXTBOOKIMPROVER_VENV="")
-        homes(documented=plain, playbooks=both)
-        got = (*first, found())
-        return got == ((0, documented), (0, ""), (0, ""), (0, playbooks)) or fail(repr(got))
+        homes(documented=both, common=both)
+        got = found(), found(HAS_PLAYWRIGHT="1"), found(TEXTBOOKIMPROVER_VENV="")
+        return got == ((0, documented), (0, ""), (0, "")) or fail(repr(got))
+
+    def never_by_name():
+        """~/venv, whose python3 writes down every start of it, to be asked
+        what it has too: said with what to do, by the module and by a
+        program, and started by neither; and used once that's done."""
+        homes()
+        script(os.path.join(common, "bin", "python3"),
+               f"#!/bin/sh\necho started >> {shlex.quote(log)}\necho '{both}'\n")
+        run_module = [sys.executable, hides, os.path.join(lib, "playwrightenv.py")]
+        alone, by_program = started(run_module), restarted()
+        said = alone[1].strip()
+        way = said.partition("say so once: ")[2]
+        off = started(run_module, TEXTBOOKIMPROVER_VENV="")
+        had = started(run_module, HAS_PLAYWRIGHT="1")
+        subprocess.run(["sh", "-c", way], env=dict(os.environ, HOME=home), check=True)
+        after = started(run_module)
+        return (alone[0] == 0 and said.startswith("NOTE: ~/venv isn't used, or started, ")
+                and "\n" not in said and alone[2] == by_program[2] == []
+                and by_program[:2] == (0, f"{said}\nwent on \n")
+                and off == had == (0, "", [])
+                and after == (0, documented + "\n", ["started"])
+                or fail(repr((alone, by_program, off, had, after))))
 
     def passes_over():
         got = []
@@ -35470,7 +35490,7 @@ def check_playwright_env():
         homes()
         got.append((found(), ""))
         return all(done == (0, "") if not why else done[0] == 0 and done[1].startswith(
-            f"NOTE: the virtual environment at ~/venv isn't used: {why}")
+            f"NOTE: the virtual environment at {playwrightenv.PLACE} isn't used: {why}")
                    and "\n" not in done[1] for done, why in got) or fail(repr(got))
 
     def names():
@@ -35517,8 +35537,8 @@ def check_playwright_env():
     def starts_again():
         homes(documented=both)
         code, said, ran = restarted()
-        return ((code, said) == (0, "--wcag: running under the virtual environment at ~/venv, "
-                                 "which has Playwright.\n")
+        return ((code, said) == (0, "--wcag: running under the virtual environment at "
+                                 "~/.local/opt/textbookimprover-venv, which has Playwright.\n")
                 and ran == [f"env python3|{program}|/a book|--wcag|b c|venv=none|home=unset|off=|"]
                 or fail(repr((code, said, ran))))
 
@@ -35589,7 +35609,7 @@ def check_playwright_env():
         gone = restarted(TEXTBOOKIMPROVER_VENV=os.path.join(work, "gone"))
         # Looked for once: what a program starts is told not to look.
         return (off == had == (0, "went on \n", [])
-                and all(got == (0, "NOTE: the virtual environment at ~/venv isn't used: it holds "
+                and all(got == (0, f"NOTE: the virtual environment at {playwrightenv.PLACE} isn't used: it holds "
                                 "what this was given, or is in it, so its programs could have "
                                 "come with the book. TEXTBOOKIMPROVER_VENV names one to use all "
                                 "the same.\nwent on \n", []) for got in theirs)
@@ -35681,9 +35701,11 @@ def check_playwright_env():
             capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=aside)
         return done.stdout.strip() == repr([release]) or fail(done.stdout + done.stderr)
     return [
-        ("~/venv is found where Python has no Playwright, then the one textbookimprover-ansible "
-         "makes, and none where it has it or TEXTBOOKIMPROVER_VENV is set to nothing", finds),
-        ("a ~/venv without Playwright, or without PyYAML or another package this Python has, of "
+        ("the one in ~/.local/opt is found where Python has no Playwright, and none where it has "
+         "it or TEXTBOOKIMPROVER_VENV is set to nothing", finds),
+        ("~/venv is never started, to be asked what it has either, and is said with how to say "
+         "it's one's own, which has it used", never_by_name),
+        ("one without Playwright, or without PyYAML or another package this Python has, of "
          "another release, or open for anyone to write in isn't used, and where it has Playwright "
          "why is said", passes_over),
         ("the packages it's asked for are those the programs import", imported),
