@@ -35375,9 +35375,15 @@ def check_playwright_env():
     named = os.path.join(work, "named")
 
     def script(path, text):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        """A program at path, in folders no one else may write in whatever
+        this person's umask and group."""
+        was = os.umask(0o022)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        finally:
+            os.umask(was)
         os.chmod(path, 0o755)
 
     def environment(folder, said):
@@ -35468,7 +35474,10 @@ def check_playwright_env():
         way = said.partition("say so once: ")[2]
         off = started(run_module, TEXTBOOKIMPROVER_VENV="")
         had = started(run_module, HAS_PLAYWRIGHT="1")
-        subprocess.run(["sh", "-c", way], env=dict(os.environ, HOME=home), check=True)
+        # The line as it's given, by a person whose umask lets no group
+        # write: one whose group is shared and may is told so afterward.
+        subprocess.run(["sh", "-c", f"umask 022 && {way}"], env=dict(os.environ, HOME=home),
+                       check=True)
         after = started(run_module)
         return (alone[0] == 0 and said.startswith("NOTE: ~/venv isn't used, or started, ")
                 and "\n" not in said and alone[2] == by_program[2] == []
@@ -35513,6 +35522,34 @@ def check_playwright_env():
         return got == [(0, lead + "there's no Python in it (bin/python3)" + rest, []),
                        (0, lead + "it's a link to a folder that isn't there" + rest, [])] \
             or fail(repr(got))
+
+    def unknown_home():
+        """Where the home folder isn't known, ~ stays as it's written
+        (os.path.expanduser), and the working folder's own folder of that
+        name, which a book could bring, isn't looked in: each python3 in
+        it writes down every start."""
+        aside = os.path.join(work, "no home")
+        shutil.rmtree(aside, ignore_errors=True)
+        for place in (playwrightenv.PLACE, playwrightenv.COMMON):
+            script(os.path.join(aside, place, "bin", "python3"),
+                   f"#!/bin/sh\necho started >> {shlex.quote(log)}\necho '{both}'\n")
+        asks = os.path.join(work, "no-home.py")
+        with open(asks, "w", encoding="utf-8") as fh:
+            fh.write("import importlib.util, os, sys\n"
+                     "real = importlib.util.find_spec\n"
+                     "importlib.util.find_spec = lambda name, *rest: (\n"
+                     "    None if name == 'playwright' else real(name, *rest))\n"
+                     "os.path.expanduser = lambda path: path\n"
+                     f"sys.path.insert(0, {lib!r})\nimport playwrightenv\nnotes = []\n"
+                     "print(playwrightenv.find(notes=notes), notes)\n")
+        open(log, "w").close()
+        done = subprocess.run([sys.executable, asks], capture_output=True, text=True, cwd=aside,
+                              stdin=subprocess.DEVNULL,
+                              env={name: value for name, value in os.environ.items()
+                                   if name != playwrightenv.VARIABLE})
+        with open(log, encoding="utf-8") as fh:
+            got = done.stdout, fh.read()
+        return got == ("(None, None) []\n", "") or fail(repr((got, done.stderr)))
 
     def names():
         homes(documented=both)
@@ -35728,6 +35765,8 @@ def check_playwright_env():
          "it's one's own, which has it used", never_by_name),
         ("the place with no Python in it, a folder or a link to nothing, is said as that, and "
          "a ~/venv beside it isn't started or said", no_python),
+        ("where the home folder isn't known, no folder named ~ in the working folder is looked "
+         "in, or started", unknown_home),
         ("one without Playwright, or without PyYAML or another package this Python has, of "
          "another release, or open for anyone to write in isn't used, and where it has Playwright "
          "why is said", passes_over),
