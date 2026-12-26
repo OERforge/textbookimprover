@@ -5580,6 +5580,62 @@ def check_limits():
     ]
 
 
+def check_sandbox_browser():
+    """The folder Playwright keeps its browsers in (sandbox.browsers_folder),
+    which a run with --wcag names and shows inside its sandbox, where the
+    person's cache isn't: ms-playwright/ in ~/.cache or XDG_CACHE_HOME's,
+    or the folder PLAYWRIGHT_BROWSERS_PATH names, by its real path; none
+    where there's none, or where the variable is 0; and a run without
+    --wcag names and shows none of it, but what the variable names."""
+    import sandbox
+    work = os.path.realpath(scratch("browser-"))
+    base = os.path.join(work, "project")
+    os.makedirs(os.path.join(base, "output"))
+    home, other, named = (os.path.join(work, n) for n in ("home", "cache", "named"))
+    kept_in = os.path.join(home, ".cache", "ms-playwright")
+    for folder in (kept_in, os.path.join(other, "ms-playwright"), named):
+        os.makedirs(folder)
+    link = os.path.join(work, "link")
+    os.symlink(named, link)
+    asked = sandbox.browsers_folder
+    found = {
+        "home": asked({}, home), "cache": asked({"XDG_CACHE_HOME": other}, home),
+        "named": asked({"PLAYWRIGHT_BROWSERS_PATH": named, "XDG_CACHE_HOME": other}, home),
+        "link": asked({"PLAYWRIGHT_BROWSERS_PATH": link}, home),
+        "zero": asked({"PLAYWRIGHT_BROWSERS_PATH": "0"}, home),
+        "none": asked({}, os.path.join(work, "nobody"))}
+    was = {name: os.environ.get(name) for name in ("HOME", "XDG_CACHE_HOME",
+                                                   "PLAYWRIGHT_BROWSERS_PATH")}
+    try:
+        for name in was:
+            os.environ.pop(name, None)
+        os.environ["HOME"] = home
+        inside = sandbox.environment(base, "bubblewrap", browser=True)
+        without = sandbox.environment(base, "bubblewrap")
+        shown = sandbox.shown(base, inside, home=home)[0]
+        shown_without = sandbox.shown(base, without, home=home)[0]
+    finally:
+        for name, value in was.items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ[name] = value
+
+    def holds(paths):
+        return any(kept_in == p or kept_in.startswith(p + os.sep) for p in paths)
+    return [
+        ("the browsers' folder is in the person's cache, XDG_CACHE_HOME's where it's set",
+         lambda: found["home"] == kept_in
+         and found["cache"] == os.path.join(other, "ms-playwright")),
+        ("or the one PLAYWRIGHT_BROWSERS_PATH names, a link's by what it leads to",
+         lambda: found["named"] == named and found["link"] == named),
+        ("and none where there's no such folder, or the variable is 0",
+         lambda: found["zero"] is None and found["none"] is None),
+        ("a run with --wcag names it inside and shows it, and one without does neither",
+         lambda: inside.get("PLAYWRIGHT_BROWSERS_PATH") == kept_in and holds(shown)
+         and "PLAYWRIGHT_BROWSERS_PATH" not in without and not holds(shown_without)),
+    ]
+
+
 def check_sandbox_ends_all():
     """lib/sandbox.py's run under Landlock ends what the run left behind:
     a process started inside, which detaches (a session of its own, its
@@ -35710,6 +35766,8 @@ GROUPS = [
      "reads them", check_warm_tex),
     ("lib/sandbox.py, a builder run by hand started again inside the sandbox",
      check_sandbox_by_hand),
+    ("lib/sandbox.py, the browser --wcag starts found in the person's cache",
+     check_sandbox_browser),
     ("lib/sandbox.py, what a run under Landlock leaves behind ended with it",
      check_sandbox_ends_all),
     ("lib/sandbox.py, /proc under Landlock, kept from what a run starts",

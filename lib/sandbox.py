@@ -439,6 +439,26 @@ def named_folders(environment):
     return found
 
 
+def browsers_folder(environ=None, home=None):
+    """The folder Playwright keeps its browsers in (docs/installation.md),
+    by its real path, which is what shown shows: the one
+    PLAYWRIGHT_BROWSERS_PATH names, or else ms-playwright/ in the person's
+    cache, XDG_CACHE_HOME's or ~/.cache, as Playwright 1.63's driver looks
+    for it; None where there's no such folder, or where the variable is 0,
+    which keeps them in Playwright's own. Inside, the cache is a folder of
+    the run's own (environment), where Playwright looked, found no
+    browser, and had the run say to install the one that was there
+    (measured, 2026-12-25)."""
+    environ = os.environ if environ is None else environ
+    named = environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if named == "0":
+        return None
+    cache = environ.get("XDG_CACHE_HOME") or os.path.join(
+        home or os.path.expanduser("~"), ".cache")
+    folder = os.path.realpath(named or os.path.join(cache, "ms-playwright"))
+    return folder if os.path.isdir(folder) else None
+
+
 def tex_folders():
     """TeX's trees and its programs' folder."""
     found = list(texreads.tex_trees())
@@ -508,14 +528,18 @@ def kept_environment(extra=()):
     return kept
 
 
-def environment(base, kind, extra=()):
+def environment(base, kind, extra=(), browser=False):
     """The environment inside: the kept variables, and extra
     (--sandbox-env), and INSIDE naming the sandbox; TeX's variable tree
     and the caches in folders of the run's own (own_tex), since TeX's own
     tree is read-only inside and a tree an earlier run wrote isn't to be
-    read."""
+    read. browser says the run starts Playwright's Chromium (--wcag): the
+    folder it's in (browsers_folder) is named, so that shown shows it."""
     kept = kept_environment(extra)
     kept.update(own_tex(base))
+    folder = browsers_folder() if browser else None
+    if folder:
+        kept["PLAYWRIGHT_BROWSERS_PATH"] = folder
     kept["XDG_CACHE_HOME"] = run_folder(base, "cache")
     kept[INSIDE] = kind
     return kept

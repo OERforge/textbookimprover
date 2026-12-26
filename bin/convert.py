@@ -6245,7 +6245,7 @@ def enter_sandbox(base, args, before=None):
     for path in SANDBOX_READ:
         say(f"WARNING: --sandbox-read {path}: shown inside the sandbox, read-only.")
     make_sidecars_utf8(base)
-    inside = sandbox.environment(base, kind, SANDBOX_ENV)
+    inside = sandbox.environment(base, kind, SANDBOX_ENV, browser=args.wcag)
     paths, left = sandbox.shown(base, inside, also=texreads.ALLOWED + SANDBOX_READ)
     for path in left:
         say(f"NOTE: {path} isn't shown inside the sandbox: {sandbox.left_why(path)}.")

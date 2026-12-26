@@ -6005,6 +6005,40 @@ def case_built_beside(work):
     ]
 
 
+def case_wcag_browser(work):
+    """--wcag in the run's sandbox looks for Playwright's Chromium where
+    Playwright installs it, in the person's cache, and not in the cache
+    the run has inside, where there's none. The cache here holds a folder
+    of browsers with none in it, so the run says where it looked."""
+    def fail(message):
+        raise AssertionError(message)
+    import importlib.util
+    if importlib.util.find_spec("playwright") is None:
+        return [("--wcag's browser", lambda: print("  skip  Playwright not installed") is None)]
+    for name, text in (("src/book/one.md", "# One\n\nText.\n"),
+                       ("project.yaml", "project:\n  identifier: org.example.browser\n"
+                                        "  title: Browser\n")):
+        os.makedirs(os.path.dirname(os.path.join(work, name)), exist_ok=True)
+        with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    cache = os.path.realpath(os.path.join(os.path.dirname(work),
+                                          os.path.basename(work) + "-cache"))
+    os.makedirs(os.path.join(cache, "ms-playwright"))
+    environ = {k: v for k, v in os.environ.items() if k != "PLAYWRIGHT_BROWSERS_PATH"}
+    done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--quiet", "--wcag"],
+                          cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                          env=dict(environ, XDG_CACHE_HOME=cache))
+    said = done.stdout + done.stderr
+    if "No sandbox can be had here" in said:
+        return [("--wcag's browser", lambda: print("  skip  no sandbox here") is None)]
+    return [
+        ("a run with --wcag looks for the browser in the person's cache, from its sandbox",
+         lambda: done.returncode == 0
+         and f"Executable doesn't exist at {os.path.join(cache, 'ms-playwright')}{os.sep}" in said
+         or fail(said[-1500:])),
+    ]
+
+
 def case_removed_page(work):
     """A page whose source is deleted, or renamed, between two runs
     without --clean is in neither the EPUB nor the pages folder after
@@ -20809,6 +20843,7 @@ CASES = [
     ("names a run makes itself, a Markdown target's files and a Word file's media",
      case_names_made_here),
     ("a picture named by URL stops the run", case_remote_pictures),
+    ("--wcag's browser, looked for where Playwright installs it", case_wcag_browser),
     ("two books in one project, each a course of its own", case_two_books),
     ("an HTML source", case_html_source),
     ("an AsciiDoc source", case_asciidoc),
