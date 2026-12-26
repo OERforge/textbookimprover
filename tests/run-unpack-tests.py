@@ -768,6 +768,58 @@ def case_jekyll_front_matter(work):
          lambda: report.count("front-matter-unread") == 2 or fail(report)),
     ]
 
+def case_jekyll_one_name(work):
+    """Pages of a Jekyll site whose paths come to one name, a page in a
+    folder and one named as its path is, or two whose names differ in
+    case: each written, the first as the folders are read keeping the
+    name and the others numbered past the names other pages have, each
+    said in the report, and the contents and the links following. The
+    last written was the only one, with no word of the others."""
+    src = os.path.join(work, "site")
+    for name, text in {"_config.yml": "title: Alike\n",
+                       "index.md": "---\ntitle: Home\nnav_order: 1\n---\n[In a folder](/sec/page), "
+                       "[by a hyphen](/sec-page), [a capital](/sec/Page.html).\n",
+                       "sec-page.md": "---\ntitle: By a hyphen\nnav_order: 2\n---\nHYPHENWORDS\n",
+                       "sec-page-2.md": "---\ntitle: Two\nnav_order: 3\n---\nTWOWORDS\n",
+                       "sec/Page.markdown": "---\ntitle: A capital\nnav_order: 4\n---\n"
+                       "CAPITALWORDS\n",
+                       "sec/page.md": "---\ntitle: In a folder\nnav_order: 5\n---\n"
+                       "FOLDERWORDS\n"}.items():
+        os.makedirs(os.path.dirname(os.path.join(src, name)), exist_ok=True)
+        with open(os.path.join(src, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    out = os.path.join(work, "book")
+    result = subprocess.run(["python3", os.path.join(BIN, "unpack-jekyll.py"),
+                             src, "-o", out, "--part", "book"], capture_output=True, text=True)
+    import yaml
+    done = result.returncode == 0
+    pages = {name: read(P(out).source(name)) for name in sorted(os.listdir(P(out).sources()))
+             if name.endswith(".md")} if done else {}
+    report = read(P(out).report("unpack-report.csv")) if done else ""
+    contents = yaml.safe_load(read(P(out).project_file()))["project"]["contents"] if done else []
+    words = {name: re.findall(r"\b[A-Z]+WORDS\b", text) for name, text in pages.items()}
+    return [
+        ("each page is written, its words in a file of its own",
+         lambda: words == {"index.md": [], "sec-page.md": ["HYPHENWORDS"],
+                           "sec-page-2.md": ["TWOWORDS"], "sec-Page-3.md": ["CAPITALWORDS"],
+                           "sec-page-4.md": ["FOLDERWORDS"]}
+         or fail(repr(words) + result.stderr[-500:])),
+        ("the report names each page written under another name, and the page that has it",
+         lambda: "sec/page.md,name-changed,\"written under another name, since sec-page.md "
+         "comes to the same one: sec-page-4.md\"" in report
+         and "sec/Page.markdown,name-changed," in report and report.count("name-changed") == 2
+         or fail(report)),
+        ("the contents and the links are to each page's own file",
+         lambda: [(entry["page"], entry["title"]) for entry in contents]
+         == [("index", "Home"), ("sec-page", "By a hyphen"), ("sec-page-2", "Two"),
+             ("sec-Page-3", "A capital"), ("sec-page-4", "In a folder")]
+         and "[In a folder](sec-page-4.html)" in pages["index.md"]
+         and "[by a hyphen](sec-page.html)" in pages["index.md"]
+         and "[a capital](sec-Page-3.html)" in pages["index.md"]
+         or fail(repr(contents) + pages.get("index.md", ""))),
+    ]
+
+
 def case_jekyll_links(work):
     """A link in a Jekyll site's folder, to a file or a folder elsewhere
     or to a page of the site's own, is never read: a site cloned with git
@@ -1931,6 +1983,7 @@ CASES = [
     ("converting what was unpacked", case_convert),
     ("a Jekyll site's Markdown", case_jekyll),
     ("a Jekyll site's front matter that can't be read", case_jekyll_front_matter),
+    ("a Jekyll site whose pages come to one name", case_jekyll_one_name),
     ("a Jekyll site with links in its folder", case_jekyll_links),
     ("packages and sites that can't be read whole", case_unread),
     ("an unpacker writing a part of a project", case_part),

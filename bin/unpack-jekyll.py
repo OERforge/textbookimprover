@@ -66,7 +66,7 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import yaml
-    from names import cut_stem, safe_stem
+    from names import cut_stem, safe_stem, told_apart
     from oerconfig import safe_load
     import bags
     from unpacking import (CONTENTS_DEPTH, INSTRUCTION_WHY, SETTINGS_NAME, Placed,
@@ -207,8 +207,9 @@ def localize(target, pages_by_path):
     path, _, query = path.partition("?")
     bare = path.strip("/")
     tail = ("?" + query if query else "") + ("#" + rest if rest else "")
-    for candidate in (bare, bare + ".md", bare + "/index.md",
-                      re.sub(r"\.html$", ".md", bare)):
+    stem = re.sub(r"\.html$", "", bare)
+    for candidate in (bare, *(name + ending for name in (bare, bare + "/index", stem)
+                              for ending in (".md", ".markdown"))):
         if candidate in pages_by_path:
             return pages_by_path[candidate] + ".html" + tail
     return (bare or ".") + tail
@@ -358,6 +359,21 @@ def main():
             notes.append((page["relative"], "name-changed", f"{why}: {name}.md"))
             taken.add(name)
             page["name"] = name
+    # Two pages can come to one name (sec/page.md and sec-page.md, or
+    # page.md and page.markdown), and the second was written over the first,
+    # which was then in the book nowhere (measured, 2026-12-25). The first
+    # as the site's folders are read, its top before the rest, keeps the
+    # name, and the other gets a number after it, as the other unpackers
+    # tell two apart. Compared without case, which a disk may not tell apart.
+    given, numbers, owners = set(), {}, {}
+    for page in pages:
+        name = told_apart(page["name"], given, numbers, fold=str.lower)
+        if name != page["name"]:
+            notes.append((page["relative"], "name-changed",
+                          "written under another name, since "
+                          f"{owners[page['name'].lower()]} comes to the same one: {name}.md"))
+            page["name"] = name
+        owners[name.lower()] = page["relative"]
     by_path = {p["relative"]: p["name"] for p in pages}
 
     counts = {"attribute-list": 0, "inline-math": 0, "path": 0}
