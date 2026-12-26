@@ -25812,6 +25812,33 @@ def check_steady_id():
     ]
 
 
+def check_graphic_names():
+    """An image's name as LaTeX reads it (latexsource.resolve_graphic):
+    the braces and quotation marks around it, or around all but its
+    extension, taken off, which Pandoc's reader keeps as the file's, so
+    that a name with a dot in it ({fig.2}.png) is found, with its
+    extension or without; and written so in the copy that's read."""
+    import latexsource
+    work = scratch()
+    for name in ("fig.2.png", "images/a b.png", "images/fig.3.PNG"):
+        os.makedirs(os.path.dirname(os.path.join(work, name)), exist_ok=True)
+        with open(os.path.join(work, name), "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n")
+    names = {"{fig.2}.png": "fig.2.png", "{fig.2}": "fig.2.png", "{{fig.2}}.png": "fig.2.png",
+             "fig.2": "fig.2.png", '"a b".png': "images/a b.png", '"a b"': "images/a b.png",
+             '{"a b"}.png': "images/a b.png", "{fig.3}.png": "images/fig.3.PNG",
+             "{fig.4}.png": None, "{}": None, "{\\fig}.png": None}
+    found = {name: latexsource.resolve_graphic(work, name, ["images"]) for name in names}
+    text = ("\\includegraphics[width=2in]{{fig.2}.png} \\includegraphics{{fig.4}.png}\n"
+            "% \\includegraphics{{fig.2}.png}\n")
+    copy = latexsource.repair_graphics(work, work, text, ["images"], {}, {}, {})
+    return [
+        ("a name in braces or quotation marks is its file's",
+         lambda: found == names or fail(repr(found))),
+        ("the copy names the file, one that isn't there left as it's written",
+         lambda: copy == text.replace("{{fig.2}.png}", "{fig.2.png}", 1) or fail(repr(copy)))]
+
+
 def check_natural_sizes():
     """An image's natural size as graphicx sets it under LuaLaTeX
     (latexsource.natural_size), in big points, for a scale key, which
@@ -36309,6 +36336,7 @@ GROUPS = [
     ("a figure's glyph names given their text", check_glyph_names),
     ("a PDF LaTeX left cut short", check_whole_pdf),
     ("a PDF's ID made from its content", check_steady_id),
+    ("an image's name in braces or quotation marks, as LaTeX reads it", check_graphic_names),
     ("an image's natural size, for its scale", check_natural_sizes),
     ("the AAA page's measure of its lines", check_aaa_line_length),
     ("a formula's words, in an HTML source", check_math_words),

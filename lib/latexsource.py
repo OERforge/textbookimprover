@@ -7184,8 +7184,12 @@ def resolve_graphic(base, name, dirs, counter=None):
     macOS and Windows find it, where the book was likely built (OpenIntro
     Statistics's solutions name GRE_intro.pdf, and the file is
     gre_intro.pdf); LaTeX on Linux finds it only where kpathsea folds
-    case (texmf_casefold_search, on in TeX Live 2026), so it's counted."""
-    name = name.strip()
+    case (texmf_casefold_search, on in TeX Live 2026), so it's counted.
+    Braces around the name, or around all but its extension, aren't the
+    file's, nor are quotation marks: LaTeX takes them off. {fig.2}.png is
+    how a name with a dot in it was long written, graphicx having taken
+    the extension from the first dot."""
+    name = name.translate({ord(mark): None for mark in '{}"'}).strip()
     # A name longer than any path a system opens (PATH_MAX, 4,096 bytes on
     # Linux) names no file LaTeX finds: a stranger's thousands nested in
     # each other's names had each been tried, extension by extension.
