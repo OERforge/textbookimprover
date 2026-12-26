@@ -11800,6 +11800,12 @@ def check_filekinds():
         "page.html": heads["html"], "clip.mp4": heads["html"], "data.xyz": heads["elf"],
     }
     found = {name: filekinds.mismatch(write(name, data)) for name, data in files.items()}
+    lock = b"\x08Jo Smith".ljust(55, b"\0") + b"\x08\0" + "Jo Smith".encode("utf-16-le")
+    locks = {name: filekinds.lock_file(write(name, data)) for name, data in {
+        "~$apter-1.docx": lock.ljust(162, b"\0"), "~$deck.pptx": lock.ljust(165, b" "),
+        "~$empty.docx": b"", "chapter.docx": lock, "~$large.docx": lock.ljust(1025, b"\0"),
+        "~$zip.docx": heads["zip"] + b"\0" * 100, "~$page.docx": heads["html"],
+        "~$tool.docx": heads["elf"] + b"\0" * 100}.items()}
     said = filekinds.said("src/book/page.png", *found["page.png"])
     media = {kind: epubsource.sniff(heads[kind]) for kind in ("png", "jpeg", "gif", "webp",
                                                               "svg", "pdf", "html")}
@@ -11825,6 +11831,10 @@ def check_filekinds():
          "bytes, a deck, LaTeX beginning with %!TEX, a page, and a name the table doesn't know",
          lambda: not any(found[n] for n in ("real.png", "late.pdf", "deck.pptx", "book.tex",
                                             "page.html", "data.xyz")) or fail(str(found))),
+        ("the lock file Word or PowerPoint keeps beside one it has open is one, and one "
+         "without its name, larger, or of a kind that's known isn't",
+         lambda: [n for n, is_one in locks.items() if is_one]
+         == ["~$apter-1.docx", "~$deck.pptx", "~$empty.docx"] or fail(str(locks))),
         ("each is said by its name and its bytes",
          lambda: said == "src/book/page.png is named as a PNG picture, and its first bytes "
          "are a web page (HTML)" or fail(said)),

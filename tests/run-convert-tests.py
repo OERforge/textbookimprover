@@ -6858,7 +6858,9 @@ def case_kinds(work):
     text, and a Word file's own picture that's a web page, which the run
     extracts; a PNG named .jpg a page names is a naming slip, which stops
     the run without media.fix_names and is copied under its own kind's
-    extension with it."""
+    extension with it. A book open in Word and PowerPoint, their lock files
+    beside it, is built, and an empty Word file stops it, saying why it
+    may be."""
     def fail(message):
         raise AssertionError(message)
 
@@ -6893,6 +6895,17 @@ def case_kinds(work):
         for name, data in parts.items():
             copy.writestr(name, data)
     inner, inner_run, inner_said = project("inner", {"src/book/media-a.docx": held.getvalue()})
+    # What Word 2019 writes beside a document it has open: 162 bytes, the
+    # person's name twice.
+    lock = (b"\x08Jo Smith".ljust(55, b"\0") + b"\x08\0" + "Jo Smith".encode("utf-16-le")
+            ).ljust(162, b"\0")
+    with open(os.path.join(FIXTURES, "media-a.docx"), "rb") as fh:
+        whole = fh.read()
+    locked, locked_run, locked_said = project("locked", {
+        "src/book/media-a.docx": whole, "src/book/~$dia-a.docx": lock,
+        "src/book/assets/~$deck.pptx": lock, "src/book/assets/~$sheet.xlsx": lock})
+    hollow, hollow_run, hollow_said = project("hollow", {
+        "src/book/media-a.docx": whole, "src/book/two.docx": b""})
     png = b"\x89PNG\r\n\x1a\n" + bytes.fromhex(
         "0000000d4948445200000001000000010806000000"
         "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
@@ -6941,6 +6954,20 @@ def case_kinds(work):
          lambda: inner_run.returncode != 0 and "image1.png is named as a PNG picture, and its "
          "first bytes are a web page (HTML)." in inner_said and stopped in inner_said
          or fail(inner_said[-600:])),
+        ("a book open in Word is built, its lock file skipped and said, and PowerPoint's and "
+         "Excel's not warned of",
+         lambda: locked_run.returncode == 0
+         and "Skipping ~$dia-a.docx: Word lock file, not a document." in locked_said
+         and "~$deck" not in locked_said and "~$sheet" not in locked_said
+         and "WARNING: 1 of the part's files" not in locked_said
+         and os.path.isfile(os.path.join(locked, "output", "html", "media-a.html"))
+         or fail(locked_said[-600:])),
+        ("an empty Word file stops the run, which says why it may be",
+         lambda: hollow_run.returncode != 0 and "ERROR: src/book/two.docx is named as a Word "
+         "file, and it's empty, as a file on a cloud-synced drive (OneDrive, Google Drive, "
+         "Dropbox) can be until it's downloaded." in hollow_said and stopped in hollow_said
+         and not os.path.exists(os.path.join(hollow, "output", "html"))
+         or fail(hollow_said[-600:])),
         ("a PNG named .jpg that a page names is a naming slip, which stops the run without "
          "media.fix_names",
          lambda: slip_run.returncode != 0 and "ERROR: src/book/one.md names an image "

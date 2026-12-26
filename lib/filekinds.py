@@ -216,6 +216,20 @@ def mismatch(path):
     return found, role, kinds
 
 
+def lock_file(path):
+    """Whether path is the file Word, PowerPoint, or Excel keeps beside one
+    it has open, which says who has it: ~$ and that one's name, with its
+    extension, 162 or 165 bytes that begin with the length of a person's
+    name. By its size and its bytes as well as its name, so that a file of
+    any kind known here isn't taken for one."""
+    if not os.path.basename(path).startswith("~$"):
+        return False
+    try:
+        return os.path.getsize(path) <= 1024 and sniff(read_head(path) or b"") in (None, "empty")
+    except OSError:
+        return False
+
+
 def picture_slip(found, role):
     """Whether a mismatch is a picture of another kind under a picture's
     name: a naming slip, which a run warns of, not a disguise."""
@@ -240,6 +254,9 @@ def said(path, found, role, kinds, shown=None):
     name = shown or path
     what = NAMED.get(os.path.splitext(path)[1].lower()) \
         or " or ".join(WORDS.get(k, k) for k in kinds)
+    if found == "empty":
+        return (f"{name} is named as {what}, and it's empty, as a file on a cloud-synced drive "
+                "(OneDrive, Google Drive, Dropbox) can be until it's downloaded")
     return (f"{name} is named as {what}, and its first bytes are "
             f"{WORDS.get(found, found)}")
 

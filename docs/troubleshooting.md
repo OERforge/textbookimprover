@@ -14,7 +14,7 @@ A source at the top of a part's folder (`src/book/`, say) whose name begins with
 
 ## Converting on a cloud-synced drive
 
-A folder that Google Drive, OneDrive, or Dropbox syncs, reached from WSL under `/mnt/...`, can list a file whose contents haven't been downloaded yet. The run skips an empty `.docx` by name, saying that on a cloud-synced drive it's usually such a placeholder, and converts the book without that page, so look for the line. Such a drive can also be slow to show one program what another just wrote, and the symptoms are erratic: a run fails, the next run fails differently, the third succeeds. Version 0.1 checked each file it renamed and retried for that reason; the versions since write their files another way and have no such check.
+A folder that Google Drive, OneDrive, or Dropbox syncs, reached from WSL under `/mnt/...`, can list a file whose contents haven't been downloaded yet. An empty `.docx`, or any other source, picture, or medium that's empty, stops the run before anything is converted, which names it: open the file, or have the drive keep it on this computer, and run again. Such a drive can also be slow to show one program what another just wrote, and the symptoms are erratic: a run fails, the next run fails differently, the third succeeds. Version 0.1 checked each file it renamed and retried for that reason; the versions since write their files another way and have no such check.
 
 **Convert on the Linux filesystem** (a folder under your home directory, not `/mnt/...`) and copy the finished files back. A large book also converts noticeably faster there ([Installation](installation.md#on-windows-wsl-first)).
 
@@ -26,7 +26,7 @@ A folder that Google Drive, OneDrive, or Dropbox syncs, reached from WSL under `
 
 **`/usr/bin/env: 'python3\r': No such file or directory`** — the script has Windows line endings (CRLF), as a file saved by a Windows editor has, or one checked out by Git for Windows with `core.autocrlf` on, and it was run by its own name. `python3 $T/bin/convert.py` runs it all the same. To put the file right, `sed -i 's/\r$//' convert.py`, and `git config --global core.autocrlf input` keeps a later checkout as the repository has it.
 
-**`couldn't unpack docx container`** — Pandoc was given a file that isn't a Word file. Three kinds are skipped before Pandoc sees them, each with a line saying so: the lock file Word writes while a document is open (`~$Name.docx`), an empty file (often a cloud drive's placeholder), and a file that isn't a zip, as an older `.doc` renamed to `.docx` isn't. Anything else that reaches Pandoc and fails this way is damaged.
+**`couldn't unpack docx container`** — Pandoc was given a file that isn't a Word file. The lock file Word writes while a document is open (`~$Name.docx`) is skipped, with a line saying so. An empty file (often a cloud drive's placeholder) and a file that isn't a zip, as an older `.doc` renamed to `.docx` isn't, stop the run before Pandoc sees them, each named ([What a part reads](layout.md#what-a-part-reads)). Anything else that reaches Pandoc and fails this way is damaged.
 
 **`Stopping: N media reference(s) could not be resolved`** — a page shows an image that isn't on disk or isn't in a format the run can identify; `media-unresolved.csv` names each one. Usually it's an EMF or WMF, Word's own vector formats, which no browser shows: [replace it in Word or convert it](architecture.md#what-conversion-does-to-your-pages).
 

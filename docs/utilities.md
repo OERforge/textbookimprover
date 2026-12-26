@@ -119,7 +119,7 @@ Each `<w:del>` becomes ordinary runs with `<w:strike/>`, so the appearance is un
 
 ## Files that aren't documents
 
-A glob of `*.docx` picks up things that aren't documents, and both `convert.py` and `untrack-deletions.py` skip them by name with a message rather than failing:
+A glob of `*.docx` picks up things that aren't documents, and `untrack-deletions.py` skips them by name with a message rather than failing:
 
 | What | Why it appears |
 |---|---|
@@ -127,4 +127,4 @@ A glob of `*.docx` picks up things that aren't documents, and both `convert.py` 
 | Empty file | On a cloud-synced drive, usually a placeholder not yet downloaded. |
 | No `PK` signature | An older `.doc` renamed to `.docx`. Open it in Word and use Save As. |
 
-Skipping is per file, so one bad file no longer takes the whole run down.
+Skipping is per file, so one bad file doesn't take the rest down. `convert.py` skips the first and stops on the other two, naming each, since a book without one of its pages isn't what was asked for.

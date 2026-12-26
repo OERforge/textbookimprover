@@ -1605,7 +1605,7 @@ def report_active_content(base, part):
         for name in sorted(names):
             path = os.path.join(root, name)
             if stamps.skipped(name) or os.path.islink(path) or not os.path.isfile(path) \
-                    or not activecontent.checked(name, path):
+                    or not activecontent.checked(name, path) or filekinds.lock_file(path):
                 continue
             found = activecontent.check(path)
             if not found:
@@ -6171,14 +6171,16 @@ def check_kinds(base):
     picture, a medium, or a source that's another kind of file stops the
     run, with no way past; a picture of another kind is a naming slip
     where a page names it. Dot names are passed over, as the part's
-    reading passes over them."""
+    reading passes over them, and so is the lock file of a document open
+    in Word (filekinds.lock_file)."""
     project = P(base)
     folder = project.sources()
     paths = []
     for top, folders, files in os.walk(folder):
         folders[:] = sorted(f for f in folders if not f.startswith(".")
                             and not os.path.islink(os.path.join(top, f)))
-        paths += [os.path.join(top, n) for n in sorted(files) if not n.startswith(".")]
+        paths += [path for path in (os.path.join(top, n) for n in sorted(files)
+                                    if not n.startswith(".")) if not filekinds.lock_file(path)]
     # A picture of another kind is a naming slip where a page names it
     # (portable_media_paths), and nothing opens one no page names.
     stops, _slips = kind_problems(paths, lambda path: f"src/{PART}/"
