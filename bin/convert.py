@@ -6999,53 +6999,79 @@ def license_inlines(entry):
     return out
 
 
-def other_parts_names(base):
-    """{part: the names its sources give its pages, or None where its folder
-    holds nothing}, for each other part a run builds that takes the
-    project's licenses, having none of its own. Names alone: a source's
-    without its extension, wherever it is in the part, since a LaTeX book's
-    chapters are in folders. What a page is cut into isn't among them."""
+def source_names(base, part):
+    """{name: the file that gives it, by its path from the part's folder},
+    for the names a part's sources give its pages, or None where its folder
+    holds nothing. Names alone: a source's without its extension, wherever
+    it is in the part, since a LaTeX book's chapters are in folders. What a
+    page is cut into isn't among them, and a file a run reads no page from
+    is (one in a folder of a book that isn't LaTeX's, a deck beside a
+    book's pages, a file LaTeX reads by \\input): they're what a page
+    could be named for, and not the part's pages."""
     from names import safe_stem
     endings = SOURCE_EXTENSIONS + DECK_EXTENSIONS + OTHER_DECK_EXTENSIONS + (".tex",)
-    out = {}
-    for part, kind in project_parts(base)[0].items():
-        if part == PART or kind == "files" or part_setting(base, part, "licenses") is not None:
-            continue
-        found, holds = set(), False
-        for _here, folders, files in os.walk(P(base).sources(part)):
-            folders[:] = [name for name in folders if not name.startswith(".")]
-            holds = holds or bool(files)
-            for name in files:
-                stem, ending = os.path.splitext(name)
-                if ending.lower() in endings:
-                    found.update((stem, safe_stem(stem)))
-        out[part] = found if holds else None
-    return out
+    top = P(base).sources(part)
+    found, holds = {}, False
+    for here, folders, files in os.walk(top):
+        folders[:] = sorted(name for name in folders if not name.startswith("."))
+        holds = holds or bool(files)
+        for name in sorted(files):
+            stem, ending = os.path.splitext(name)
+            if ending.lower() in endings:
+                path = os.path.relpath(os.path.join(here, name), top)
+                for one in (stem, safe_stem(stem)):
+                    found.setdefault(one, path)
+    return found if holds else None
+
+
+def other_parts_names(base):
+    """{part: the names its sources give its pages (source_names), or None
+    where its folder holds nothing}, for each other part that takes the
+    project's licenses, having none of its own."""
+    return {part: source_names(base, part)
+            for part, kind in project_parts(base)[0].items()
+            if part != PART and kind != "files"
+            and part_setting(base, part, "licenses") is None}
 
 
 def left_to_other_parts(base, entries, missing):
     """Of the project's licenses entries that name no page of this part
     (missing, each by its place), those that name another's: ({place: the
     parts whose pages it names}, the other parts it was looked for in, as
-    other_parts_names gives them). A part's run reads the project's entries
-    where it has none of its own, so in a project of two books an entry for
-    a page of one stopped the other's run. Such an entry is the other
-    part's, whose run stops where its pages, as they're built, have no such
-    page: so an entry that names nothing still stops a run. A piece's name
-    (ch03--intro) is looked for by its page's."""
+    other_parts_names gives them, {place: the files of this part's own it
+    names}). A part's run reads the project's entries where it has none of
+    its own, so in a project of two books an entry for a page of one
+    stopped the other's run. Such an entry is the other part's, whose run
+    stops where its pages, as they're built, have no such page. A piece's
+    name (ch03--intro) is looked for by its page's.
+
+    Another part's pages are known here by its files' names alone
+    (source_names), and so are this part's to the others' runs. So an entry
+    that names a file of this part's own is never left: where each of two
+    parts held a file by a name that was a page of neither, each run left
+    the entry to the other, neither stopped, and no page had the credit
+    (measured, 2026-12-25). With that, an entry that names no page of any
+    part a run builds stops one of their runs. It stops this one too where
+    an entry for another part's page names a file here as well, which lists
+    of the parts' own tell apart."""
     import licenses
     if part_setting(base, PART, "licenses") is not None:
-        return {}, {}
+        return {}, {}, {}
     others = other_parts_names(base)
-    left = {}
+    here = source_names(base, PART) or {}
+    left, own = {}, {}
     for index in missing:
         named = entries[index - 1]["pages"]
         entry = {"pages": named + [n.split("--")[0] for n in named if n.find("--") > 0]}
+        files = sorted({path for name, path in here.items() if licenses.names(entry, name)})
+        if files:
+            own[index] = files
+            continue
         found = [part for part, names in others.items()
                  if any(licenses.names(entry, name) for name in names or ())]
         if found:
             left[index] = found
-    return left, others
+    return left, others, own
 
 
 def add_license_statements(project, pages, decks=False):
@@ -7059,7 +7085,8 @@ def add_license_statements(project, pages, decks=False):
     page are named by that page too (licenses.applied). An entry
     that names none of the pages stops the run, a page left without the
     credit its license asks for being worse than no build, but one of the
-    project's that names another part's (left_to_other_parts). Returns the
+    project's that names another part's and no file of this one's
+    (left_to_other_parts). Returns the
     pages given one, and what to say of such an entry and of the pieces an
     entry doesn't hold for (pieces_said)."""
     import licenses
@@ -7069,7 +7096,8 @@ def add_license_statements(project, pages, decks=False):
     stems = [os.path.basename(p)[:-len(INTERMEDIATE)] for p in pages]
     sources = page_sources(pages)
     missing = licenses.unmatched(entries, stems, sources)
-    left, others = left_to_other_parts(PART_BASE, entries, missing) if missing else ({}, {})
+    left, others, own = left_to_other_parts(PART_BASE, entries, missing) if missing \
+        else ({}, {}, {})
     said = []
     if missing:
         import people
@@ -7079,18 +7107,32 @@ def add_license_statements(project, pages, decks=False):
                     f"({', '.join(entries[index - 1]['pages'])})")
         lost = [index for index in missing if index not in left]
         if lost:
+            plain = [index for index in lost if index not in own]
             die("ERROR: " + "; ".join(
-                f"{people.entry('licenses', index)} names no page of this part "
-                f"({', '.join(entries[index - 1]['pages'])})" for index in lost)
+                [f"{people.entry('licenses', index)} names no page of this part "
+                 f"({', '.join(entries[index - 1]['pages'])}), but a file of the part's ("
+                 + ", ".join(own[index][:3]) + (", ..." if len(own[index]) > 3 else "")
+                 + "), so it isn't left to another part" for index in lost if index in own]
+                + [f"{people.entry('licenses', index)} names no page of this part "
+                   f"({', '.join(entries[index - 1]['pages'])})" for index in plain])
                 + (", nor of another that takes the project's licenses ("
                    + ", ".join(part + (", which holds nothing yet" if names is None else "")
-                               for part, names in others.items()) + ")" if others else "")
+                               for part, names in others.items()) + ")"
+                   if others and plain else "")
                 + ". A page is named as the run names it (its file's name without "
                 "the extension, what's cut from it with it, or a piece's own, ch03--intro), "
-                "or by a pattern (ch03-*).")
+                "or by a pattern (ch03-*)."
+                + (" An entry for another part's page that names a file here as well is kept "
+                   "from this part by lists of the parts' own (project.parts."
+                   f"{PART}.licenses), read in place of the project's."
+                   if any(index in own for index in lost) else ""))
+        built = set(targets_parts(PART_BASE, DEFAULT_PART))
         for index, parts in left.items():
+            unbuilt = [part for part in parts if part not in built]
             said.append(f"NOTE: {called(index)} names no page of the part {PART}, and is left "
-                        f"to {licenses.names_joined(parts)}, whose page it names.")
+                        f"to {licenses.names_joined(parts)}, whose page it names."
+                        + (f" No target builds {licenses.names_joined(unbuilt)}, so no run "
+                           "checks that it's a page there." if unbuilt else ""))
     known = set(stems)
     order = [stem for stem in flatten_pages(unsaid_tree(project, pages)[0]) if stem in known]
     order += sorted(known - set(order))

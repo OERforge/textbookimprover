@@ -8265,8 +8265,11 @@ def case_two_books_licenses(work):
     entry's sentence; an entry that names no page of either stops both,
     naming the other part looked in; one whose page is in a part with a
     list of its own stops the part that reads it, since the other never
-    does; and a part's upstream file is unpacked before the first part is
-    built, so its pages are there to be named."""
+    does; a part's upstream file is unpacked before the first part is
+    built, so its pages are there to be named; an entry that names a file
+    of the part's own, and no page of it, is never left to another part,
+    so one that names such a file in each of two parts stops both; and one
+    left to a part no target builds is said to be checked by no run."""
     def fail(message):
         raise AssertionError(message)
 
@@ -8331,6 +8334,22 @@ def case_two_books_licenses(work):
                    "    workbook: {kind: book, from: upstream/workbook.zip}\n")
     os.makedirs(os.path.join(gone, "src", "workbook"))
     gone_run = build(gone)
+
+    def put(folder, path):
+        os.makedirs(os.path.dirname(os.path.join(folder, path)), exist_ok=True)
+        with open(os.path.join(folder, path), "w", encoding="utf-8") as fh:
+            fh.write("# Notes\n\nText.\n")
+    # A file by one name in each part, in a folder, where a run reads no
+    # page: each part's run knows the other's pages by its files' names.
+    both = project("both", ["one", "ex-1", "notes"], books)
+    put(both, "src/book/extra/notes.md")
+    put(both, "src/workbook/extra/notes.md")
+    both_run = build(both)
+    # An entry for the workbook's page, where the book has a file by its name.
+    shared = project("shared", ["one", "ex-1"], books)
+    put(shared, "src/book/extra/ex-1.md")
+    shared_run = build(shared)
+    unbuilt_run = build(project("unbuilt", ["one", "ex-1"], books, targets="\n"))
     left = "names no page of the part {}, and is left to {}, whose page it names."
     return [
         ("an entry for a page of each of two books builds both, each page with its own "
@@ -8372,6 +8391,27 @@ def case_two_books_licenses(work):
         ("one whose upstream file isn't there stops, and the first is built",
          lambda: gone_run[0] != 0 and gone_run[1].count("which isn't there") == 1
          and credits(gone, "html") == {"one.html": ["Work 1"]} or fail(gone_run[1][-800:])),
+        ("an entry that names a file of each of two parts, and a page of neither, stops both, "
+         "each naming its own file, and is left by neither",
+         lambda: both_run[0] != 0 and both_run[1].count(
+             "licenses' third entry names no page of this part (notes), but a file of the "
+             "part's (extra/notes.md), so it isn't left to another part. A page") == 2
+         and "third entry (notes)" not in both_run[1] or fail(both_run[1][-1200:])),
+        ("one for a page of the other that names a file of this part's too stops this part, "
+         "naming the lists that tell them apart, and the other is built with its credit",
+         lambda: shared_run[0] != 0 and shared_run[1].count(
+             "licenses' second entry names no page of this part (ex-1), but a file of the "
+             "part's (extra/ex-1.md), so it isn't left to another part.") == 1
+         and "(project.parts.book.licenses), read in place of the project's." in shared_run[1]
+         and credits(shared, "html") == {}
+         and credits(shared, "wb") == {"ex-1.html": ["Work 2"]}
+         or fail(shared_run[1][-1200:])),
+        ("one left to a part no target builds says that no run checks it there, and one left "
+         "to a part a target builds doesn't",
+         lambda: unbuilt_run[0] == 0 and "(ex-1) " + left.format("book", "workbook")
+         + " No target builds workbook, so no run checks that it's a page there."
+         in unbuilt_run[1] and "No target builds" not in each_run[1] + piece_run[1]
+         or fail(unbuilt_run[1][-800:] + each_run[1][-800:])),
     ]
 
 
