@@ -35463,28 +35463,37 @@ def check_playwright_env():
 
     def never_by_name():
         """~/venv, whose python3 writes down every start of it, to be asked
-        what it has too: said with what to do, by the module and by a
-        program, and started by neither; and used once that's done."""
+        what it has too: said with the two ways to have one used, by the
+        module and by a program, and started by neither; an environment
+        made anew at the place used, ~/venv still not started; and ~/venv
+        used once the line's link is made."""
         homes()
         script(os.path.join(common, "bin", "python3"),
                f"#!/bin/sh\necho started >> {shlex.quote(log)}\necho '{both}'\n")
         run_module = [sys.executable, hides, os.path.join(lib, "playwrightenv.py")]
         alone, by_program = started(run_module), restarted()
         said = alone[1].strip()
-        way = said.partition("say so once: ")[2]
+        first, _, way = said.partition(") or link it there, once: ")
         off = started(run_module, TEXTBOOKIMPROVER_VENV="")
         had = started(run_module, HAS_PLAYWRIGHT="1")
+        environment(documented, both)
+        anew = started(run_module)
+        shutil.rmtree(documented)
         # The line as it's given, by a person whose umask lets no group
         # write: one whose group is shared and may is told so afterward.
         subprocess.run(["sh", "-c", f"umask 022 && {way}"], env=dict(os.environ, HOME=home),
                        check=True)
         after = started(run_module)
         return (alone[0] == 0 and said.startswith("NOTE: ~/venv isn't used, or started, ")
+                and first.endswith(f"either make one anew at {playwrightenv.PLACE} "
+                                   "(docs/installation.md, Optional: Playwright and its Chromium")
+                and way == f"mkdir -p ~/.local/opt && ln -s ~/venv {playwrightenv.PLACE}"
                 and "\n" not in said and alone[2] == by_program[2] == []
                 and by_program[:2] == (0, f"{said}\nwent on \n")
                 and off == had == (0, "", [])
+                and anew == (0, documented + "\n", [])
                 and after == (0, documented + "\n", ["started"])
-                or fail(repr((alone, by_program, off, had, after))))
+                or fail(repr((alone, by_program, off, had, anew, after))))
 
     def passes_over():
         got = []
@@ -35761,8 +35770,9 @@ def check_playwright_env():
     return [
         ("the one in ~/.local/opt is found where Python has no Playwright, and none where it has "
          "it or TEXTBOOKIMPROVER_VENV is set to nothing", finds),
-        ("~/venv is never started, to be asked what it has either, and is said with how to say "
-         "it's one's own, which has it used", never_by_name),
+        ("~/venv is never started, to be asked what it has either, and is said with the two "
+         "ways to have one used, anew at the place or by a link there, each of which does",
+         never_by_name),
         ("the place with no Python in it, a folder or a link to nothing, is said as that, and "
          "a ~/venv beside it isn't started or said", no_python),
         ("where the home folder isn't known, no folder named ~ in the working folder is looked "

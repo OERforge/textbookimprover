@@ -22,7 +22,9 @@ reads its packages under ~/.local/lib). ~/venv, a common name, says
 nothing of the kind: an archive extracted in the home folder can hold a
 venv/ beside its book, and a repository can be named venv. So one there
 is never started, not to be asked what it has either. The person is told
-how to say once that it's theirs: a link to it at PLACE.
+the two ways to have theirs used, each done once: an environment made
+anew at PLACE, as the installation page has it, or a link to theirs
+there.
 
 One found is used only if it holds Playwright, PyYAML, which a run can't
 start without, and each other of PACKAGES that this Python has, since a
@@ -342,8 +344,9 @@ def find(given=(), notes=None):
         if os.path.lexists(python_in(os.path.expanduser(COMMON))):
             notes.append(f"NOTE: {COMMON} isn't used, or started, since a book from elsewhere can "
                          "hold a folder of that name. If it's the virtual environment you made "
-                         f"for Playwright, say so once: mkdir -p {os.path.dirname(PLACE)} && "
-                         f"ln -s {COMMON} {PLACE}")
+                         f"for Playwright, either make one anew at {PLACE} (docs/installation.md, "
+                         "Optional: Playwright and its Chromium) or link it there, once: "
+                         f"mkdir -p {os.path.dirname(PLACE)} && ln -s {COMMON} {PLACE}")
         return None, None
     why = unfit(folder, given)
     if why is None:
