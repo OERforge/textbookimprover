@@ -8414,25 +8414,20 @@ def check_import_cuts():
             out += [{"t": "Str", "c": word}, {"t": "Space"}]
         return out[:-1]
 
-    def raw(text, kind="RawBlock", form="html"):
-        return {"t": kind, "c": [form, text]}
-    tagged = [
-        {"t": "Header", "c": [1, ["", [], []], words("Three")]},
-        raw("<h2>"), {"t": "Plain", "c": words("Photos")}, raw("</h2>"),
-        {"t": "Div", "c": [["", [], []], [
-            raw('<H3 class="x">'),
-            {"t": "Plain", "c": words("The") + [{"t": "Space"}, {"t": "Emph", "c": words("big")},
-                                                raw(" &amp; ", "RawInline")] + words("day")},
-            raw("</H3>\n<p>")]]},
-        {"t": "Para", "c": words("Not", "a", "heading.")},
-        raw("<section><h2>Whole</h2><h2>Second <b>one</b></h2></section>"),
-        raw("\\section{No}<h2>No</h2>", form="latex")]
-    headings = list(ip._headings(tagged))
-    with open(os.path.join(top, "conversion.yaml"), "w", encoding="utf-8") as fh:
-        fh.write("targets:\n  html: {format: html, pages: {split_level: 2}}\n")
+    def heading(level, *said):
+        return {"t": "Header", "c": [level, ["", [], []], words(*said)]}
+    held = [
+        heading(1, "Three"), heading(2, "Other"), heading(2), heading(2, " "),
+        {"t": "RawBlock", "c": ["html", "<h2>Tagged</h2>"]},
+        {"t": "Div", "c": [["", [], []], [heading(2, "Inside")]]},
+        {"t": "BlockQuote", "c": [heading(2, "Quoted")]},
+        heading(3, "Photos"),
+        {"t": "Header", "c": [2, ["", [], []], words("Pen") + [{"t": "LineBreak"}, {
+            "t": "Image", "c": [["", [], []], words("big", "drawings"), ["a.png", ""]]}]]}]
+    headings = [[text for _, text in ip._headings(held, inside)]
+                for inside in ((), ("Div",), None)]
     read = ip.Cuts(top, "book", types.SimpleNamespace(pages={"ch3": None, "ch5": None}),
-                   {"ch3": [{"blocks": tagged}]})
-    unclosed = [raw("<h2>")] + [{"t": "Para", "c": words("w")}, raw("<h2")] * 100000
+                   {"ch3": [{"blocks": held}]})
     with open(os.path.join(top, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html: {format: html, pages: {split_level: many}}\n")
 
@@ -8462,14 +8457,18 @@ def check_import_cuts():
          lambda: timed(lambda: (cuts.owner(long_name), cuts.unknown(long_name),
                                 cuts.unknown("scarcity"), cuts.unknown("ch3--a")), 2)
          == (None, True, False, False)),
-        ("a heading written as HTML in a page is one, as a run makes it, its words without "
-         "their tags, and one in a block of LaTeX isn't",
-         lambda: headings == [(1, "Three"), (2, "Photos"), (3, "The big & day"), (2, "Whole"),
-                              (2, "Second one")]
-         and read.named("*--photos", "ch3") and read.named("*--second-one", "ch3")
-         and not read.named("*--no", "ch3") or fail(repr(headings))),
-        ("one whose tag is never closed, read once",
-         lambda: timed(lambda: list(ip._headings(unclosed)), 4) == []),
+        ("a document's headings that have words, its own, those in a div too, and those in "
+         "any block, a line break a space and a picture its alt text; raw HTML is none",
+         lambda: headings == [["Three", "Other", "Photos", "Pen big drawings"],
+                              ["Three", "Other", "Inside", "Photos", "Pen big drawings"],
+                              ["Three", "Other", "Inside", "Quoted", "Photos",
+                               "Pen big drawings"]] or fail(repr(headings))),
+        ("a piece's name may have the heading above it, the page's own, or the div's, "
+         "never an empty one's",
+         lambda: {"ch3--other--photos", "ch3--inside--photos", "ch3--quoted",
+                  "ch3--pen-big-drawings"} <= read.made["ch3"]
+         and not any("part" in name or "tagged" in name for name in read.made["ch3"])
+         or fail(repr(sorted(read.made["ch3"])))),
         ("a pattern that takes in no page, no piece that can be told, and begins with no "
          "page's name is said to be met by nothing; a name isn't a pattern",
          lambda: [read.unmet(p) for p in ("*--nowhere", "ch9*", "*--photos", "ch*", "ch5--p*",

@@ -1929,6 +1929,94 @@ def case_import_piece_licenses(work):
     ]
 
 
+def case_import_piece_names(work):
+    """What import-pages.py takes the other book's pages to be cut into,
+    for a licenses: entry whose pattern names a piece by its heading:
+    every piece that book's own run makes, its name with the heading above
+    it among them, and none for a heading no run cuts at. A Markdown page
+    and an HTML one, with headings in HTML: with a line break or a picture
+    in it, in a comment, a script, or a quotation, never closed, and empty."""
+    import types
+    import importpages
+    import sandbox
+    parent = "## Real\n\nx\n\n### Photos\n\nx\n\n## Other\n\nx\n\n%s\n\n### Photos\n\nx\n"
+    shapes = {
+        "closed": "<h2>Pen<br>drawings</h2>\n\nx\n\n## Ink<br>drawings\n\nx\n",
+        "picture": '<h2><img src="a.svg" alt="Maps"> of Ohio</h2>\n\nx\n',
+        "comment": parent % "<!-- <h2>Old</h2> -->",
+        "script": parent % "<script>var a = '<h2>Old</h2>';</script>",
+        "unclosed": parent % "<h2>Old\n\nx",
+        "quoted": parent % "> <h2>Quoted</h2>",
+        "fenced": parent % "::: {.a}\n## Fenced\n:::",
+        "empty": parent % "## <span></span>"}
+    other, stems = os.path.join(work, "names-other"), list(shapes) + ["page"]
+    about = ("project:\n  identifier: org.example.%s\n  title: %s\n  version: \"1.0\"\n"
+             "  description: A book.\n  authors: [%s]\n  license: CC-BY-4.0\n")
+    targets = "targets:\n  html: {format: html, pages: {split_level: 3}}\n"
+    write(os.path.join(other, "project.yaml"), about % ("other", "Other", "Dee Third"))
+    write(os.path.join(other, "conversion.yaml"), targets)
+    for name, text in shapes.items():
+        write(os.path.join(other, "src", "book", name + ".md"), "# T\n\nOpening.\n\n" + text)
+    write(os.path.join(other, "src", "book", "page.html"),
+          "<!DOCTYPE html><html lang=\"en\"><head><title>T</title></head><body><h1>T</h1>"
+          "<p>x</p><h2>Real</h2><p>x</p><h3>Pen<br>drawings</h3><p>x</p><section><h2>Other</h2>"
+          "<p>x</p></section><!-- <h2>Old</h2> --><div><h2>Boxed</h2></div><section><h3>Pen<br>"
+          "drawings</h3><p>x</p></section></body></html>")
+    write(os.path.join(other, "src", "book", "a.svg"),
+          '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><path d="M0 0h9"/></svg>\n')
+    built = run("convert.py", "-d", other, "--quick", env=epoch_env())
+    folder = os.path.join(other, "output", "html")
+    cut = {n[:-5] for n in os.listdir(folder) if n.endswith(".html")} \
+        if os.path.isdir(folder) else set()
+    boxed = sandbox.available()[0]
+    held, pages = importpages.CONFINED, types.SimpleNamespace(pages=dict.fromkeys(stems))
+    importpages.confine(bool(boxed))
+    try:
+        made = importpages.Cuts(other, "book", pages, {
+            stem: [importpages.read_as_cut(os.path.join(other, "src", "book", stem + ext), ext)]
+            for stem in stems for ext in [".html" if stem == "page" else ".md"]}).made
+    finally:
+        importpages.CONFINED = held
+    known = set().union(*made.values())
+
+    def taken(name, pattern, page):
+        into = os.path.join(work, "names-" + name)
+        write(os.path.join(into, "project.yaml"), about % ("mine", "Mine", "Ann Lee"))
+        write(os.path.join(into, "conversion.yaml"), targets)
+        write(os.path.join(into, "src", "book", "intro.md"), "# Intro\n\nHi.\n")
+        write(os.path.join(other, "project.yaml"), about % ("other", "Other", "Dee Third")
+              + "  licenses:\n    - {pages: ['%s'], title: Photos, author: Lou Fourth, "
+                "license: CC-BY-ND-4.0}\n" % pattern)
+        done = run("import-pages.py", other, "-d", into, "--prefix", "ot", "--pages", page,
+                   *([] if boxed else ["--no-sandbox"]))
+        came = [n for n in os.listdir(os.path.join(into, "src", "book")) if n.startswith("ot-")]
+        return done.returncode, came, done.stdout + done.stderr
+    refused = [(p, taken(f"nd{n}", p, page)) for n, (p, page) in enumerate((
+        ("*--other--photos", "comment"), ("*--pen-drawings", "closed"),
+        ("*--ink-drawings", "closed"), ("*--maps-of-ohio", "picture"),
+        ("*--other--pen*", "page")))]
+    old = taken("old", "*--old", "comment")
+    return [
+        ("every piece the other book's run makes is known to the import by its name",
+         lambda: built.returncode == 0 and len(cut & {
+             "closed--pen-drawings", "closed--ink-drawings", "picture--maps-of-ohio",
+             "page--other--pen-drawings", *(f"{n}--other--photos" for n in shapes
+                                     if n not in ("closed", "picture"))}) == 10
+         and cut - set(stems) <= known
+         or fail(repr(sorted(cut - set(stems) - known)) + built.stderr[-1500:])),
+        ("a heading in a comment or a script, one never closed, and an empty one are none",
+         lambda: not [n for n in known if "old" in n or "part" in n]
+         or fail(repr(sorted(known)))),
+        ("a page with such a piece under NoDerivatives refused, naming the piece",
+         lambda: all(code != 0 and not came and f"what's cut from it ({p})" in said
+                     for p, (code, came, said) in refused)
+         or fail("".join(said for _, (_, _, said) in refused))),
+        ("a pattern that only a heading in a comment would meet is said to name nothing",
+         lambda: old[0] == 0 and old[1] == ["ot-comment.md"]
+         and "entries name *--old, no page" in old[2] or fail(old[2])),
+    ]
+
+
 def case_toc_stub(work):
     """pack-project.py --toc-stub: a stub of the outline a build ordered
     pages by, packed in its place, checked by its own hash in the shared
@@ -4745,6 +4833,7 @@ CASES = [
     ("merge", case_merge),
     ("import", case_import),
     ("an import and the licenses of what's cut from a page", case_import_piece_licenses),
+    ("an import and the names of what's cut from a page", case_import_piece_names),
     ("a repository's layout from a folder, in an import and a merge",
      case_repository_from_a_folder),
     ("merge trust", case_merge_trust),

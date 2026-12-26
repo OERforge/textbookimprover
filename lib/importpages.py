@@ -109,6 +109,10 @@ MARKDOWN_READER = os.path.join(ROOT, "bin", "markdown-reader.lua")
 MESSAGES = os.path.join(ROOT, "bin", "messages.lua")
 # How each kind of page is read, as a run reads it.
 READERS = {".md": MARKDOWN_READER, ".html": "html+raw_html", ".docx": "docx"}
+# The filters a run reads each with, which make its raw HTML what a run
+# cuts, or drop it (read_as_cut).
+HTML_FILTERS = {ext: [os.path.join(ROOT, "bin", name) for name in names] for ext, names in (
+    (".md", ("markdown-html.lua",)), (".html", ("html-raw.lua", "html-source.lua")))}
 REFUSED_KINDS = {".tex": "a LaTeX source", ".adoc": "an AsciiDoc source",
                  ".asciidoc": "an AsciiDoc source"}
 SOURCE_EXTENSIONS = tuple(READERS) + tuple(REFUSED_KINDS)
@@ -536,10 +540,10 @@ def pandoc_problem():
 
 
 def _pandoc_readable(pandoc):
-    """What Pandoc reads beside the system's: its own folder and the run's
-    Markdown reader, by sandbox.apart_shown's rules."""
+    """What Pandoc reads beside the system's: its own folder, the run's
+    Markdown reader, and HTML_FILTERS, by sandbox.apart_shown's rules."""
     return sandbox.apart_shown([os.path.dirname(os.path.realpath(pandoc)), MARKDOWN_READER,
-                                MESSAGES])
+                                MESSAGES, *(f for names in HTML_FILTERS.values() for f in names)])
 
 
 def read_json(path, ext):
@@ -550,6 +554,15 @@ def read_json(path, ext):
     writable, besides the system's, its own folder, and the reader; with
     no network; under the import's limits. Raises Stop."""
     return _read_sandboxed(path, "page" + ext, lambda page: ["-f", READERS[ext], page])
+
+
+def read_as_cut(path, ext):
+    """A Markdown or HTML page as read_json reads it, with a run's own
+    filters over its HTML, for the headings a run finds in it: <h2> with
+    its end tag a heading, its <br> a space and its picture its alt text;
+    one in a comment or a script, or with no end tag, none. Raises Stop."""
+    return _read_sandboxed(path, "page" + ext, lambda page: [
+        "-f", READERS[ext], *("--lua-filter=" + name for name in HTML_FILTERS[ext]), page])
 
 
 def read_metadata_json(path):
@@ -1463,8 +1476,20 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
                                  "read a file, whatever is refused" if trust == "yes" else
                                  f"taken at --trust-latex {trust}: on the layout list or a "
                                  "formula's environment"))
+    # What a page is cut into is asked of its headings where an entry's
+    # pattern may take in a piece by its name (Cuts.made).
+    patterns = any(_wild(p) for entry in theirs.project.get("licenses") or []
+                   if isinstance(entry, dict) for p in _patterns(entry))
     read = collections.defaultdict(list)
     for rel, doc in texts.items():
+        ext = posixpath.splitext(rel)[1].lower()
+        if patterns and ext in HTML_FILTERS:
+            try:
+                doc = read_as_cut(os.path.join(src_folder, *rel.split("/")), ext)
+            except Stop as error:
+                out.refused.append((rel, f"its headings can't be read, as a run reads them: "
+                                         f"{error}"))
+                continue
         read[names_for[rel]].append(doc)
     # With the other book's targets unread, its headings would be taken
     # for no pieces, and a pattern for a piece under a NoDerivatives
@@ -1574,9 +1599,9 @@ class Cuts:
     page-names.csv, and its headings say: levels, its targets' (0 where
     one cuts none); renamed, {page: the names page-names.csv gives its
     pieces}; and made, {page: the names its headings could give}, for the
-    pages read (docs, {page: its document and its variants'}), every
-    heading's at whatever level, since what a run's filter does to a level
-    isn't known here."""
+    pages read (docs, {page: its document and its variants', each as
+    read_as_cut reads it}), every heading's at whatever level, since what
+    a run's filter does to a level isn't known here."""
 
     def __init__(self, top, part, pages, docs, must=False):
         self.pages = pages
@@ -1605,17 +1630,23 @@ class Cuts:
 
     @staticmethod
     def _made(stem, doc):
-        apart, seen, out, stack = bookcontents.PIECE_SEPARATOR, collections.Counter(), set(), []
-        for level, text in _headings(doc.get("blocks")):
-            slug = bookcontents.slugify(text) or "part"
-            while stack and stack[-1][0] >= level:
-                stack.pop()
-            for name in [stem + apart + slug] + [stem + apart + above + apart + slug
-                                                 for _, above in stack[-1:]]:
-                seen[name] += 1
-                # One name again is numbered from 2.
-                out.add(name if seen[name] == 1 else f"{name}-{seen[name]}")
-            stack.append((level, slug))
+        apart, out = bookcontents.PIECE_SEPARATOR, set()
+        # A piece may have the name of the heading above it in its own, and
+        # only one a run cuts at is above it: a page's own headings, or in
+        # a deck those in a div too. The last, a heading in anything, is
+        # for one a run's filter brings out (a layout table's).
+        for inside in ((), ("Div",), None):
+            seen, stack = collections.Counter(), []
+            for level, text in _headings(doc.get("blocks"), inside):
+                slug = bookcontents.slugify(text) or "part"
+                while stack and stack[-1][0] >= level:
+                    stack.pop()
+                for name in [stem + apart + slug] + [stem + apart + above + apart + slug
+                                                     for _, above in stack[-1:]]:
+                    seen[name] += 1
+                    # One name again is numbered from 2.
+                    out.add(name if seen[name] == 1 else f"{name}-{seen[name]}")
+                stack.append((level, slug))
         return out
 
     def owner(self, name):
@@ -1656,39 +1687,21 @@ class Cuts:
 
 
 # A heading's tags, in HTML written as itself in a page.
-HEADING_TAG = re.compile(r"<(/?)h([1-6])\b[^<>]*>", re.I)
-
-
-def _headings(node, tagged=None):
-    """(level, text) of each heading of a document's, in order, in a
-    division or not, those written as HTML among them (<h2>Photos</h2> in
-    a Markdown page), which a run makes headings and cuts at. tagged: the
-    level and the words so far of one whose tag is open."""
-    tagged = [] if tagged is None else tagged
+def _headings(node, inside=None):
+    """(level, text) of each heading of a document's that has words, in
+    order: a run cuts at no other, nor names a piece for one. inside: the
+    kinds of block looked for one in, every kind for None."""
     if isinstance(node, dict):
         if node.get("t") == "Header":
-            yield node["c"][0], "".join(_heading_words(node["c"][2]))
-        elif raw_html(node):
-            text, at = str(node["c"][1]), 0
-            for tag in HEADING_TAG.finditer(text):
-                if tagged:
-                    tagged.append(html.unescape(re.sub(r"<[^<>]*>", "", text[at:tag.start()])))
-                    yield tagged[0], " ".join("".join(tagged[1:]).split())
-                    tagged.clear()
-                if not tag.group(1):
-                    tagged.append(int(tag.group(2)))
-                at = tag.end()
-            if tagged:
-                tagged.append(html.unescape(re.sub(r"<[^<>]*>", "", text[at:])))
-        elif tagged and node.get("t") in ("Str", "Space", "SoftBreak", "LineBreak", "Code",
-                                          "Math", "Note"):
-            tagged.extend(_heading_words(node))
-        else:
+            text = " ".join("".join(_heading_words(node["c"][2])).split())
+            if text:
+                yield node["c"][0], text
+        elif inside is None or node.get("t") in inside:
             for value in node.values():
-                yield from _headings(value, tagged)
+                yield from _headings(value, inside)
     elif isinstance(node, list):
         for value in node:
-            yield from _headings(value, tagged)
+            yield from _headings(value, inside)
 
 
 def _heading_words(node):
