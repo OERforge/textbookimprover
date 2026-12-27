@@ -74,6 +74,7 @@ PLEX_FILES = ",".join(PLEX_SERIF["mainfontoptions"])
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
 import laidout  # noqa: E402
+import sandboxsaid  # noqa: E402
 
 ONE_PIXEL = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2"
@@ -155,10 +156,12 @@ def read(out, *names):
 
 def unpack(repo, out, *extra):
     part = () if "--part" in extra else ("--part", "book")
-    return subprocess.run(["python3", os.path.join(BIN, "unpack-cnx.py"),
-                           repo, "-o", out, "--offline", *part, *extra],
-                          capture_output=True, text=True,
-                          stdin=subprocess.DEVNULL)
+    # The unpacker is in its own sandbox, and what it says of that first
+    # is taken out of what's read here (sandboxsaid).
+    return sandboxsaid.without(subprocess.run(
+        ["python3", os.path.join(BIN, "unpack-cnx.py"),
+         repo, "-o", out, "--offline", *part, *extra],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL))
 
 
 def report_of(out):

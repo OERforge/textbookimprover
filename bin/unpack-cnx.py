@@ -90,6 +90,7 @@ try:
     from cnx.exercises import Bank, cache_named, default_cache
     from cnx.repo import Repo
     from cnx.unpack import unpack
+    import unpacking
     from unpacking import Placed, add_part_option
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
@@ -173,10 +174,30 @@ def main():
     args = parser.parse_args()
     # Run by hand, the limits a run gives its programs, before anything is
     # read: what it's given may be anyone's (lib/limits.py).
-    limits.by_hand(args, by_run=args.from_run, undone="Nothing was unpacked.")
+    limits.by_hand(args, by_run=args.from_run, inside=unpacking.started_inside(args),
+                   undone="Nothing was unpacked.")
     if args.offline and args.update_exercises:
         parser.error("--update-exercises asks the bank, which --offline "
                      "doesn't: give one or the other")
+    # Read in a sandbox, by hand and in a run (unpacking.confined), where
+    # nothing is asked of the network and the project's folder is named: a
+    # run gives both. Listing a repository's books writes nothing.
+    outside = None
+    if not args.list:
+        if not args.offline:
+            # Not "exercise bank": the suites count the warnings of it.
+            outside = ("it fetches the book's exercises from OpenStax as it unpacks, and a "
+                       "sandbox has no network. With --offline, which takes them from the "
+                       "cache alone, it's unpacked in one.")
+        elif not args.output:
+            outside = ("the project's folder is named after the book, which is read first. "
+                       "Name it with -o to unpack in a sandbox.")
+    cache = args.exercises_cache or default_cache()
+    code = unpacking.confined(__file__, args, [args.repository],
+                              None if args.list else args.output,
+                              also=[cache] if os.path.isdir(cache) else [], outside=outside)
+    if code is not None:
+        return code
     try:
         repo = Repo(args.repository)
     except ValueError as exc:

@@ -68,6 +68,7 @@ try:
     import yaml
     import filekinds
     import limits
+    import unpacking
     from names import cut_stem, safe_stem, told_apart
     from oerconfig import safe_load
     import bags
@@ -274,7 +275,8 @@ def main():
     args = parser.parse_args()
     # Run by hand, the limits a run gives its programs, before anything is
     # read: what it's given may be anyone's (lib/limits.py).
-    limits.by_hand(args, by_run=args.from_run, undone="Nothing was unpacked.")
+    limits.by_hand(args, by_run=args.from_run, inside=unpacking.started_inside(args),
+                   undone="Nothing was unpacked.")
     src, out = os.path.abspath(args.source), args.output
     if not os.path.isdir(src):
         sys.exit(f"{args.source} isn't a folder: a Jekyll site's sources are one.")
@@ -282,6 +284,10 @@ def main():
         sys.exit(f"{args.source}'s _config.yml is a link, which could lead to "
                  "a file that isn't the site's. Put the file itself there. "
                  "Nothing was unpacked.")
+    # Read in a sandbox, by hand and in a run (unpacking.confined).
+    code = unpacking.confined(__file__, args, [args.source], out)
+    if code is not None:
+        return code
     config = {}
     if os.path.isfile(os.path.join(src, "_config.yml")):
         try:

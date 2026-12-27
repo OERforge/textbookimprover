@@ -1330,6 +1330,159 @@ def build_by_hand(base, script, arguments, args, paths=(), also=(), say=None, pa
                environment_inside, shown_paths)
 
 
+# -- an unpacker ---------------------------------------------------------------
+
+PR_SET_PDEATHSIG = 1
+
+
+def _end_with_parent():
+    """In a child, before its program starts (a preexec_fn): have the
+    kernel kill it when the process that started it ends, however that
+    ends, as bubblewrap's --die-with-parent has it. Under Landlock the
+    unpacker inside is this process's own child in a session of its own,
+    and one whose starter was killed outright went on writing the part's
+    sources with nothing waiting for it."""
+    ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+
+
+def unpacker_shown(given, also=(), home=None):
+    """(paths, left) for an unpacker started again inside its sandbox
+    (unpack_inside): the real paths it's shown read-only besides /usr and
+    /etc's, which are TextbookImprover's folder, this Python's, the
+    programs' on the path (Pandoc's), given, the files and folders it's
+    to read, and also (a cache it reads); and those of given that can't
+    be shown, by the rules shown() keeps: the root, the home folder or a
+    folder holding it, whose binding would undo the empty home folder, and
+    a temporary folder others write in or one holding it. A path of
+    TextbookImprover's own that can't be shown is left out without a
+    word, as a run's is said by the run."""
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    temporary = projectpaths.shared_temporary_folders()
+
+    def unfit(path):
+        return path == os.sep or _under(home, path) or any(_under(t, path) for t in temporary)
+    paths, left = [], []
+    for path in [os.path.realpath(p) for p in given]:
+        if not os.path.exists(path):
+            continue
+        if unfit(path) or _under(path, "/proc") or _under(path, "/dev"):
+            left.append(path)
+        elif path not in paths and not _under(path, "/usr"):
+            paths.append(path)
+    for path in [OWN] + python_folders() + program_folders() \
+            + [os.path.realpath(p) for p in also]:
+        if not os.path.exists(path) or _under(path, "/usr") or _under(path, "/etc") \
+                or _under(path, "/proc") or _under(path, "/dev") or unfit(path):
+            continue
+        if path not in paths:
+            paths.append(path)
+    paths = [p for p in paths if not any(q != p and _under(p, q) for q in paths)]
+    return sorted(paths), sorted(set(left))
+
+
+def unpack_inside(kind, command, out, paths, named=()):
+    """Run command, an unpacker started again (a list), inside the sandbox
+    kind, in the folder this process is in, and wait: its exit code.
+    Inside it sees the system's programs and paths (unpacker_shown's),
+    read-only; it can write out, the project's folder, which is there
+    (None for an unpacker that writes nothing), and a temporary folder of
+    its own that's gone when it ends, and nothing else; and it has no
+    network (under Landlock, from its version 4). named: (name, real
+    path) for each file or folder the command names by a path that goes
+    through a link, which bubblewrap shows under that name too, since the
+    links of the folders above aren't inside. The environment is the kept
+    one (kept_environment), with the limits' own variables, which a run
+    gave the unpacker, and INSIDE.
+
+    As a run's (run): a session of its own, so the unpacker can't type
+    into the terminal and a Ctrl-C there reaches this process alone,
+    which stops what it started; under Landlock what the unpacker leaves
+    behind is ended with it. Where this process is killed outright, the
+    unpacker inside is too, by bubblewrap or by the kernel
+    (_end_with_parent)."""
+    import limits
+    out = os.path.realpath(out) if out else None
+    cwd = os.getcwd()
+    home = os.path.realpath(os.path.expanduser("~"))
+    env = kept_environment()
+    for name in ("GHCRTS", limits.TIME_VARIABLE, "XDG_CACHE_HOME"):
+        if os.environ.get(name):
+            env[name] = os.environ[name]
+    env[INSIDE] = kind
+    work = projectpaths.mkdtemp(prefix="textbookimprover-unpack-")
+    try:
+        if kind == "bwrap":
+            uid, gid = os.getuid(), os.getgid()
+            files = {"passwd": f"person:x:{uid}:{gid}::{home}:/bin/sh\n",
+                     "group": f"person:x:{gid}:\n",
+                     "hosts": "127.0.0.1 localhost\n::1 localhost\n"}
+            args = [shutil.which("bwrap"), "--unshare-all", "--die-with-parent",
+                    "--new-session", "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr"] \
+                + system_links()
+            for path in etc_shown():
+                args += ["--ro-bind", path, path]
+            for name, text in files.items():
+                path = os.path.join(work, name)
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                args += ["--ro-bind", path, os.path.join("/etc", name)]
+            args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run"]
+            # The home folder empty and writable, before anything under it
+            # is shown; and the folder the unpacker starts in, empty where
+            # nothing shown is there, so that a path it was given from
+            # there leads where it led.
+            if not _under(home, "/tmp") and home != os.sep:
+                args += ["--tmpfs", home]
+            if cwd != os.sep and not _under(cwd, "/usr"):
+                args += ["--dir", cwd]
+            for path in sorted(paths, key=lambda p: p.count(os.sep)):
+                args += ["--ro-bind", path, path]
+            for link, said in python_links():
+                if any(_under(link, top) for top in ("/tmp", "/run", home)) \
+                        and not any(_under(link, shown) for shown in paths):
+                    args += ["--symlink", said, link]
+            if out:
+                args += ["--bind", out, out]
+            for name, real in named:
+                args += ["--bind" if out and _under(real, out) else "--ro-bind", real, name]
+            args += ["--chdir", cwd]
+            env.pop("TMPDIR", None)
+            process = subprocess.Popen(args + list(command), env=env, start_new_session=True)
+            try:
+                return process.wait()
+            except KeyboardInterrupt:
+                stop(process, kind)
+                raise
+        scratch = os.path.join(work, "tmp")
+        os.makedirs(scratch)
+        env["TMPDIR"] = scratch
+        readable = ["/usr", "/proc"] + [os.path.join(os.sep, n) for n in TOP_SYSTEM] \
+            + etc_shown() + ["/etc/passwd", "/etc/group", "/etc/hosts", "/dev/urandom",
+                             "/dev/random"] + [p for p in VAR_READ if os.path.exists(p)] \
+            + list(paths)
+        writable = ([out] if out else []) + [scratch, "/dev/null", "/dev/zero", "/dev/full",
+                                             "/dev/tty"]
+        env[SHOWN_VARIABLE] = json.dumps(readable + writable)
+        before = set(_descendants(os.getpid()))
+        reaping = subreaper(True)
+        try:
+            process = subprocess.Popen(
+                command, env=env, start_new_session=True,
+                preexec_fn=lambda: (_end_with_parent(), landlock_restrict(readable, writable)))
+            try:
+                return process.wait()
+            except KeyboardInterrupt:
+                stop(process, kind)
+                raise
+            finally:
+                end_left(spare=before)
+        finally:
+            if reaping:
+                subreaper(False)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 # -- running inside -----------------------------------------------------------
 
 def run(kind, command, base, environment_inside, paths, sockets=()):

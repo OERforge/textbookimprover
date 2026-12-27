@@ -21947,6 +21947,289 @@ def check_settings_tags():
     ]
 
 
+def check_unpackers_confined():
+    """An unpacker does its work in a sandbox, by hand and as a run starts
+    it (unpacking.confined, sandbox.unpack_inside): it starts itself again
+    inside, where it's shown what it was given and the system's programs,
+    can write the project's folder and nothing else, and has no network.
+    It read what may be anyone's with Python's and libxml2's parsers in no
+    sandbox at all, a run unpacking a part before it starts its own.
+
+    Each unpacker here runs with a few lines on Python's path (a
+    sitecustomize) that, in the unpacker inside and nowhere else, try
+    what the sandbox is to refuse, on dummy files, and print what came of
+    it: a file beside the project read, written, and its folder listed, a
+    file of the system's that no sandbox shows read, a connection to a
+    listener on this machine, and the file it was given read. bubblewrap
+    shows no such file or folder at all, and Landlock refuses each."""
+    import oerconfig
+    import sandbox
+    import sandboxsaid
+    kind, why = sandbox.available()
+    if kind is None:
+        return [(f"an unpacker in its sandbox  (skipped: no sandbox can be had here: {why})",
+                 lambda: True)]
+    work = scratch("unpackers-confined-")
+    probe, outside = os.path.join(work, "probe"), os.path.join(work, "outside")
+    for folder in (probe, outside, os.path.join(work, "real")):
+        os.makedirs(folder)
+    secret = os.path.join(outside, "secret.txt")
+    with open(secret, "w", encoding="utf-8") as fh:
+        fh.write("a dummy secret\n")
+    small_epub(os.path.join(work, "book.epub"))
+    small_epub(os.path.join(work, "real", "linked.epub"))
+    os.symlink("real", os.path.join(work, "by-link"))
+    # A file of the system's that no sandbox shows, where this machine has
+    # one this process can read: the scratch folder is in a temporary
+    # folder, which bubblewrap makes empty whatever else it showed.
+    shown_etc = sandbox.etc_shown()
+    system = next((path for path in ("/etc/hostname", "/etc/fstab", "/etc/services",
+                                     "/etc/environment", "/etc/machine-id", "/etc/shells")
+                   if os.path.isfile(path) and os.access(path, os.R_OK)
+                   and path not in shown_etc), "")
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    atexit.register(listener.close)
+    with open(os.path.join(probe, "sitecustomize.py"), "w", encoding="utf-8") as fh:
+        fh.write(
+            "import json, os, socket, sys\n"
+            "def tried(work):\n"
+            "    try:\n"
+            "        work()\n"
+            "        return 'done'\n"
+            "    except Exception as why:\n"
+            "        return type(why).__name__\n"
+            "def connect():\n"
+            "    socket.create_connection(('127.0.0.1', %d), timeout=3).close()\n"
+            "if os.environ.get('TEXTBOOKIMPROVER_SANDBOX'):\n"
+            "    secret, given, system = %r, %r, %r\n"
+            "    held = os.path.exists(os.path.join(os.path.dirname(__file__), 'hold'))\n"
+            "    print('PROBE ' + json.dumps({\n"
+            "        'read': tried(lambda: open(secret).read()),\n"
+            "        'write': tried(lambda: open(secret + '.new', 'w').write('x')),\n"
+            "        'list': tried(lambda: os.listdir(os.path.dirname(secret))),\n"
+            "        'tcp': tried(connect),\n"
+            "        'given': tried(lambda: open(given, 'rb').read(4)),\n"
+            "        'system': tried(lambda: open(system or secret, 'rb').read(4)),\n"
+            "        'limits': os.environ.get('GHCRTS', '')}, sort_keys=True), file=sys.stderr,\n"
+            "          flush=True)\n"
+            "    if held:\n"
+            "        import time\n"
+            "        time.sleep(60)\n"
+            % (listener.getsockname()[1], secret, os.path.join(work, "book.epub"), system))
+    import limits
+    environment = {name: value for name, value in os.environ.items()
+                   if name not in (limits.TIME_VARIABLE, "GHCRTS", sandbox.INSIDE)}
+    environment["PYTHONPATH"] = os.pathsep.join(
+        [probe] + [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p])
+
+    def tool(name, *arguments, env=None):
+        done = subprocess.run([sys.executable, os.path.join(ROOT, "bin", name + ".py"),
+                               *arguments], cwd=work, env=env or environment,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        probes = [json.loads(line[6:]) for line in done.stderr.splitlines()
+                  if line.startswith("PROBE ")]
+        return done.returncode, probes, done.stderr, done.stdout
+
+    def held(got):
+        """One unpacker inside, and what it tried refused."""
+        if len(got[1]) != 1:
+            return False
+        tried = got[1][0]
+        return tried["read"] != "done" and tried["write"] != "done" and tried["list"] != "done" \
+            and tried["given"] == "done" and tried["system"] != "done" \
+            and (tried["tcp"] != "done" or not sandbox.no_network(kind))
+
+    def pages(folder):
+        sources = os.path.join(work, folder, "src", "book")
+        return sorted(os.listdir(sources)) if os.path.isdir(sources) else None
+    said = "Unpacking in a sandbox (bubblewrap)" if kind == "bwrap" \
+        else "this unpacking is sandboxed with Landlock"
+    by_hand = tool("unpack-epub", "book.epub", "-o", "by-hand")
+    without = tool("unpack-epub", "book.epub", "-o", "without", "--no-sandbox")
+    as_run = tool("unpack-epub", "book.epub", "-o", "as-run", "--from-run",
+                  env=dict(environment, GHCRTS="-M512m"))
+    run_without = tool("unpack-epub", "book.epub", "-o", "run-without", "--from-run",
+                       "--no-sandbox")
+    claimed = tool("unpack-epub", "book.epub", "-o", "claimed", "--inside")
+    # Asked before a run that has the variable itself: there the few lines
+    # try the same in the unpacker outside too, which nothing holds.
+    written_outside = os.path.exists(secret + ".new")
+    said_inside = tool("unpack-epub", "book.epub", "-o", "said-inside",
+                       env=dict(environment, **{sandbox.INSIDE: kind}))
+    if os.path.exists(secret + ".new"):
+        os.remove(secret + ".new")
+    gone = tool("unpack-epub", "gone.epub", "-o", "gone-out")
+    linked = tool("unpack-epub", os.path.join("by-link", "linked.epub"), "-o",
+                  os.path.join("by-link", "out"))
+    # The other unpackers, each on something small: a cartridge that isn't
+    # there, a folder of one saved page, and a Jekyll site of one page.
+    for folder, name, page in (("saved", "index.html", "<!DOCTYPE html><html lang='en'><head>"
+                                "<title>One</title></head><body><h1>One</h1><p>Dummy words."
+                                "</p></body></html>\n"),
+                               ("jekyll", "index.md", "---\ntitle: One\n---\n\n# One\n\n"
+                                "Dummy words.\n")):
+        os.makedirs(os.path.join(work, folder))
+        with open(os.path.join(work, folder, name), "w", encoding="utf-8") as fh:
+            fh.write(page)
+    others = {"cartridge": tool("unpack-cartridge", "gone.imscc", "-o", "of-cartridge"),
+              "site": tool("unpack-site", "saved", "-o", "of-site"),
+              "jekyll": tool("unpack-jekyll", "jekyll", "-o", "of-jekyll")}
+    # A home folder that's a site's folder too: it can't be shown.
+    home = os.path.join(work, "home")
+    os.makedirs(home)
+    with open(os.path.join(home, "index.md"), "w", encoding="utf-8") as fh:
+        fh.write("---\ntitle: One\n---\n\n# One\n\nDummy words.\n")
+    at_home = tool("unpack-jekyll", "home", "-o", "from-home",
+                   env=dict(environment, HOME=home))
+    # The CNX unpacker asks the exercise bank unless it's told not to, and
+    # names the project's folder after the book unless it's given one.
+    bank = tool("unpack-cnx", "gone-repository", "-o", "cnx-bank")
+    unnamed = tool("unpack-cnx", "gone-repository", "--offline")
+    offline = tool("unpack-cnx", "gone-repository", "-o", "cnx-offline", "--offline")
+    listed = tool("unpack-cnx", "gone-repository", "--list")
+    left = sorted(name for name in os.listdir(work)
+                  if name in ("gone-out", "from-home", "cnx-bank", "cnx-offline"))
+    # An unpacker killed outright while the one inside is at work, which
+    # the few lines hold there for a minute where a file says so: what's
+    # left of the one inside two seconds on, by its command line.
+    with open(os.path.join(probe, "hold"), "w", encoding="utf-8") as fh:
+        fh.write("hold\n")
+    killed = subprocess.Popen(
+        [sys.executable, os.path.join(ROOT, "bin", "unpack-epub.py"), "book.epub", "-o",
+         "killed-out"], cwd=work, env=environment, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    began = ""
+    while "PROBE " not in began:
+        line = killed.stderr.readline()
+        if not line:
+            break
+        began += line
+
+    def inside_still():
+        found = []
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                with open(f"/proc/{name}/cmdline", "rb") as fh:
+                    command = fh.read().split(b"\0")
+            except OSError:
+                continue
+            if b"--inside" in command and b"killed-out" in command:
+                found.append(int(name))
+        return found
+    during = inside_still()
+    killed.kill()
+    killed.wait()
+    killed.stderr.close()
+    time.sleep(2)
+    after = inside_still()
+    for pid in after:
+        os.kill(pid, signal.SIGKILL)
+    os.remove(os.path.join(probe, "hold"))
+    shown, kept_out = sandbox.unpacker_shown(
+        [os.path.join(work, "book.epub"), os.path.join(work, "gone.epub"), home], home=home)
+    sources = {}
+    for name in ("unpack-epub", "unpack-cartridge", "unpack-jekyll", "unpack-site", "unpack-cnx",
+                 "convert"):
+        with open(os.path.join(ROOT, "bin", name + ".py"), encoding="utf-8") as fh:
+            sources[name] = fh.read()
+    refused = [(unpacker, option) for unpacker in oerconfig.UNPACKERS
+               for option in ("--no-sandbox", "--inside")
+               if not any("doesn't take here" in problem for problem in oerconfig.from_problems(
+                   {"file": "upstream/given", "unpacker": unpacker, "options": [option]},
+                   "project.parts.book.from"))]
+    return [
+        ("run by hand, an unpacker says it unpacks in a sandbox and does: inside, a file "
+         "beside the project isn't read or written, its folder isn't listed, nothing on this "
+         "machine is connected to, what it was given is read, and the book is unpacked",
+         lambda: by_hand[0] == 0 and said in by_hand[2] and held(by_hand)
+         and pages("by-hand") == ["big.png", "one.html", "two.html"]
+         and not written_outside or fail(repr(by_hand[:3]))),
+        ("with --no-sandbox it's warned of, and unpacked here; what either says of the "
+         "sandbox is what the suites take out of an unpacker's words (sandboxsaid), and "
+         "nothing else is",
+         lambda: without[0] == 0 and without[1] == []
+         and "WARNING: --no-sandbox: this unpacking isn't sandboxed" in without[2]
+         and sandboxsaid.text(without[2]) == ""
+         and sandboxsaid.text(by_hand[2]).startswith("PROBE ")
+         and sandboxsaid.text(by_hand[2]).count("\n") == 1
+         and sandboxsaid.text("gone.epub can't be read.\n") == "gone.epub can't be read.\n"
+         and pages("without") == ["big.png", "one.html", "two.html"] or fail(repr(without[:3]))),
+        ("started as a run starts it, it's inside the same sandbox and says nothing of it, "
+         "with the limits' own variable the run gave it; with the --no-sandbox a run without "
+         "one gives it, it's unpacked here, with no warning of its own",
+         lambda: as_run[0] == 0 and held(as_run) and said not in as_run[2]
+         and as_run[1][0]["limits"] == "-M512m"
+         and "WARNING" not in as_run[2] and run_without[0] == 0 and run_without[1] == []
+         and "WARNING" not in run_without[2] or fail(repr((as_run[:3], run_without[:3])))),
+        ("--inside given by hand, or the sandbox's own variable set, isn't believed: the "
+         "unpacker starts a sandbox all the same, the one it started alone held",
+         lambda: claimed[0] == 0 and held(claimed) and said in claimed[2]
+         and said_inside[0] == 0 and said in said_inside[2] and len(said_inside[1]) == 2
+         and said_inside[1][0]["read"] == "done" and held((0, said_inside[1][1:]))
+         or fail(repr((claimed[:3], said_inside[:3])))),
+        ("a package that isn't there is said by the unpacker inside, and the project's "
+         "folder made for it is taken away again",
+         lambda: gone[0] != 0 and len(gone[1]) == 1
+         and "gone.epub can't be read" in gone[2] and "Traceback" not in gone[2]
+         and "gone-out" not in left or fail(repr((gone[:3], left)))),
+        ("the cartridge, site, and Jekyll unpackers are each inside one too, the first for "
+         "a package that isn't there, the others unpacking a page",
+         lambda: all(len(got[1]) == 1 and got[1][0]["read"] != "done"
+                     and got[1][0]["write"] != "done" and said in got[2]
+                     and "Traceback" not in got[2] for got in others.values())
+         and others["cartridge"][0] != 0 and others["site"][0] == 0 and others["jekyll"][0] == 0
+         and os.path.isdir(os.path.join(work, "of-site", "src", "book"))
+         and os.path.isfile(os.path.join(work, "of-jekyll", "src", "book", "index.md"))
+         and not os.path.exists(os.path.join(work, "of-cartridge"))
+         or fail(repr({name: got[:3] for name, got in others.items()}))),
+        ("a package and a project's folder named through a link are found inside",
+         lambda: linked[0] == 0 and len(linked[1]) == 1
+         and sorted(os.listdir(os.path.join(work, "real", "out", "src", "book")))
+         == ["big.png", "one.html", "two.html"] or fail(repr(linked[:3]))),
+        ("a folder that can't be shown, the home folder, stops the unpacker with a line, "
+         "nothing unpacked",
+         lambda: at_home[0] != 0 and at_home[1] == [] and "Traceback" not in at_home[2]
+         and "can't be shown to the unpacker in its sandbox: it's your home folder, or holds "
+         "it." in at_home[2] and "from-home" not in left or fail(repr((at_home[:3], left)))),
+        ("the CNX unpacker is inside where it's told --offline and the project's folder, and "
+         "to list a repository's books; where it would fetch exercises as it unpacks, or name "
+         "the folder after the book, it says why it isn't",
+         lambda: len(offline[1]) == 1 and len(listed[1]) == 1 and bank[1] == []
+         and unnamed[1] == []
+         and "NOTE: this unpacking isn't sandboxed: it fetches the book's exercises from "
+         "OpenStax as it unpacks" in bank[2]
+         and "NOTE: this unpacking isn't sandboxed: the project's folder is named after the "
+         "book" in unnamed[2]
+         and not any("Traceback" in got[2] for got in (bank, unnamed, offline, listed))
+         and "cnx-bank" not in left and "cnx-offline" not in left
+         or fail(repr((bank[:3], unnamed[:3], offline[:3], listed[:3], left)))),
+        ("an unpacker killed outright takes the one inside with it",
+         lambda: "PROBE " in began and len(during) >= 1 and after == []
+         or fail(repr((began[-200:], during, after)))),
+        ("what's shown inside is what was given and is there, TextbookImprover's folder, and "
+         "Python's; a home folder given is kept out and said",
+         lambda: os.path.realpath(os.path.join(work, "book.epub")) in shown
+         and any(os.path.realpath(ROOT) == path or os.path.realpath(ROOT).startswith(path + os.sep)
+                 for path in shown)
+         and not any("gone.epub" in path for path in shown)
+         and kept_out == [os.path.realpath(home)] or fail(repr((shown, kept_out)))),
+        ("each of the five unpackers starts itself inside once, before it reads what it's "
+         "given, and tells the limits it's inside; convert.py gives each it starts "
+         "--no-sandbox where the run has none; and a part's from options can give an unpacker "
+         "neither --no-sandbox nor --inside",
+         lambda: all(sources[name].count("unpacking.confined(__file__, args, ") == 1
+                     and "inside=unpacking.started_inside(args)" in sources[name]
+                     for name in sources if name != "convert")
+         and sources["convert"].count('"--from-run", *UNPACK_ARGS]') == 2
+         and 'UNPACK_ARGS[:] = ["--no-sandbox"] if args.no_sandbox else []' in sources["convert"]
+         and not refused or fail(repr(refused))),
+    ]
+
+
 def check_groups_listed():
     """Every group of checks a suite defines is one it runs: a function
     named check_ or case_ at a suite's top that nothing in its file names
@@ -38248,6 +38531,8 @@ GROUPS = [
     ("a project's settings file that's a pipe, said before a run or a builder opens it",
      check_settings_not_files),
     ("a limit a program reaches, said in a line that names it", check_limit_reached),
+    ("an unpacker does its work in a sandbox, by hand and as a run starts it",
+     check_unpackers_confined),
     ("a settings file's tag that its value doesn't fit, refused as YAML", check_settings_tags),
     ("each suite runs every group of checks it defines", check_groups_listed),
     ("a settings file nested past what the settings need refused in time",

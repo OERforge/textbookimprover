@@ -51,6 +51,7 @@ ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin")
 sys.path.insert(0, HERE)
 import laidout  # noqa: E402
+import sandboxsaid  # noqa: E402
 
 # The project an unpacker made of a folder: where its pages, its report,
 # and a run's outputs are.
@@ -912,8 +913,11 @@ def tool(name, *arguments):
     # The suites run convert.py outside the sandbox, whose own cases are
     # convert's case_sandbox and case_sandbox_shown, and the unit suite's check_sandbox.
     extra = ["--no-sandbox"] if name == "convert.py" else []
-    return subprocess.run(["python3", os.path.join(BIN, name), *extra, *arguments],
-                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    # An unpacker is in its own sandbox, and what it says of that first is
+    # taken out of what's read here (sandboxsaid).
+    return sandboxsaid.without(subprocess.run(
+        ["python3", os.path.join(BIN, name), *extra, *arguments],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL))
 
 
 def listing(folder):

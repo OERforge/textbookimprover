@@ -51,6 +51,7 @@ try:
     import bags
     import filekinds
     import limits
+    import unpacking
     import epubsource
     from unpacking import (SETTINGS_NAME, Placed, add_part_option, contents_tree,
                            lost_pages, note_unread, outside_part, project_yaml, say_lost,
@@ -97,12 +98,17 @@ def main():
     args = parser.parse_args()
     # Run by hand, the limits a run gives its programs, before anything is
     # read: what it's given may be anyone's (lib/limits.py).
-    limits.by_hand(args, by_run=args.from_run, undone="Nothing was unpacked.")
+    limits.by_hand(args, by_run=args.from_run, inside=unpacking.started_inside(args),
+                   undone="Nothing was unpacked.")
     out = args.output or os.path.splitext(os.path.basename(args.epub))[0]
     # A pipe opens, and never ends where nobody writes to it.
     why = filekinds.special(args.epub)
     if why:
         sys.exit(f"{args.epub} can't be read as an EPUB: {why}. Nothing was unpacked.")
+    # Read in a sandbox, by hand and in a run (unpacking.confined).
+    code = unpacking.confined(__file__, args, [args.epub], out)
+    if code is not None:
+        return code
     problem = zip_problem(args.epub)
     if problem:
         sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")

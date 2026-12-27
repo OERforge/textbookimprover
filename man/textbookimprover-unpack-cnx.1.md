@@ -81,6 +81,10 @@ Run by itself, the program holds itself and the programs it starts to the limits
 
   How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
 
+- **--no-sandbox**
+
+  Unpack without the sandbox (bubblewrap, or Landlock) that keeps the unpacker and the programs it starts to what it's given and the project's folder, with no network; for a book you trust, on a machine where neither works.
+
 - **--part** _NAME_
 
   The part of the project to write (default: book). -o names the project's folder: the sources go to src/NAME/, a drafted sidecar to sidecars/NAME/, the report to output/reports/NAME/, and project.yaml to the top, with the file this was unpacked from as the part's from.

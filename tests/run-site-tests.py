@@ -54,6 +54,7 @@ BIN = os.path.join(ROOT, "bin")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
 import laidout  # noqa: E402
+import sandboxsaid  # noqa: E402
 
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2"
@@ -217,9 +218,12 @@ def read(out, *names):
 
 
 def unpack(inputs, out, *extra):
-    return subprocess.run(["python3", os.path.join(BIN, "unpack-site.py")]
-                          + inputs + ["-o", out, "--part", "book"] + list(extra),
-                          capture_output=True, text=True)
+    # The unpacker is in its own sandbox, and what it says of that first
+    # is taken out of what's read here (sandboxsaid).
+    return sandboxsaid.without(subprocess.run(
+        ["python3", os.path.join(BIN, "unpack-site.py")]
+        + inputs + ["-o", out, "--part", "book"] + list(extra),
+        capture_output=True, text=True))
 
 
 def report(out):
@@ -625,8 +629,12 @@ def case_warc_limits(work):
         return "read"
 
     def unpacked(path, out):
+        # In this process, whose limits are lowered here, so without the
+        # sandbox the unpacker would start itself again in, its warning of
+        # that unheard.
         saved = sys.argv, sys.stderr, sys.stdout
-        sys.argv = ["unpack-site.py", path, "-o", out, "--part", "book"]
+        sys.argv = ["unpack-site.py", path, "-o", out, "--part", "book", "--no-sandbox"]
+        sys.stderr = io.StringIO()
         try:
             runpy.run_path(os.path.join(BIN, "unpack-site.py"), run_name="__main__")
         except SystemExit as exc:

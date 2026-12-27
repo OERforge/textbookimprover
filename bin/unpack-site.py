@@ -54,6 +54,7 @@ try:
     import bags
     import filekinds
     import limits
+    import unpacking
     import htmlparse as hp
     import mathjaxtex
     import pagestyles
@@ -202,7 +203,8 @@ def main():
     args = parser.parse_args()
     # Run by hand, the limits a run gives its programs, before anything is
     # read: what it's given may be anyone's (lib/limits.py).
-    limits.by_hand(args, by_run=args.from_run, undone="Nothing was unpacked.")
+    limits.by_hand(args, by_run=args.from_run, inside=unpacking.started_inside(args),
+                   undone="Nothing was unpacked.")
     out = args.output
     options = ((["--whole-pages"] if args.whole_pages else [])
                + ([f"--profile={args.profile}"] if args.profile else [])
@@ -217,6 +219,11 @@ def main():
             else "there's no such file or folder")
         if why:
             sys.exit(f"{given} can't be unpacked: {why}. Nothing was unpacked.")
+    # Read in a sandbox, by hand and in a run (unpacking.confined).
+    code = unpacking.confined(__file__, args, args.inputs, out)
+    if code is not None:
+        return code
+    for given in args.inputs:
         # A WACZ is a zip, whose entries are checked before a member is read.
         problem = zip_problem(given) if os.path.isfile(given) else None
         if problem:

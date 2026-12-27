@@ -1971,7 +1971,7 @@ def run_unpacker(base, part, upstream, into=None):
                 shutil.move(sources, saved)
                 done = subprocess.run(
                     [sys.executable, os.path.join(HERE, UNPACKER_SCRIPTS["site"]), saved]
-                    + options + ["-o", project, "--part", part, "--from-run"],
+                    + options + ["-o", project, "--part", part, "--from-run", *UNPACK_ARGS],
                     capture_output=True, text=True, stdin=subprocess.DEVNULL)
             finally:
                 shutil.rmtree(held, ignore_errors=True)
@@ -2006,7 +2006,7 @@ def run_unpacker(base, part, upstream, into=None):
     # The run's own options last, where no option of the part's can come
     # after them and name another folder to write.
     command = [sys.executable, os.path.join(HERE, UNPACKER_SCRIPTS[unpacker]), real] \
-        + options + ["-o", project, "--part", part, "--from-run"]
+        + options + ["-o", project, "--part", part, "--from-run", *UNPACK_ARGS]
     if unpacker == "cnx":
         # A run asks nothing of the network: the exercises come from the
         # cache, as far as it has them, and none is asked for again.
@@ -3212,6 +3212,10 @@ PART_ARGS = []
 # Whether this run is of a part no target names, which is unpacked and
 # checked, the target it would have on its own implied, nothing built.
 UNTARGETED = False
+# For an unpacker the run starts: --no-sandbox where the run has none, since
+# an unpacker reads a part's upstream file in a sandbox of its own, before
+# the run starts its own (unpacking.confined).
+UNPACK_ARGS = []
 # For a builder the run starts, in a run that builds each target beside
 # its folder: build it there too.
 BESIDE_ARGS = []
@@ -11739,6 +11743,9 @@ def main():
     for line in [] if again or args.locked else settled.lines():
         say(line)
     LATEXMKRC = args.trust_latexmkrc
+    # An unpacker the run starts goes without its own sandbox where the run
+    # goes without one (--no-sandbox, or a preset's).
+    UNPACK_ARGS[:] = ["--no-sandbox"] if args.no_sandbox else []
     TRUST = args.trust_latex
     TRUST_SAID = settled.named(args, "trust_latex")
     TRUST_RECORD = {"level": TRUST, "preset": settled.preset,

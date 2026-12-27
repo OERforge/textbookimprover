@@ -413,6 +413,94 @@ def take_out():
             "report or a copy in upstream/, is left.")
 
 
+def started_inside(args):
+    """Whether this unpacker is the one it started again inside its
+    sandbox (confined): given --inside, and inside one, as the sandbox
+    itself shows (sandbox.within). --inside alone, given by hand, isn't."""
+    import sandbox
+    return bool(getattr(args, "inside", False)) and sandbox.within() is not None
+
+
+def confined(script, args, given, out, also=(), outside=None):
+    """An unpacker reads what may be anyone's with Python's and libxml2's
+    parsers, and starts Pandoc on it, so it does its work in a sandbox, by
+    hand and in a run, which unpacks a part before it starts its own:
+    having read its options and nothing of what it's given, it starts
+    itself again inside (sandbox.unpack_inside), where it sees the
+    system's programs, TextbookImprover, and given (the files and folders
+    it's to read, and also, a cache), read-only, can write out, the
+    project's folder, and nothing else, and has no network. Returns the
+    exit code of the unpacker inside, or None to go on here: inside
+    already, its own sandbox or a run's; given --no-sandbox, which a run
+    without one gives it; or outside, a sentence on why this unpacking
+    can't be made inside, which is said. Where no sandbox can be had it
+    stops, as a run does. out is made where it isn't there, since the
+    sandbox shows a folder that is, and taken away again where the
+    unpacker inside left it empty; None is an unpacker that writes
+    nothing."""
+    import sandbox
+    if sandbox.within() is not None:
+        if started_inside(args):
+            # Under Landlock, the programs it starts see no /proc.
+            sandbox.narrow_started()
+        return None
+    by_hand = not args.from_run
+    if args.no_sandbox:
+        if by_hand:
+            print("WARNING: --no-sandbox: this unpacking isn't sandboxed, so what it reads can "
+                  "make the programs that read it open any file you can, write where you "
+                  "can, and reach the network, where one of them has a fault. Use it only "
+                  "for a book you trust.", file=sys.stderr)
+        return None
+    if outside:
+        if by_hand:
+            print(f"NOTE: this unpacking isn't sandboxed: {outside}", file=sys.stderr)
+        return None
+    kind, why = sandbox.available()
+    if kind is None:
+        sys.exit(f"No sandbox can be had here: {why}, and the kernel has no Landlock. An "
+                 "unpacker reads what it's given in a sandbox, so that a file from elsewhere "
+                 "can't make the programs that read it open your files or reach the "
+                 "network. Install bubblewrap (sudo apt install bubblewrap; on Ubuntu 24.04, "
+                 "AppArmor's bwrap-userns-restrict profile from apparmor-profiles too), or "
+                 "give --no-sandbox, for a book you trust. Nothing was unpacked.")
+    why_not = projectpaths.refused_root(out) if by_hand and out else None
+    if why_not:
+        sys.exit(f"{out} can't be a project's folder: {why_not}. Nothing was unpacked.")
+    if out and os.path.lexists(out) and not os.path.isdir(out):
+        sys.exit(f"{out} is a file; -o names the project's folder. Nothing was unpacked.")
+    paths, left = sandbox.unpacker_shown(given, also)
+    if left:
+        sys.exit(f"{left[0]} can't be shown to the unpacker in its sandbox: "
+                 f"{sandbox.left_why(left[0])}. Unpack a copy of it from another folder, or "
+                 "give --no-sandbox, for a book you trust. Nothing was unpacked.")
+    if by_hand:
+        print(sandbox.landlock_warning(why, "this unpacking is sandboxed", browser=False)
+              if kind == "landlock" else
+              "Unpacking in a sandbox (bubblewrap): the unpacker and the programs it starts "
+              "see what you gave it, the system's programs, and nothing else of yours, write "
+              "only the project's folder, and have no network.", file=sys.stderr)
+    made = bool(out) and not os.path.lexists(out)
+    if made:
+        os.makedirs(out)
+    # A name that goes through a link, which bubblewrap shows too.
+    named = [(os.path.abspath(name), os.path.realpath(name))
+             for name in list(given) + ([out] if out else [])
+             if os.path.exists(name) and os.path.abspath(name) != os.path.realpath(name)]
+    try:
+        return sandbox.unpack_inside(
+            kind, [sys.executable, os.path.abspath(script), "--inside"] + sys.argv[1:],
+            out, paths, named if kind == "bwrap" else ())
+    except sandbox.Unavailable as error:
+        sys.exit(f"{error}. Nothing was unpacked.")
+    finally:
+        if made:
+            try:
+                os.rmdir(out)
+            except OSError:
+                pass
+
+
 def add_part_option(parser):
     import argparse
     import limits
@@ -421,6 +509,15 @@ def add_part_option(parser):
     # convert.py's own way of starting an unpacker, in a project it holds
     # the lock of, or in a folder of its own for making the record again.
     parser.add_argument("--from-run", action="store_true", help=argparse.SUPPRESS)
+    # The unpacker's own sandbox (confined): --inside is what it gives
+    # itself when it starts again inside, and a run without a sandbox gives
+    # it --no-sandbox.
+    parser.add_argument("--no-sandbox", action="store_true",
+                        help="unpack without the sandbox (bubblewrap, or Landlock) that keeps "
+                             "the unpacker and the programs it starts to what it's given and "
+                             "the project's folder, with no network; for a book you trust, on "
+                             "a machine where neither works")
+    parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--part", metavar="NAME", default="book",
         help="the part of the project to write (default: book). -o names the project's "

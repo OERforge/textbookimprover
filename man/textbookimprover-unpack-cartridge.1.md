@@ -11,7 +11,7 @@ textbookimprover-unpack-cartridge - unpack a Common Cartridge into a project's s
 # SYNOPSIS
 
 <!-- generated: synopsis -->
-**bin/unpack-cartridge.py** **-o** _OUTPUT_ \[**--linked-documents**\] \[**--max-memory** _SIZE_\] \[**--max-time** _TIME_\] \[**--max-file-size** _SIZE_\] \[**--max-processes** _N_\] \[**--part** _NAME_\] _CARTRIDGE_
+**bin/unpack-cartridge.py** **-o** _OUTPUT_ \[**--linked-documents**\] \[**--max-memory** _SIZE_\] \[**--max-time** _TIME_\] \[**--max-file-size** _SIZE_\] \[**--max-processes** _N_\] \[**--no-sandbox**\] \[**--part** _NAME_\] _CARTRIDGE_
 <!-- /generated -->
 
 # DESCRIPTION
@@ -58,6 +58,10 @@ Run by itself, the program holds itself and the programs it starts to the limits
 - **--max-processes** _N_
 
   How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
+
+- **--no-sandbox**
+
+  Unpack without the sandbox (bubblewrap, or Landlock) that keeps the unpacker and the programs it starts to what it's given and the project's folder, with no network; for a book you trust, on a machine where neither works.
 
 - **--part** _NAME_
 
