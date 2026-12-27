@@ -35645,6 +35645,20 @@ def check_pdf_streams_bounded():
             pdf.save(out, static_id=True, fix_metadata_version=False)
             return out.getvalue()
 
+        def stored_as(xmp, name):
+            """A one-page PDF whose document's XMP is stored under the filter
+            name, written by hand: where a stream's bytes aren't that
+            filter's, qpdf 11 unpacks it as pikepdf saves it and raises
+            (LZWDecoder: bad code received; pikepdf 8.7.1 to 9.0.0, measured
+            2026-12-26), which ended this group before any of its checks
+            was made, and qpdf 12 saves it."""
+            return raw_pdf([
+                b"<< /Type /Catalog /Pages 3 0 R /Metadata 2 0 R >>",
+                b"<< /Type /Metadata /Subtype /XML /Filter " + name + b" /Length %d >>\nstream\n"
+                % len(xmp) + xmp + b"\nendstream",
+                b"<< /Type /Pages /Count 1 /Kids [ 4 0 R ] >>",
+                b"<< /Type /Page /Parent 3 0 R /MediaBox [ 0 0 100 50 ] /Resources << >> >>"])
+
         def said(data):
             new, rows = metastrip.strip_pdf_bytes(data, "private", ())
             with pikepdf.open(io.BytesIO(new)) as after:
@@ -35655,7 +35669,7 @@ def check_pdf_streams_bounded():
             "past": said(pdf_with(zlib.compress(past), Filter=flate)),
             "a page's": said(pdf_with(zlib.compress(past), "page", Filter=flate)),
             "plain past": said(pdf_with(past)),
-            "LZW": said(pdf_with(short, Filter=pikepdf.Name.LZWDecode)),
+            "LZW": said(stored_as(short, b"/LZWDecode")),
         }
 
     code = PEAK_MEMORY + textwrap.dedent(r"""
