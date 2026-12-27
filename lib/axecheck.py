@@ -279,8 +279,8 @@ def check(pages=(), epubs=(), *, version=wcag.DEFAULT_VERSION, level=wcag.DEFAUL
     # changed isn't started.
     left = sandbox.browsers_left()
     if left:
-        return [], [f"{NOT_RUN} on the pages: Playwright's Chromium isn't started: {left}. "
-                    f"{playwrightenv.CLOSES}. {playwrightenv.ALL_THE_SAME}."]
+        return [], [f"{NOT_RUN} on the pages: Playwright's Chromium isn't started: {left}."
+                    f"{playwrightenv.closing(left)} {playwrightenv.ALL_THE_SAME}."]
     axe, problem, note = locate_axe(policy)
     if problem:
         return [], [f"WARNING: {NOT_RUN} on the pages: {problem}"]

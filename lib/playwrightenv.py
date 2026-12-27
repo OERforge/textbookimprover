@@ -215,12 +215,19 @@ def open_above(name):
 
 def within(folder):
     """Each file and folder in an environment, in the same order each
-    time, a link given as itself and not followed. Raises OSError where a
-    folder of it can't be read, unless it's gone since it was listed."""
+    time, a link given as itself and not followed. A folder this person
+    may not go into is given, and nothing in it: no program of theirs can
+    open what's there, whoever wrote it, and one root had installed, with
+    a folder closed to all but root, was passed over for that folder
+    (measured, 2026-12-26). Raises OSError where another folder can't be
+    read, unless it's gone since it was listed."""
     def stop(error):
-        if not isinstance(error, FileNotFoundError):
+        # One that's gone can't be gone into either.
+        if os.access(error.filename, os.X_OK):
             raise error
     for top, folders, files in os.walk(folder, onerror=stop):
+        if not os.access(top, os.X_OK):
+            continue
         folders.sort()
         for name in sorted(folders + files):
             yield os.path.join(top, name)
@@ -348,6 +355,20 @@ BROWSER_LEFT = "TEXTBOOKIMPROVER_BROWSER_LEFT"
 ACE_BROWSER_LEFT = "TEXTBOOKIMPROVER_ACE_BROWSER_LEFT"
 
 
+def closing(why):
+    """The sentence that says where the lines that close one are, after a
+    space, where why one isn't used is that it's open to others; or ""."""
+    return f" {CLOSES}." if why.startswith(OPEN) else ""
+
+
+def unasked(folder, error):
+    """Why the environment or the browsers in folder aren't used where who
+    can write in them can't be asked: what couldn't be read, and why."""
+    path = named(error.filename or folder)
+    return ("who can write in it can't be asked "
+            f"({path if path.isprintable() else ascii(path)}: {error.strerror or error})")
+
+
 def browsers_open_to_others(folder, written=None):
     """The path by which someone but this person and root could change a
     browser in folder, where Playwright keeps them, or None: the folder,
@@ -374,8 +395,8 @@ def browsers_unfit(folder, written=None):
     One that can't be asked isn't started either."""
     try:
         path = browsers_open_to_others(folder, written)
-    except OSError:
-        path = written or folder
+    except OSError as error:
+        return unasked(written or folder, error)
     if path is None:
         return None
     path = named(path)
@@ -393,8 +414,8 @@ def unfit(folder, given):
                 else "there's no Python in it (bin/python3)")
     try:
         path = open_to_others(folder)
-    except OSError:
-        path = folder
+    except OSError as error:
+        return unasked(folder, error)
     if path is not None:
         path = named(path)
         return f"{OPEN} ({path if path.isprintable() else ascii(path)})"
@@ -457,8 +478,7 @@ def find(given=(), notes=None):
         # The path is the first found of what can be very many, every file
         # of the environment being asked, so the line says where the lines
         # that close them all are.
-        closes = f" {CLOSES}." if why.startswith(OPEN) else ""
-        notes.append(f"NOTE: the virtual environment at {PLACE} isn't used: {why}.{closes} "
+        notes.append(f"NOTE: the virtual environment at {PLACE} isn't used: {why}.{closing(why)} "
                      f"{VARIABLE} names one to use all the same.")
     return None, None
 

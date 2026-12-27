@@ -41,7 +41,7 @@ def left():
     import playwrightenv
     import sandbox
     why = sandbox.browsers_left()
-    return (f"Playwright's Chromium isn't started: {why}. {playwrightenv.CLOSES}. "
+    return (f"Playwright's Chromium isn't started: {why}.{playwrightenv.closing(why)} "
             f"{playwrightenv.ALL_THE_SAME}") if why else None
 
 

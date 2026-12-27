@@ -5800,6 +5800,15 @@ def check_browsers_folder():
     os.scandir = not_listed
     try:
         got["unread"] = with_home(theirs, lambda: sandbox.browsers_left(inside=False))
+        unread_gate = with_home(theirs, browserwhy.left)
+        # The same folder where this person may not go into it either.
+        may = os.access
+        os.access = lambda path, mode, **more: (str(path) != os.path.dirname(target)
+                                                and may(path, mode, **more))
+        try:
+            got["not entered"] = with_home(theirs, lambda: sandbox.browsers_left(inside=False))
+        finally:
+            os.access = may
     finally:
         os.scandir = plain_scan
     # And a link at the folder's place that's someone else's, what it
@@ -5921,11 +5930,17 @@ def check_browsers_folder():
          lambda: got["a link, where it leads"] == why
          and got["a link, above where it leads"] == said(os.path.join(work, "link-above"))
          and got["named"] == said(os.path.join(work, "named", "kept")) or fail(repr(got))),
-        ("nor one with a file that's someone else's, or a folder that can't be listed, or "
-         "that's a link someone else's; a link in it is asked whose it is, and not followed",
+        ("nor one with a file that's someone else's, or that's a link someone else's; a link "
+         "in it is asked whose it is, and not followed",
          lambda: got["theirs"] == said("~/.cache/ms-playwright/chromium-1/chrome-linux/chrome")
-         and got["unread"] == why and got["a link in it"] is None
-         and got["a link theirs"] == why or fail(repr(got))),
+         and got["a link in it"] is None and got["a link theirs"] == why or fail(repr(got))),
+        ("nor one with a folder that can't be listed, which is named, with no word of closing "
+         "it; and one this person may not go into, where nothing of theirs can open what's "
+         "there, is nothing against it",
+         lambda: got["unread"] == "who can write in it can't be asked (~/.cache/ms-playwright/"
+         "chromium-1/chrome-linux: Permission denied)" and got["not entered"] is None
+         and unread_gate == f"Playwright's Chromium isn't started: {got['unread']}. "
+         + playwrightenv.ALL_THE_SAME or fail(repr((got, unread_gate)))),
         ("TEXTBOOKIMPROVER_BROWSERS naming the folder, as it's written or where a link "
          "leads, has it started all the same; naming another, the folder it's in, or nothing "
          "doesn't; and a run then names and shows it inside, Ace's browser with it",
@@ -36532,6 +36547,26 @@ def check_playwright_env_others():
         unread = unfit_in("unread")
     finally:
         os.scandir = lists
+    # And one with a folder this person may not go into, as root's own can
+    # be, holding a file anyone can write: listed, and not.
+    inner = os.path.join(work, "entered", "home", "venv", "lib", "python3.12", "site-packages",
+                         "pkg")
+    asked("entered", {f"{package}/mod.py": 0o666})
+    entered, may = [], os.access
+
+    def not_entered(path, mode, **more):
+        return str(path) != inner and may(path, mode, **more)
+
+    def closed_to_us(path, *rest, **more):
+        if str(path) == inner:
+            raise PermissionError(13, "Permission denied", str(path))
+        return lists(path, *rest, **more)
+    for access, scan in ((may, lists), (not_entered, lists), (not_entered, closed_to_us)):
+        os.access, os.scandir = access, scan
+        try:
+            entered.append(unfit_in("entered"))
+        finally:
+            os.access, os.scandir = may, lists
     # And one a file of which is gone between being listed and being asked.
     asked("gone-since")
     links = os.lstat
@@ -36628,13 +36663,21 @@ def check_playwright_env_others():
          and got["by a linked folder theirs"] == "home/opt/bin"
          and got["by a linked folder, open above"] == "home/pythons" or fail(repr(got))),
         ("one that can't be asked, a folder of it closed to this person, to be asked or to "
-         "be listed, or its Python a link that leads round to itself, isn't used",
-         lambda: all(str(why).startswith("it's someone else's") and str(why).endswith("(~/venv)")
-                     for why in (unasked, unread, looped))
+         "be listed, or its Python a link that leads round to itself, isn't used, and what "
+         "couldn't be read is named, not said to be open",
+         lambda: [unasked, unread] == [
+             f"who can write in it can't be asked (~/venv/lib{at}: Permission denied)"
+             for at in ("", "/python3.12/site-packages/pkg")]
+         and str(looped).startswith("who can write in it can't be asked (~/venv/bin/python3: ")
          or fail(repr((unasked, unread, looped)))),
+        ("what's in a folder of it this person may not go into isn't asked, since nothing of "
+         "theirs can open it",
+         lambda: str(entered[0]).endswith("/site-packages/pkg/mod.py)")
+         and entered[1] == entered[2] == closed or fail(repr((entered, closed)))),
         ("and one a file of which is gone between being listed and being asked, as one Python "
          "is compiling is, isn't taken for that",
-         lambda: not str(gone_since).startswith("it's someone else's") and gone_since == closed
+         lambda: not str(gone_since).startswith(("it's someone else's", "who can write"))
+         and gone_since == closed
          or fail(repr((gone_since, closed)))),
     ]
 

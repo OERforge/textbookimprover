@@ -309,8 +309,8 @@ def placement(no_sandbox=False):
     left = sandbox.ace_browser_left()
     if left:
         return {"kind": "refused", "line": "", "left": True, "why": (
-            f"{sandbox.ACE_BROWSER} names Playwright's Chromium, which isn't started: {left}. "
-            f"{playwrightenv.CLOSES}. {playwrightenv.ALL_THE_SAME}")}
+            f"{sandbox.ACE_BROWSER} names Playwright's Chromium, which isn't started: {left}."
+            f"{playwrightenv.closing(left)} {playwrightenv.ALL_THE_SAME}")}
     here = sandbox.within()
     if here == "bwrap":
         return {"kind": "within", "line": ""}

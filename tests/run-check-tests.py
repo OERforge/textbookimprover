@@ -1293,7 +1293,10 @@ def axe_cases(work):
     run(*pages, "--quick", "--report", plain_report)
     without = run("--wcag", *pages, "--quick", "--report", hidden_report,
                   PYTHONPATH=hidden)
-    unhidden = run("--wcag", *pages, PYTHONPATH=hidden)
+    # A folder of browsers that isn't there, so that this person's own, where
+    # someone else can write in it, isn't what the line is about.
+    nowhere = os.path.join(work, "nowhere")
+    unhidden = run("--wcag", *pages, PYTHONPATH=hidden, PLAYWRIGHT_BROWSERS_PATH=nowhere)
     # A Playwright older than 1.48: one whose BrowserContext has no
     # route_web_socket, by a package of the same name.
     old = os.path.join(work, "old")
@@ -1303,7 +1306,7 @@ def axe_cases(work):
     with open(os.path.join(old, "playwright", "async_api.py"), "w") as fh:
         fh.write("class BrowserContext:\n    pass\n\n\n"
                  "def async_playwright():\n    raise RuntimeError('never reached')\n")
-    aged = run("--wcag", pages[0], PYTHONPATH=old)
+    aged = run("--wcag", pages[0], PYTHONPATH=old, PLAYWRIGHT_BROWSERS_PATH=nowhere)
     quick = run("--wcag", "--quick", *pages)
     only = os.path.join(work, "only.pdf")
     with open(only, "wb") as fh:
