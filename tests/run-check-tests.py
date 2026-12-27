@@ -623,7 +623,7 @@ def wcag_cases(work):
     killed = run("--wcag", "--pdf", pdf, folder=loads, FAKE_VERAPDF_KILLED="1",
                  FAKE_VERAPDF_STDERR="NOTE: Picked up JDK_JAVA_OPTIONS: "
                                      "-XX:+HeapDumpOnOutOfMemoryError\n")
-    # A PDF or an EPUB named that isn't there: no PDF to check, not the setup.
+    # A PDF or an EPUB named that isn't there: nothing to check, not the setup.
     count = len(calls_since(0))
     typos = [run("--wcag", flag, os.path.join(work, "no-such" + ext), folder=loads)
              for flag, ext in (("--pdf", ".pdf"), ("--epub", ".epub"))]
@@ -766,8 +766,9 @@ def wcag_cases(work):
          lambda: "WARNING: --wcag: veraPDF didn't report on WCAG-2-2-Machine-PDF20.xml: "
                  "stopped by signal 9" in killed and "Picked up" not in killed
          or fail("got: " + killed)),
-        ("a PDF or an EPUB named that isn't there: no PDF to check, and the setup not checked",
-         lambda: all("veraPDF's WCAG checks not run: no PDF to check." in typo
+        ("a PDF or an EPUB named that isn't there: said, with nothing to check, and the setup "
+         "not checked",
+         lambda: all(" isn't checked: there's no such file.\nNothing to check.\n" in typo
                      and "loaded its WCAG modules" not in typo for typo in typos)
          and not typo_calls or fail(f"got: {typos} | {typo_calls}")),
         ("a profile without the probe's rule is a warning, and isn't run, since the probe "
@@ -1304,11 +1305,14 @@ def axe_cases(work):
                  "def async_playwright():\n    raise RuntimeError('never reached')\n")
     aged = run("--wcag", pages[0], PYTHONPATH=old)
     quick = run("--wcag", "--quick", *pages)
-    no_page = run("--wcag", "--pdf", os.path.join(work, "no-such.pdf"))
+    only = os.path.join(work, "only.pdf")
+    with open(only, "wb") as fh:
+        fh.write(b"%PDF-1.4\n%%EOF\n")
+    no_page = run("--wcag", "--pdf", only)
     cases = [
         ("--quick leaves axe-core out, saying so",
          lambda: "  " + axecheck.NOT_RUN_QUICK in quick or fail("got: " + quick)),
-        ("and nothing named but a PDF, or one that isn't there, does too",
+        ("and nothing named but a PDF does too",
          lambda: "  " + axecheck.NOT_RUN_NO_PAGE in no_page or fail("got: " + no_page)),
         ("without Playwright, a line says so, and the findings are those without --wcag",
          lambda: "axe's WCAG checks not run on the pages: Playwright isn't installed "

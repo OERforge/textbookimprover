@@ -21073,6 +21073,123 @@ def check_unread_by_tools():
     ]
 
 
+def check_output_given():
+    """check-output.py and audit.py given what they can't take: a folder
+    for a file, a name that isn't there, a file that can't be opened, and
+    a list, a page's documents, or a report that can't be read or written.
+    Each is said in a line, before anything is checked where it can be,
+    and an earlier report stays where nothing was."""
+    work = scratch("output-given-")
+    page = "<!DOCTYPE html><html lang='en'><head><title>A</title></head><body><h1>A</h1>" \
+           "<img src='a.png'></body></html>\n"
+
+    def write(name, data):
+        path = os.path.join(work, *name.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data if isinstance(data, bytes) else data.encode())
+        return path
+
+    def tool(name, *arguments):
+        done = subprocess.run([sys.executable, os.path.join(ROOT, "bin", name), "--quick",
+                               *arguments], capture_output=True, text=True, cwd=work,
+                              stdin=subprocess.DEVNULL)
+        return done.returncode, done.stderr
+
+    def says(got, code, *words):
+        return got[0] == code and "Traceback" not in got[1] \
+            and all(word in got[1] for word in words) or fail(repr(got))
+    write("a web/one.html", page)
+    write("old.csv", "an earlier report\n")
+    write("pages.txt", "a web/one.html\ngone.html\n")
+    write("folders.txt", "a web\n")
+    write("latin.txt", b"caf\xe9.html\n")
+    for name, data in (("bad.json", "{"), ("list.json", "[1]"),
+                       ("deep.json", "[" * 200000), ("good.json", '{"a web/one.html": "a"}')):
+        write(name, data)
+    one = "a web/one.html"
+    nothing = "Nothing was checked."
+    folder = tool("check-output.py", one, "a web", "--report", "old.csv")
+    listed = tool("check-output.py", "--pages", "folders.txt")
+    options = [tool("check-output.py", one, option, "a web")
+               for option in ("--epub", "--pdf", "--pptx", "--report")]
+    away = tool("check-output.py", one, "--report", "gone/r.csv")
+    unread = [(why, tool("check-output.py", one, option, name)) for option, name, why in (
+        ("--pages", "gone.txt", "can't be read (No such file or directory)"),
+        ("--pages", "a web", "can't be read (Is a directory)"),
+        ("--pages", "latin.txt", "isn't UTF-8 text"),
+        ("--documents", "bad.json", "isn't JSON ("),
+        ("--documents", "deep.json", "isn't JSON ("),
+        ("--documents", "list.json", "isn't a JSON object of each page's document"))]
+    gone = tool("check-output.py", "gone.html", "--report", "old.csv")
+    some = tool("check-output.py", one, "gone.html", "--epub", "gone.epub")
+    run_list = tool("check-output.py", "--pages", "pages.txt", "--documents", "good.json")
+    write("none.txt", "gone.html\n")
+    none_left = tool("check-output.py", "--pages", "none.txt")
+    with open(os.path.join(work, "old.csv"), encoding="utf-8") as fh:
+        kept = fh.read()
+    audits = [tool("audit.py", one, "-o", name) for name in ("old.csv", "old.csv/in")]
+    checks = [
+        ("a folder given for a page, by name or in a list, stops the output check, which says "
+         "how to name its pages and that audit.py takes a folder",
+         lambda: says(folder, 2, "ERROR: a web is a folder, ", "name its pages ('a web'/*.html)",
+                      "give the folder to audit.py", nothing)
+         and says(listed, 2, "ERROR: a web is a folder, ", nothing)),
+        ("and one given for an EPUB, a PDF, a PowerPoint file, or the report, and a report in a "
+         "folder that isn't there",
+         lambda: all(says(got, 2, "ERROR: a web is a folder, and --", nothing)
+                     for got in options)
+         and says(away, 2, "ERROR: The folder of the report --report names, gone, isn't there.",
+                  nothing)),
+        ("a list of pages or of their documents that isn't there, is a folder, or isn't what "
+         "it's to be is named with why",
+         lambda: all(says(got, 2, "ERROR: ", ", the file --", why, nothing)
+                     for why, got in unread)),
+        ("a page that isn't there is said, and the rest are checked; with nothing left to "
+         "check it ends so, an earlier report left as it was",
+         lambda: says(gone, 1, "NOTE: gone.html isn't checked: there's no such file.",
+                      "Nothing to check.") and kept == "an earlier report\n"
+         and says(some, 0, "NOTE: gone.html isn't checked", "NOTE: gone.epub isn't checked",
+                  "Output check: 1 page(s), 1 finding(s)")),
+        ("one a list names, as a run's may, is passed by without a word",
+         lambda: says(run_list, 0, "Output check: 1 page(s), 1 finding(s)")
+         and says(none_left, 0, "Output check: 0 page(s), nothing found.")
+         and "gone.html" not in run_list[1] + none_left[1] or fail(run_list[1] + none_left[1])),
+        ("an audit whose folder is a file, or in one, says so before it reads anything",
+         lambda: all(says(got, 1, "-o names the folder the audit writes to. Nothing was "
+                                  "audited.") and "finding(s)" not in got[1] for got in audits)
+         and "old.csv is a file" in audits[0][1] or fail(repr(audits))),
+    ]
+    if os.geteuid() == 0:
+        return checks + [("a page that can't be opened, and a report that can't be written",
+                          lambda: print("  skip  root, who can open and write any file")
+                          or True)]
+    shut = write("a web/shut.html", page)
+    os.chmod(shut, 0)
+    os.makedirs(os.path.join(work, "closed"))
+    os.chmod(os.path.join(work, "closed"), 0o555)
+    locked = tool("check-output.py", one, "a web/shut.html")
+    unwritten = tool("check-output.py", one, "--report", "closed/r.csv")
+    audited = tool("audit.py", "a web", "-o", "audited")
+    closed = tool("audit.py", one, "-o", "closed")
+    os.chmod(os.path.join(work, "audited", "audit.csv"), 0o444)
+    kept_from = tool("audit.py", one, "-o", "audited", "--force")
+    os.chmod(os.path.join(work, "closed"), 0o755)
+    return checks + [
+        ("a page that can't be opened is said, and the rest are checked, by an audit too",
+         lambda: says(locked, 0, "NOTE: a web/shut.html isn't checked: it can't be opened "
+                      "(Permission denied).", "Output check: 1 page(s), 1 finding(s)")
+         and says(audited, audited[0], "Skipping a web/shut.html: it can't be opened "
+                  "(Permission denied).", "one.html: 1 finding(s)")),
+        ("a report that can't be written is said after the summary, and an audit's folder "
+         "or its report that can't be written before it reads anything",
+         lambda: says(unwritten, 1, "1 finding(s)", "ERROR: The report, closed/r.csv, can't be "
+                      "written (Permission denied).") and "Written to" not in unwritten[1]
+         and says(closed, 1, "The folder closed can't be written in: -o names")
+         and says(kept_from, 1, "audited/audit.csv can't be written: -o names")),
+    ]
+
+
 def check_settings_nesting_bounded():
     """A settings file nested past oerconfig.MAX_NESTING refused as YAML
     that can't be read, in time, and one at it read: PyYAML composes each

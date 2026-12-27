@@ -156,6 +156,21 @@ def gather(paths):
     return out
 
 
+def unwritable(folder, writes):
+    """Why the audit can't write its files (writes) in folder, which is
+    made where it isn't there, or None."""
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except FileExistsError:
+        return f"{folder} is a file"
+    except OSError as error:
+        return f"The folder {folder} can't be made ({error.strerror or error})"
+    if not os.access(folder, os.W_OK | os.X_OK):
+        return f"The folder {folder} can't be written in"
+    shut = [path for path in writes if os.path.exists(path) and not os.access(path, os.W_OK)]
+    return f"{shut[0]} can't be written" if shut else None
+
+
 class Tally:
     """What an audit's checks did, which says whether its report is
     current: how many times one read a file or ran on one (ran), and what
@@ -415,14 +430,20 @@ def main():
                      "over it: -o names another folder for what it writes.")
     files = []
     for path, kind in gather(args.paths):
-        if any(os.path.exists(target) and os.path.samefile(path, target)
-               for target in writes):
+        why = outputcheck.unopened(path)
+        if why:
+            print(f"Skipping {path}: {why}.", file=sys.stderr)
+        elif any(os.path.exists(target) and os.path.samefile(path, target)
+                 for target in writes):
             print(f"Skipping {path}: it's this audit's own report.", file=sys.stderr)
         else:
             files.append((path, kind))
     if not files:
         sys.exit("Nothing to audit.")
-    os.makedirs(out_dir, exist_ok=True)
+    # Before anything is read, which can take long.
+    why = unwritable(out_dir, writes)
+    if why:
+        sys.exit(f"{why}: -o names the folder the audit writes to. Nothing was audited.")
     cache = None if args.no_cache else fl.Cache(os.path.join(out_dir,
                                                              "audit-cache.json"))
     inputs = [fl.describe_input(path) for path, _ in files]

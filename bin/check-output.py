@@ -82,6 +82,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import argparse
 import json
 import os
+import shlex
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -96,6 +97,74 @@ import pptxcheck  # noqa: E402
 import pptxparse  # noqa: E402
 import findings as findings_lib  # noqa: E402
 import wcag  # noqa: E402
+
+
+def stop(why):
+    """Say why the check can't run as it was asked to, and end, before a
+    report is written or an earlier one taken away."""
+    print(f"ERROR: {why} Nothing was checked.", file=sys.stderr)
+    sys.exit(2)
+
+
+def read_named(option, path, read):
+    """What read makes of the file an option names, a list or a page's
+    document, as text. One that isn't there, or that isn't what the option
+    takes, stops the check."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return read(fh)
+    except OSError as error:
+        why = f"can't be read ({error.strerror or error})"
+    except UnicodeDecodeError:
+        why = "isn't UTF-8 text"
+    except ValueError as error:
+        why = str(error)
+    stop(f"{path}, the file {option} names, {why}.")
+
+
+def documents_of(fh):
+    """--documents' file: each page's document, by the page's name."""
+    try:
+        found = json.load(fh)
+    except (json.JSONDecodeError, RecursionError) as error:
+        raise ValueError(f"isn't JSON ({error})") from None
+    if not isinstance(found, dict) or not all(isinstance(v, str) for v in found.values()):
+        raise ValueError("isn't a JSON object of each page's document, {page: name}")
+    return found
+
+
+def refuse_folders(pages, files, report):
+    """Stop where a folder is given for a file: the pages, each of files,
+    [(its option, its path)], and the report, which would otherwise end the
+    check in a traceback, the report's after all of it had run."""
+    for path in pages:
+        if os.path.isdir(path):
+            inside = shlex.quote(path.rstrip(os.sep) or os.sep).rstrip(os.sep) + os.sep
+            stop(f"{path} is a folder, and check-output.py checks the files it's given: name "
+                 f"its pages ({inside}*.html), or give the folder to audit.py, which checks "
+                 "each file in it.")
+    for option, path in files:
+        if os.path.isdir(path):
+            stop(f"{path} is a folder, and {option} names a file.")
+    if report and os.path.isdir(report):
+        stop(f"{report} is a folder, and --report names the file the findings are written to.")
+    if report and not os.path.isdir(os.path.dirname(report) or "."):
+        stop(f"The folder of the report --report names, {os.path.dirname(report)}, isn't there.")
+
+
+def there(paths, said=True):
+    """The files of paths that are there and can be opened, each of the
+    others with a line saying so: a name mistyped was passed by without a
+    word, and its check found nothing. said False: one that isn't there is
+    passed by, as a list a run wrote may name a page it left out."""
+    out = []
+    for path in paths:
+        why = outputcheck.unopened(path)
+        if why is None:
+            out.append(path)
+        elif said or os.path.lexists(path):
+            print(f"NOTE: {path} isn't checked: {why}.", file=sys.stderr)
+    return out
 
 
 def main():
@@ -139,15 +208,17 @@ def main():
     args = parser.parse_args()
     projectpaths.name_from_project()
 
-    pages = list(args.pages)
+    listed = []
     if args.pages_file:
-        with open(args.pages_file, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if line.endswith(".filtered.json"):
-                    line = line[:-len(".filtered.json")] + ".html"
-                if line:
-                    pages.append(line)
+        for line in read_named("--pages", args.pages_file, list):
+            line = line.strip()
+            if line.endswith(".filtered.json"):
+                line = line[:-len(".filtered.json")] + ".html"
+            if line:
+                listed.append(line)
+    pages = args.pages + listed
+    refuse_folders(pages, [("--epub", p) for p in args.epub] + [("--pdf", p) for p in args.pdf]
+                   + [("--pptx", p) for p in args.pptx], args.report)
     # --wcag's browser is in a virtual environment (lib/playwrightenv.py).
     if args.wcag and not args.quick:
         # Every file it's given, those it reads a list or a page's document
@@ -156,16 +227,19 @@ def main():
         playwrightenv.restart(__file__, given=[
             *pages, *args.epub, *args.pdf, *args.pptx,
             *filter(None, (args.pages_file, args.documents, args.report))])
-    pages = [p for p in pages if os.path.exists(p)]
-
-    documents = None
-    if args.documents:
-        with open(args.documents, encoding="utf-8") as fh:
-            documents = json.load(fh)
+    documents = read_named("--documents", args.documents, documents_of) \
+        if args.documents else None
+    pages = there(args.pages) + there(listed, said=False)
+    epubs, pdfs, pptxs = there(args.epub), there(args.pdf), there(args.pptx)
+    if (args.pages or args.epub or args.pdf or args.pptx) \
+            and not (pages or epubs or pdfs or pptxs):
+        # Before the report: with nothing checked, an earlier one's findings
+        # still stand.
+        print("Nothing to check.", file=sys.stderr)
+        return 1
     findings = []
     if pages:
         findings += outputcheck.check_html_files(pages, documents)
-    epubs = [p for p in args.epub if os.path.exists(p)]
     for path in epubs:
         findings += outputcheck.check_epub(path)
     notes = []
@@ -178,7 +252,6 @@ def main():
                      "(--quick).")
     # A PDF's findings are in the full format already: what the file
     # says about itself, then veraPDF's rules when it's installed.
-    pdfs = [p for p in args.pdf if os.path.exists(p)]
     pdf_findings = []
     for path in pdfs:
         found = pdfcheck.inspect(path)[1]
@@ -245,7 +318,6 @@ def main():
             wcag_findings += found
             wcag_lines += lines
     # A PowerPoint file's, as a PowerPoint deck's are found.
-    pptxs = [p for p in args.pptx if os.path.exists(p)]
     pptx_findings = []
     for path in pptxs:
         name = os.path.basename(path)
@@ -259,21 +331,25 @@ def main():
         pptx_findings += pptxcheck.check(deck, name, kind="pptx")
 
     written = bool(findings or pdf_findings or pptx_findings or wcag_findings)
+    unwritten = None
     if args.report:
-        if written:
-            # The shared findings format: the first three columns are
-            # the ones this report has always had, the rest say more.
-            findings_lib.write_csv(args.report, [
-                findings_lib.Finding(
-                    f.where, f.check, f.detail,
-                    file=f.where.split("#")[0].split("/")[-1],
-                    kind="epub" if f.where.startswith("EPUB/") else "html",
-                    tool=("vnu" if f.check.startswith("vnu") else
-                          "epubcheck" if f.check.startswith("epubcheck")
-                          else "oer"))
-                for f in findings] + pdf_findings + pptx_findings + wcag_findings)
-        elif os.path.exists(args.report):
-            os.remove(args.report)
+        try:
+            if written:
+                # The shared findings format: the first three columns are
+                # the ones this report has always had, the rest say more.
+                findings_lib.write_csv(args.report, [
+                    findings_lib.Finding(
+                        f.where, f.check, f.detail,
+                        file=f.where.split("#")[0].split("/")[-1],
+                        kind="epub" if f.where.startswith("EPUB/") else "html",
+                        tool=("vnu" if f.check.startswith("vnu") else
+                              "epubcheck" if f.check.startswith("epubcheck")
+                              else "oer"))
+                    for f in findings] + pdf_findings + pptx_findings + wcag_findings)
+            elif os.path.exists(args.report):
+                os.remove(args.report)
+        except OSError as error:
+            unwritten = error.strerror or str(error)
 
     parts = [f"{len(pages)} page(s)"] + (
         [f"{len(epubs)} EPUB(s)"] if epubs else []) + (
@@ -283,8 +359,12 @@ def main():
         f"{parts[0]} and {parts[1]}" if len(parts) == 2
         else ", ".join(parts[:-1]) + f", and {parts[-1]}")
     for line in summary(checked, notes, findings, pdf_findings, pptx_findings, wcag_lines,
-                        args.report if args.report and written else None):
+                        args.report if args.report and written and not unwritten else None):
         print(line, file=sys.stderr)
+    if unwritten:
+        print(f"ERROR: The report, {args.report}, can't be "
+              f"{'written' if written else 'taken away'} ({unwritten}).", file=sys.stderr)
+        return 1
     return 0
 
 

@@ -18,6 +18,8 @@ textbookimprover-check-output - report what is wrong with the pages, EPUBs, PDFs
 
 `check-output.py` runs at the end of [**textbookimprover-convert**(1)](textbookimprover-convert.1.md), over the pages of the run and the files built from them, and can be run by itself on any such file. A finding does not stop a run: the output exists, and the report is the list to work through. Where there are no findings the report is removed.
 
+The program checks the files it is given. A folder given for one stops it: name the pages in it, or give the folder to [**textbookimprover-audit**(1)](textbookimprover-audit.1.md). A file that is not there, or that cannot be opened, is named, and the rest are checked.
+
 Its own checks need only Python: a link or a fragment that resolves to nothing, an image with no `alt` attribute, a heading that skips a level, a duplicate id, a table with neither header cells nor a caption, a page with no language or title, an EPUB whose manifest, spine, and archive disagree, and a PowerPoint file a deck's target wrote. epubcheck and the Nu HTML checker are run as well where they are installed, and veraPDF on a PDF; `--quick` leaves them out.
 
 `--wcag` adds checks against WCAG's machine-testable criteria, WCAG 2.1 AA unless `--wcag-version` and `--wcag-level` choose otherwise: axe-core on each page, presentation, and EPUB content document, in Playwright's Chromium, off the network and sandboxed; veraPDF's WCAG profile on each PDF; and DAISY's Ace on each EPUB, where it is installed. What they find is a note, never an error. With `--wcag` and nothing to check, the program runs each tool on a probe of its own and reports whether the setup works.

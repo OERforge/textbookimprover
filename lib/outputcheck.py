@@ -644,6 +644,20 @@ def check_shared_alt(pages, findings, locate, identity):
                 src, alt, alttext.shared_reason(others))))
 
 
+def unopened(path):
+    """Why the file at path, one a check was given by name, can't be
+    checked, or None: it isn't there, or can't be opened."""
+    if not os.path.exists(path):
+        return "it's a link to nothing" if os.path.islink(path) else "there's no such file"
+    if os.path.isfile(path):
+        try:
+            with open(path, "rb"):
+                pass
+        except OSError as error:
+            return f"it can't be opened ({error.strerror or error})"
+    return None
+
+
 def page_name(path):
     """A page as findings name it: by its path below the working
     directory, so a run with several targets can tell print/tables.html
