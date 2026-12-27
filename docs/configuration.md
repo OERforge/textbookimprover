@@ -12,6 +12,8 @@ Three files, split by what a setting describes rather than by which script reads
 | `conversion.yaml` | How the book is rendered into an output format. | conversion |
 | `packaging.yaml` | How rendered files are assembled into an archive. | packaging |
 
+Each file holds its own settings and no other's. `project.yaml` holds the one block, `project:`; what's built is declared in `conversion.yaml` and what's packaged in `packaging.yaml`, each under `defaults:` and `targets:` ([Targets](#targets)). A `targets:` or a `defaults:` in `project.yaml` stops a run before it builds anything, saying where to move it.
+
 Every setting is declared in a schema — `lib/schema-project.yaml`, `bin/schema-conversion.yaml`, `bin/schema-packaging.yaml` — which gives its type, its default, and a sentence saying what it means. The schema is the only description: the readers, the validator, the generated sample files, and this document all derive from it, so there's no second list to drift out of step with the first.
 
 ### Samples

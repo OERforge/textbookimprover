@@ -1,4 +1,4 @@
 project:
   identifier: book
 defaults:
-  author_byline: meta
+targets: {}

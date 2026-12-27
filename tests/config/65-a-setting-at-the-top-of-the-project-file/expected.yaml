@@ -1,0 +1,3 @@
+# It was said to belong under defaults:, which project.yaml hasn't.
+target: html
+error: title is a project setting, under project:.

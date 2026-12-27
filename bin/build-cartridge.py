@@ -1725,6 +1725,8 @@ def main():
     stems = sorted((f[:-5] for f in listed if f.endswith(".html")),
                    key=natural_key)
     if not stems and not args.init and not decks_alone:
+        # Settings that can't be read are said first: they may be why.
+        config_documents(base, config_path)
         sys.exit(f"No .html files in {pages_dir}.")
 
     for stem in stems:

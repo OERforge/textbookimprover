@@ -1,0 +1,5 @@
+project:
+  identifier: book
+targets:
+  web:
+    format: html

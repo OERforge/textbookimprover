@@ -1,0 +1,4 @@
+# A block with nothing in it says nothing, there as anywhere.
+target: html
+expect_project:
+  identifier: book

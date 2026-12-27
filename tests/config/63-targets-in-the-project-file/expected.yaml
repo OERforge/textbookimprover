@@ -1,0 +1,4 @@
+# A target there was built by conversion and taken for a package by the
+# packager. The message says where it goes.
+target: html
+error: "Move it to conversion.yaml, which says what's built and how, or to packaging.yaml for a package."

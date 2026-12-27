@@ -1,0 +1,4 @@
+# project.yaml describes the book, for both halves. A default there was a
+# setting to conversion and an unknown one to the packager.
+target: html
+error: "project.yaml has defaults:, which doesn't belong there"

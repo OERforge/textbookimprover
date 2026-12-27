@@ -470,6 +470,10 @@ def load_document(path, schema=None):
         data = {}
     if not isinstance(data, dict):
         raise ConfigError(f"{path} does not contain a mapping")
+    if os.path.basename(path) == projectpaths.PROJECT_NAME:
+        problem = _not_the_books(data, path)
+        if problem:
+            raise ConfigError(problem)
     unknown = sorted(set(data) - {"project", "defaults", "targets"})
     if unknown:
         # A key that is a real setting at the wrong level is the mistake a
@@ -505,6 +509,33 @@ def load_document(path, schema=None):
             raise ConfigError(_not_a_block(path, f"targets.{name}", block))
     settle_contents(data, path)
     return Document(data, path)
+
+
+def _not_the_books(data, path):
+    """Why project.yaml, read as data, can't be taken, or None. It
+    describes the book, for both halves, in its project: block, and holds
+    nothing else: what's built is conversion.yaml's to say, and what's
+    packaged packaging.yaml's. Both halves read project.yaml, so targets
+    there were built by the one and taken for packages by the other, a
+    default was a setting to the one and unknown to the other, and
+    whatever reads conversion.yaml alone (which part a target is made
+    from, whose pages a package holds, a crate's distributions) passed
+    them by: a second part's target wasn't built, and the run said that
+    none named it (measured, 2026-12-26). An empty block says nothing."""
+    said = []
+    given = [f"{key}:" for key in ("targets", "defaults") if data.get(key)]
+    if given:
+        many = len(given) > 1
+        said.append(f"{path} has {' and '.join(given)}, which {'don' if many else 'doesn'}'t "
+                    "belong there: it describes the book, under project:, and holds nothing "
+                    f"else. Move {'them' if many else 'it'} to conversion.yaml, which says "
+                    "what's built and how, or to packaging.yaml for a package.")
+    unknown = sorted(set(data) - {"project", "defaults", "targets"}, key=str)
+    if unknown:
+        said.append(f"{path} has unexpected top-level key(s): {', '.join(map(str, unknown))}. "
+                    "It holds one block, project:, which describes the book.")
+        said += [f"  {_elsewhere(str(key))}." for key in unknown if _elsewhere(str(key))]
+    return projectpaths.lines(*said) if said else None
 
 
 def settle_contents(data, path):

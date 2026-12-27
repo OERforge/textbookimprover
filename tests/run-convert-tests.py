@@ -6149,6 +6149,66 @@ def case_clean_refused(work):
     ]
 
 
+def case_project_file_alone(work):
+    """project.yaml holds project: alone: a run of two parts whose targets
+    are there stops, before it builds anything, saying to move them, and
+    so do the packager and the EPUB's builder run by hand; the same lines
+    in conversion.yaml build both parts and the first one's cartridge."""
+    def fail(message):
+        raise AssertionError(message)
+
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def run(program, *options):
+        done = subprocess.run(["python3", os.path.join(BIN, program), "--no-sandbox", *options],
+                              cwd=work, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        return done.returncode, done.stdout + done.stderr
+
+    def made():
+        return sorted(name for name in ("web/one.html", "workbook/two.html",
+                                        "packages/cartridge/imsmanifest.xml")
+                      if os.path.isfile(os.path.join(work, "output", *name.split("/"))))
+
+    book = ("project:\n  identifier: org.example.alone\n  title: Alone\n  parts:\n"
+            "    book:\n      kind: book\n    exercises:\n      kind: book\n"
+            "      identifier: org.example.alone.exercises\n")
+    targets = ("targets:\n  web:\n    format: html\n  workbook:\n    format: html\n"
+               "    part: exercises\n")
+    write("src/book/one.md", "# One\n\nWords.\n")
+    write("src/exercises/two.md", "# Two\n\nWords.\n")
+    write("project.yaml", book + targets)
+    said = "project.yaml has targets:, which doesn't belong there"
+    move = "Move it to conversion.yaml"
+    refused = run("convert.py", "--quick", "--quiet")
+    nothing = made()
+    lenient = run("convert.py", "--quick", "--quiet", "--allow-unknown-keys")
+    still = made()
+    by_hand = [run("build-cartridge.py"), run("build-epub.py")]
+    write("project.yaml", book)
+    write("conversion.yaml", targets)
+    moved = run("convert.py", "--quick", "--quiet")
+    return [
+        ("targets in project.yaml stop the run with where they go, and nothing is built",
+         lambda: refused[0] == 1 and said in refused[1] and move in refused[1]
+         and nothing == [] or fail(f"{nothing} {refused[1][-900:]}")),
+        ("--allow-unknown-keys doesn't let them by",
+         lambda: lenient[0] == 1 and said in lenient[1] and still == []
+         or fail(f"{still} {lenient[1][-900:]}")),
+        ("the packager and the EPUB's builder say so by hand, where there are no pages yet",
+         lambda: all(code == 1 and said in text and "No .html files" not in text
+                     for code, text in by_hand) or fail(str(by_hand)[-900:])),
+        ("moved to conversion.yaml, they build both parts and the cartridge",
+         lambda: moved[0] == 0 and made() == ["packages/cartridge/imsmanifest.xml",
+                                              "web/one.html", "workbook/two.html"]
+         or fail(f"{made()} {moved[1][-900:]}")),
+    ]
+
+
 def case_wcag_browser(work):
     """--wcag in the run's sandbox looks for Playwright's Chromium where
     Playwright installs it, in the person's cache, and not in the cache
@@ -21327,6 +21387,7 @@ CASES = [
      case_names_made_here),
     ("a picture named by URL stops the run", case_remote_pictures),
     ("--clean on a run that would stop, output/ kept", case_clean_refused),
+    ("targets in project.yaml, which holds the project alone", case_project_file_alone),
     ("--wcag's browser, looked for where Playwright installs it", case_wcag_browser),
     ("two books in one project, each a course of its own", case_two_books),
     ("two books' pages, each with its own license entry", case_two_books_licenses),
