@@ -225,6 +225,19 @@ LOCKED = (".doc", ".docm", ".docx", ".dot", ".dotm", ".dotx", ".odp", ".ods", ".
           ".xls", ".xlsb", ".xlsm", ".xlsx", ".xlt", ".xltm", ".xltx")
 
 
+def looks_locked(path):
+    """Whether path looks like a lock file, whatever kind of file its name
+    says it's beside: ~$ before the name, no more than a lock file's bytes,
+    and those of no kind known here. Whether Word keeps one beside a web
+    page or a text file it has open wasn't tried, so what's said of one so
+    named is that it looks like one."""
+    try:
+        return os.path.basename(path).startswith("~$") and os.path.getsize(path) <= 1024 \
+            and sniff(read_head(path) or b"") in (None, "empty")
+    except OSError:
+        return False
+
+
 def lock_file(path):
     """Whether path is the file Word, PowerPoint, or Excel keeps beside one
     it has open, which says who has it: ~$ and that one's name, with its
@@ -236,13 +249,7 @@ def lock_file(path):
     began with a NUL was passed over by the check of kinds and the report
     of what a file can do, and was in the book, the second with the script
     it held (measured, 2026-12-26)."""
-    name = os.path.basename(path)
-    if not name.startswith("~$") or os.path.splitext(name)[1].lower() not in LOCKED:
-        return False
-    try:
-        return os.path.getsize(path) <= 1024 and sniff(read_head(path) or b"") in (None, "empty")
-    except OSError:
-        return False
+    return os.path.splitext(path)[1].lower() in LOCKED and looks_locked(path)
 
 
 def picture_slip(found, role):
@@ -265,15 +272,19 @@ NAMED = {".docx": "a Word file", ".doc": "a Word file", ".pptx": "a PowerPoint d
 
 
 def said(path, found, role, kinds, shown=None):
-    """What to say of a file that isn't what its name says."""
+    """What to say of a file that isn't what its name says, and of one that
+    looks like a lock file, which lock_file doesn't pass over under a name
+    that isn't an Office file's, what to do."""
     name = shown or path
+    locked = (". It looks like the file Word keeps beside a document that's open in it: close "
+              "the document in Word, or delete this file") if looks_locked(path) else ""
     what = NAMED.get(os.path.splitext(path)[1].lower()) \
         or " or ".join(WORDS.get(k, k) for k in kinds)
     if found == "empty":
         return (f"{name} is named as {what}, and it's empty, as a file on a cloud-synced drive "
-                "(OneDrive, Google Drive, Dropbox) can be until it's downloaded")
+                f"(OneDrive, Google Drive, Dropbox) can be until it's downloaded{locked}")
     return (f"{name} is named as {what}, and its first bytes are "
-            f"{WORDS.get(found, found)}")
+            f"{WORDS.get(found, found)}{locked}")
 
 
 # The extension a picture of each kind is saved under.

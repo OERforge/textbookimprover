@@ -12231,6 +12231,19 @@ def check_filekinds():
         "~$pic.png": lock.ljust(162, b"\0"), "~$words.txt": lock.ljust(162, b"\0"),
         "~$none": lock.ljust(162, b"\0"), "~$empty.html": b""}.items()}
     said = filekinds.said("src/book/page.png", *found["page.png"])
+    # What's said of a file that looks like a lock file under a name none
+    # is passed over by, and of the others a lock file's name alone has.
+    advised = []
+    for name, data in {"~$page.html": lock.ljust(162, b"\0"), "~$empty.html": b"",
+                       "~$large.html": lock.ljust(1025, b"\0"), "page.html": lock,
+                       "~$zip.html": heads["zip"] + b"\0" * 100}.items():
+        path = write(name, data)
+        line = filekinds.said(path, *filekinds.mismatch(path), shown=name)
+        if line.endswith(". It looks like the file Word keeps beside a document that's open in "
+                         "it: close the document in Word, or delete this file"):
+            advised.append(name)
+        elif "Word" in line:
+            advised.append(line)
     media = {kind: epubsource.sniff(heads[kind]) for kind in ("png", "jpeg", "gif", "webp",
                                                               "svg", "pdf", "html")}
     return [
@@ -12264,6 +12277,9 @@ def check_filekinds():
         ("each is said by its name and its bytes",
          lambda: said == "src/book/page.png is named as a PNG picture, and its first bytes "
          "are a web page (HTML)" or fail(said)),
+        ("one that looks like a lock file under a page's name is said to, with what to do, and "
+         "no other: a larger one, one without its name, or one of a kind that's known",
+         lambda: advised == ["~$page.html", "~$empty.html"] or fail(str(advised))),
         ("epubsource.sniff gives the media type of a picture a page can show, and nothing "
          "for another kind",
          lambda: media == {"png": "image/png", "jpeg": "image/jpeg", "gif": "image/gif",

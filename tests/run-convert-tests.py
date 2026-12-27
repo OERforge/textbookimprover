@@ -7001,10 +7001,12 @@ def case_kinds(work):
          and os.path.isfile(os.path.join(locked, "output", "html", "media-a.html"))
          or fail(locked_said[-600:])),
         ("a page and a finished page named as lock files are read as any other: each of no "
-         "kind the check knows stops the run, and neither is in the book",
+         "kind the check knows stops the run, which says it looks like Word's and what to do, "
+         "and neither is in the book",
          lambda: named_run.returncode != 0 and stopped in named_said and all(
              f"ERROR: src/book/{name} is named as {what}, and its first bytes are nothing this "
-             "check knows." in named_said
+             "check knows. It looks like the file Word keeps beside a document that's open in "
+             "it: close the document in Word, or delete this file." in named_said
              for name, what in (("~$two.md", "Markdown"), ("_pt/~$three.html", "a web page")))
          and not os.path.exists(os.path.join(named, "output", "html"))
          or fail(named_said[-700:])),
