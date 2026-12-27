@@ -31010,6 +31010,7 @@ def check_man_pages():
     one out of the repository dropped; a program's parser read without
     the program going on, a help left out where it's suppressed; and,
     with Pandoc, an option's two hyphens kept in the page man reads."""
+    import playwrightenv
     man = load(os.path.join(ROOT, "util", "man-pages.py"), "manpages")
 
     def action(options, **given):
@@ -31107,6 +31108,12 @@ def check_man_pages():
          "an address is kept",
          lambda: targets == ["words", "https://example.org/repo/docs/layout.md#a", "words",
                              "https://example.org/", "words"] or fail(repr(targets))),
+        ("the page of each program that takes --wcag names the two variables that say an "
+         "environment or a browser is one to start",
+         lambda: all(f"\n- `{name}`\n" in man.read(os.path.join(
+             ROOT, "man", f"textbookimprover-{page}.1.md"))
+             for page in ("convert", "check-output", "audit")
+             for name in (playwrightenv.VARIABLE, playwrightenv.BROWSERS))),
         ("a program's parser is read without the program going on: its options, its hidden "
          "one left out",
          lambda: [a["options"] for a in read["actions"]]

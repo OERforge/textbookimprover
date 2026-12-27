@@ -118,6 +118,10 @@ The options `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processe
 
   The virtual environment Playwright is in, for `--wcag`, when it is not `~/.local/opt/textbookimprover-venv`. Set to nothing, none is looked for.
 
+- `TEXTBOOKIMPROVER_BROWSERS`
+
+  The folder Playwright keeps its browsers in, when its Chromium is to be started for `--wcag` though someone else could have changed it. It is not for a service that takes books from strangers.
+
 # EXAMPLES
 
 In these commands, `$T` is the folder TextbookImprover is in.
