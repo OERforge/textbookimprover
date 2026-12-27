@@ -44,6 +44,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 
@@ -7107,26 +7108,87 @@ def case_remote_pictures(work):
     the EPUB, Word, and PowerPoint writers would fetch as they build,
     unless --allow-remote-pictures, which warns and is counted in the
     targets' stamps; a file: URL is a full path, which nothing lets
-    through; a link by URL is a link."""
+    through; a link by URL is a link. What's said of the targets is what
+    they do, with a dummy picture on a server on this machine: in the
+    sandbox nothing is asked for, a Word file comes out without the
+    picture, and a PowerPoint file isn't written; without one, each
+    fetches it."""
+    import http.server
+    import sandbox
+
     def fail(message):
         raise AssertionError(message)
 
-    def project(name, page, source="one.md"):
+    def project(name, page, source="one.md", part="book", target="html", more=""):
         folder = os.path.join(work, name)
         for path, text in (("project.yaml", "project:\n  identifier: org.example.remote\n"
-                                            "  title: Remote\n"),
-                           ("conversion.yaml", "targets:\n  html:\n    format: html\n"),
-                           ("src/book/" + source, page)):
+                                            "  title: Remote\n" + more),
+                           ("conversion.yaml", f"targets:\n  {target}:\n    format: {target}\n"),
+                           (f"src/{part}/{source}", page)):
             os.makedirs(os.path.dirname(os.path.join(folder, path)), exist_ok=True)
             with open(os.path.join(folder, path), "w", encoding="utf-8") as fh:
                 fh.write(text)
         return folder
 
-    def run(folder, *options):
+    def run(folder, *options, sandboxed=False):
         done = subprocess.run(
-            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet", *options],
-            cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            ["python3", os.path.join(BIN, "convert.py"),
+             *([] if sandboxed else ["--no-sandbox"]), "--quick", "--quiet", *options],
+            cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env=dict(((name, value) for name, value in os.environ.items()
+                      if not name.lower().endswith("_proxy")), no_proxy="*"))
         return done, done.stdout + done.stderr
+
+    # A dummy picture on this machine, each asking for it counted.
+    asked = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(PIXEL)))
+            self.end_headers()
+            self.wfile.write(PIXEL)
+
+        def log_message(self, *args):
+            pass
+
+    def built(name, target, sandboxed):
+        """What a build with --allow-remote-pictures of a page showing the
+        server's picture does: (its exit code, what it said, whether the
+        server was asked, the pictures in the file, or None for no file)."""
+        slides = target == "pptx"
+        folder = project(name, ("---\ntitle: Talk\n---\n\n" if slides else "")
+                         + f"# One\n\n![a picture]({address}/{name}.png)\n",
+                         part="deck" if slides else "book", target=target,
+                         more="  parts:\n    deck:\n      kind: slides\n" if slides else "")
+        done, said = run(folder, "--allow-remote-pictures", sandboxed=sandboxed)
+        found = glob.glob(os.path.join(folder, "output", target, "*." + target))
+        held = None
+        if found:
+            with zipfile.ZipFile(found[0]) as made:
+                held = [n for n in made.namelist() if "/media/" in n]
+        return done.returncode, said, f"/{name}.png" in asked, held
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        address = f"http://127.0.0.1:{server.server_port}"
+        fetched = {target: built("open-" + target, target, False)
+                   for target in ("docx", "pptx")}
+        kind, why = sandbox.available()
+        shut = None
+        if sandbox.no_network(kind):
+            shut = {target: built("shut-" + target, target, True)
+                    for target in ("docx", "pptx")}
+            shut_stop = run(project("shut-stop", f"# One\n\n![a picture]({address}/x.png)\n"),
+                            sandboxed=True)[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+    left_out = ("so a Word file or a PDF comes out without them, and a PowerPoint file that "
+                "has one isn't written; a page's readers fetch them each time they read it. "
+                "util/import-files.py --fetch saves each picture into src/")
     markdown = project("markdown", "# One\n\n![a picture](http://127.0.0.1:9/a.png)\n\n"
                                    "[a link](https://example.org/page.html)\n")
     md_run, md_said = run(markdown)
@@ -7175,6 +7237,26 @@ def case_remote_pictures(work):
         ("and is counted in the stamps, so a run without it builds again, and stops",
          lambda: again_run.returncode != 0 and "a picture or a medium named by URL" in again_said
          or fail(again_said[-800:])),
+        ("without a sandbox, a Word and a PowerPoint target fetch it as they build, as the "
+         "warning says",
+         lambda: all(code == 0 and was_asked and held
+                     and "A Word, PDF, or PowerPoint target fetches them as it builds" in said
+                     for code, said, was_asked, held in fetched.values())
+         or fail(repr({t: (g[0], g[2], g[3], g[1][-600:]) for t, g in fetched.items()}))),
+        ("in the sandbox neither asks for it: the Word file comes out without it and the "
+         "PowerPoint file isn't written, as the warning says",
+         lambda: shut is None and print("  skip  no sandbox here that refuses the network"
+                                        + (f" ({why})" if why else "")) is None
+         or shut["docx"][0] == 0 and not shut["docx"][2] and shut["docx"][3] == []
+         and shut["pptx"][0] != 0 and not shut["pptx"][2] and shut["pptx"][3] is None
+         and all(left_out in got[1] and "fetches them as it builds" not in got[1]
+                 for got in shut.values())
+         or fail(repr({t: (g[0], g[2], g[3], g[1][-600:]) for t, g in shut.items()}))),
+        ("and the line a run stops with there says so too",
+         lambda: shut is None or "Stopping: 1 picture(s) or media are named by URL. The "
+         "sandbox a run converts in has no network, so a Word file or a PDF would come out "
+         "without them, and a PowerPoint file that has one wouldn't be written" in shut_stop
+         or fail(shut_stop[-800:])),
     ]
 
 def case_latex_reads(work):

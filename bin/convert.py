@@ -3228,8 +3228,8 @@ TRUST_SAID = "--trust-latex yes"
 TRUST_RECORD = {}
 TEX_FORMATS = ("pdf", "latex")
 # --allow-remote-pictures: a picture or a medium a page names by URL is
-# left for the writers and the readers to fetch, warned of once a part
-# (REMOTE_SAID), where it otherwise stops the run (check_remote).
+# left as it is, warned of once a part (REMOTE_SAID), where it otherwise
+# stops the run (check_remote, which says what becomes of it).
 ALLOW_REMOTE = False
 REMOTE_SAID = []
 # --sandbox-env NAME and --sandbox-read PATH: a variable the sandbox's
@@ -6431,29 +6431,44 @@ def run_inside(kind, command, base, inside, paths, sockets=()):
 def check_remote(remote):
     """Stop on the pictures and media a page names by URL ((source, URL)
     pairs, check_reads), unless --allow-remote-pictures, which warns of
-    them once. A Word, PDF, or PowerPoint target fetches such a picture
-    as it builds, from wherever it names, a server on the person's own
-    network too, and a page's readers fetch it each time they read it;
-    an EPUB links to it."""
+    them once. A page's readers fetch such a picture each time they read
+    it, and an EPUB links to it. What a run converts in its sandbox can't:
+    Pandoc leaves it out of a Word file and a PDF with a warning, and
+    doesn't write a PowerPoint file at all. Without a sandbox, or in one
+    that doesn't refuse the network (sandbox.no_network), each of the
+    three targets fetches it as it builds, from wherever it names, a
+    server on the person's own network too."""
     if not remote:
         return
+    import sandbox
+    shut = sandbox.no_network(sandbox.inside())
     shown = [f"{source} names {url}" for source, url in remote]
     if ALLOW_REMOTE:
         if (PART, tuple(remote)) not in REMOTE_SAID:
             REMOTE_SAID.append((PART, tuple(remote)))
             say(f"WARNING: --allow-remote-pictures: {len(remote)} picture(s) or media a page "
-                "names by URL are left as they are, for a Word, PDF, or PowerPoint target to "
-                "fetch as it builds and a page's readers each time they read it: "
-                + "; ".join(shown[:5]) + (f"; and {len(shown) - 5} more" if len(shown) > 5
-                                          else "") + ".")
+                "names by URL are left as they are. "
+                + ("The sandbox a run converts in has no network, so a Word file or a PDF "
+                   "comes out without them, and a PowerPoint file that has one isn't written; "
+                   "a page's readers fetch them each time they read it. " if shut else
+                   "A Word, PDF, or PowerPoint target fetches them as it builds, and a page's "
+                   "readers each time they read it. ")
+                + "util/import-files.py --fetch saves each picture into "
+                f"src/{PART}/, for every target. Here, " + "; ".join(shown[:5])
+                + (f"; and {len(shown) - 5} more" if len(shown) > 5 else "") + ".")
         return
     for line in shown:
         say(f"ERROR: {line}, a picture or a medium named by URL.")
-    die(f"Stopping: {len(remote)} picture(s) or media are named by URL, which a Word, PDF, or "
-        "PowerPoint target fetches as it builds, from wherever it names, and a page's "
-        "readers each time they read it. util/import-files.py --fetch saves each into "
-        f"src/{PART}/ and names it there; or --allow-remote-pictures leaves them as they are "
-        "for this run. Nothing was converted.")
+    die(f"Stopping: {len(remote)} picture(s) or media are named by URL. "
+        + ("The sandbox a run converts in has no network, so a Word file or a PDF would come "
+           "out without them, and a PowerPoint file that has one wouldn't be written; a "
+           "page's readers would fetch them, from wherever each names, each time they read "
+           "it. " if shut else
+           "A Word, PDF, or PowerPoint target would fetch them as it builds, from wherever "
+           "each names, and a page's readers each time they read it. ")
+        + f"util/import-files.py --fetch saves each picture into src/{PART}/ and names it "
+        "there (save a video or a sound there yourself); or --allow-remote-pictures leaves "
+        "them as they are for this run. Nothing was converted.")
 
 
 def media_gate(base, stems, media_rows, report_path, namings=((True, False),)):
@@ -11534,11 +11549,12 @@ def main():
                              "the whole file system, your home folder or one holding it, nor /root; "
                              "may be given again")
     parser.add_argument("--allow-remote-pictures", action="store_true", default=None,
-                        help="leave a picture or a medium a page names by URL for a Word, "
-                             "PDF, or PowerPoint target to fetch as it builds, and the "
-                             "pages' readers as they read, where it otherwise stops the run; "
-                             "util/import-files.py --fetch saves each into the project "
-                             "instead")
+                        help="leave a picture or a medium a page names by URL as it is, "
+                             "where it otherwise stops the run: a page's readers fetch it "
+                             "as they read, but the sandbox has no network, so a Word file "
+                             "or a PDF comes out without it and a PowerPoint file that has "
+                             "one isn't written; util/import-files.py --fetch saves "
+                             "each picture into the project instead, for every target")
     parser.add_argument("--no-sandbox", action="store_true", default=None,
                         help="convert without the sandbox (bubblewrap, or Landlock) that "
                              "keeps a run to the project, its programs, and output/, with no "

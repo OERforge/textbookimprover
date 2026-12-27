@@ -217,6 +217,13 @@ def inside():
     raise Unavailable(f"{INSIDE} says the run is inside {kind}, and it isn't")
 
 
+def no_network(kind):
+    """Whether kind, the sandbox a run is in (inside) or None, keeps what's
+    in it from the network: bubblewrap does, and Landlock from its version
+    4 (Linux 6.7), the first to refuse TCP."""
+    return kind == "bwrap" or kind == "landlock" and landlock_version() >= 4
+
+
 def within():
     """The sandbox this process is in, a run's or one its programs were
     started in, or None: what INSIDE says, believed only where it shows

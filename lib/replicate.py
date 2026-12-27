@@ -270,7 +270,7 @@ def unreplicated(made, latexmkrc=()):
                       (f"{sum(counts)} picture(s) or media a page names by URL" if counts
                        else "any picture or medium a page names by URL, which the record, "
                        "an older one, doesn't count")
-                      + ", which a Word, PDF, or PowerPoint target fetches as it builds"))
+                      + ", which stops a run without it"))
     given = [n for n in ("--trust-latexmkrc", "--latexmkrc") if n in names]
     if latexmkrc and level == "yes" and (given or preset == "dont-blame-ti"):
         found.append((given[0] if given else "--dont-blame-ti's --trust-latexmkrc",
