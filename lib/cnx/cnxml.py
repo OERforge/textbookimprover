@@ -965,9 +965,14 @@ class Converter:
             elif name == "iframe":
                 out.append(self.frame(child, alt))
             elif name in ("video", "audio"):
-                tag = name
-                media = E(tag, {"src": self.book.media_href(
-                    self.module, child.get("src", "")), "controls": "controls"})
+                src = self.book.media_href(self.module, child.get("src", ""))
+                if src in getattr(self.book, "missing_media", {}):
+                    # As a picture's, above.
+                    gone = E("span", {"data-type": "missing-media"})
+                    gone.text = f"[{alt or ('A video' if name == 'video' else 'A sound')}: missing]"
+                    out.append(gone)
+                    continue
+                media = E(name, {"src": src, "controls": "controls"})
                 if alt:
                     media.text = alt
                 out.append(media)

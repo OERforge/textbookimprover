@@ -34,6 +34,12 @@
 -- exception: it keeps the Div, attributes and all, so a Markdown source
 -- holds the decision and reads back to it.
 --
+-- A video or a sound, an Image by its file's extension or a Span of class
+-- player, is a player on a page, in a reveal.js presentation, and in an
+-- EPUB, and its description in every other target but Markdown's and
+-- AsciiDoc's, a link where it's on another server (players.lua). Handed to
+-- LaTeX as a picture, one stopped a PDF.
+--
 -- A formula whose TeX opens with \displaystyle is in display style in the
 -- MathML of a page, an EPUB, and a deck's reveal.js presentation too, but
 -- in a heading, whose text the writer reads.
@@ -112,6 +118,85 @@ local function wanted(spec)
   end
   if any_plain then return keep == true end
   return true
+end
+
+-- A video or a sound as the target plays it, or its description where it
+-- plays none (players.lua). Each player's label is kept by its markup, for
+-- hidden_caption to compare a figure's caption with, as the writer does a
+-- picture's alt text.
+local players = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                          'players.lua' }))
+local player_labels = {}
+local ON_PAGE = FORMAT:match('html') ~= nil or FORMAT == 'revealjs'
+local IN_EPUB = FORMAT:match('epub') ~= nil
+
+-- What a player is in this target, or nil where the Image is a picture;
+-- and where it isn't one here, that it stands for one, and is a link.
+local function played(img, links)
+  if not players.kind(img) then return nil end
+  if ON_PAGE or IN_EPUB then
+    local markup, label = players.markup(img, links, IN_EPUB, IN_EPUB)
+    if markup then
+      player_labels[markup] = label
+      return pandoc.Inlines({ pandoc.RawInline('html', markup) })
+    end
+  end
+  local text, label, linked = players.stand_in(img, links)
+  lost('medium', label ~= '' and label or players.name_of(img.src))
+  return text, true, linked
+end
+
+-- A figure that holds a player and nothing else, where the target plays
+-- none: its description, and its caption where that says something else.
+-- A figure of words alone is one a PDF's reader has nothing to look at in.
+local function player_figure(fig, img, links)
+  local text, stands, linked = played(img, links)
+  if text == nil then return nil end
+  if not stands then
+    fig.content = { pandoc.Plain(text) }
+    return fig
+  end
+  local blocks = pandoc.Blocks({})
+  local same = pandoc.utils.stringify(text) == pandoc.utils.stringify(fig.caption.long)
+  if linked or img.identifier ~= '' or not same then blocks:insert(pandoc.Para(text)) end
+  if #blocks == 0 or not same then blocks:extend(fig.caption.long) end
+  blocks = blocks:map(function(block)
+    return block.t == 'Plain' and pandoc.Para(block.content) or block
+  end)
+  if fig.identifier == '' then return blocks end
+  return pandoc.Div(blocks, pandoc.Attr(fig.identifier))
+end
+
+local function lone_player(blocks)
+  if #blocks ~= 1 or (blocks[1].t ~= 'Plain' and blocks[1].t ~= 'Para')
+      or #blocks[1].content ~= 1 then
+    return nil
+  end
+  local only = blocks[1].content[1]
+  if only.t == 'Image' then return players.kind(only) and only or nil, {} end
+  if only.t == 'Span' then return players.in_span(only) end
+  return nil
+end
+
+local with_players = {}
+if not SOURCE_WRITERS[FORMAT] then
+  with_players = {
+    traverse = 'topdown',
+    Figure = function(fig)
+      local img, links = lone_player(fig.content)
+      if not img then return nil end
+      return player_figure(fig, img, links), false
+    end,
+    Span = function(span)
+      local img, links = players.in_span(span)
+      if not img then return nil end
+      return played(img, links), false
+    end,
+    Image = function(img)
+      local text = played(img, {})
+      if text then return text, false end
+    end,
+  }
 end
 
 -- An image on another server can't be in an EPUB: the package holds its
@@ -612,6 +697,9 @@ local function hidden_caption(fig)
     -- text, beside which the writer hides no caption, a formula in it or
     -- not, as it would beside the picture.
     alt = pandoc.utils.stringify(only.content)
+  elseif only.t == 'RawInline' and player_labels[only.text] then
+    -- A player, whose label a screen reader reads as a picture's alt text.
+    alt = player_labels[only.text]
   else
     return nil
   end
@@ -1158,6 +1246,7 @@ return {
   -- text, or with that link's text, once the link is made, and before a
   -- formula in display style is raw HTML.
   { Pandoc = formula_alts },
+  with_players,
   { Image = remote_image, Link = local_file_link },
   { Pandoc = hidden_captions },
   { Link = notes_after },

@@ -460,6 +460,8 @@ def case_rewriting(work):
         {"t": "Image", "c": [["", [], []], [{"t": "Str", "c": "z"}],
                              ["z.png", ""]]},
     ], found)
+    played = {"images": 0, "without_alt": 0, "math": 0}
+    epub.count_images([{"t": "Image", "c": [["", [], []], [], ["clip.mp4", ""]]}], played)
     return [
         ("ids get the page prefix",
          lambda: rewritten["c"][0][0] == "p--intro"
@@ -479,6 +481,21 @@ def case_rewriting(work):
          lambda: found == {"images": 3, "without_alt": 1, "math": 0}),
         ("the derived summary reads the counts",
          lambda: "1 of 3 images" in epub.derived_summary(found)),
+        ("a video or a sound is no image, and its book claims it's heard, its hazards unknown, "
+         "and text alone not enough, with captions only where every one has them",
+         lambda: played == {"images": 0, "without_alt": 0, "math": 0}
+         and epub.accessibility_claims(dict(played, players={
+             "video": 1, "audio": 0, "captioned": 1})) == {
+                 "accessModes": ["textual", "visual", "auditory"],
+                 "accessModeSufficient": ["textual,visual,auditory"],
+                 "accessibilityFeatures": ["structuralNavigation", "tableOfContents",
+                                           "readingOrder", "closedCaptions"],
+                 "accessibilityHazards": ["unknown"]}
+         and "closedCaptions" not in epub.accessibility_claims(dict(played, players={
+             "video": 1, "audio": 1, "captioned": 1}))["accessibilityFeatures"]
+         and epub.accessibility_claims(played)["accessibilityHazards"] == ["none"]
+         and "It plays 1 video and 2 sound recordings, none with captions." in
+         epub.derived_summary(dict(played, players={"video": 1, "audio": 2, "captioned": 0}))),
     ]
 
 

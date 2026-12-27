@@ -104,6 +104,15 @@ end
 -- declaration HTML sources get is made here, by html-source.lua's own
 -- handler. A native AsciiDoc table never has any, so it's untouched.
 local HERE = PANDOC_SCRIPT_FILE:match('^(.*)[/\\]') or '.'
+local players = dofile(HERE .. '/players.lua')
+local imagesdir = ''       -- the page's, once Pandoc below has read it
+local function placed(path)
+  if imagesdir == '' or not relative(path)
+      or path:sub(1, #imagesdir + 1) == imagesdir .. '/' then
+    return path
+  end
+  return imagesdir .. '/' .. path
+end
 local html_table
 do
   local env = setmetatable({}, { __index = _G })
@@ -120,13 +129,14 @@ end
 
 local function layout(el)
   local attrs = el.attributes
-  local width, height = attrs.width, attrs.height
-  if not (width or height or attrs.target) then return nil end
-  attrs.width, attrs.height, attrs.target = nil, nil, nil
-  if (width or height) and (el.t == 'Div' or el.t == 'Figure') then
+  local width, height, poster = attrs.width, attrs.height, attrs.poster
+  if not (width or height or poster or attrs.target) then return nil end
+  attrs.width, attrs.height, attrs.poster, attrs.target = nil, nil, nil, nil
+  if (width or height or poster) and (el.t == 'Div' or el.t == 'Figure') then
     el = el:walk({
       Image = function(img)
         local style = {}
+        if poster and players.kind(img) then img.attributes.poster = placed(poster) end
         for name, value in pairs({ width = width, height = height }) do
           if value and not img.attributes[name] then
             if value:match('^%d+$') then
@@ -149,7 +159,7 @@ local function layout(el)
 end
 
 function Pandoc(doc)
-  local imagesdir = doc.meta.imagesdir
+  imagesdir = doc.meta.imagesdir
     and pandoc.utils.stringify(doc.meta.imagesdir)
     or os.getenv('ASCIIDOC_IMAGESDIR') or ''
   imagesdir = imagesdir:gsub('/+$', '')
@@ -164,14 +174,18 @@ function Pandoc(doc)
   end
   doc = doc:walk({
     Image = function(img)
-      local changed = false
-      if imagesdir ~= '' and relative(img.src)
-          and img.src:sub(1, #imagesdir + 1) ~= imagesdir .. '/' then
-        img.src = imagesdir .. '/' .. img.src
-        changed = true
-      end
+      local given = img.src
+      img.src = placed(given)
+      local changed = img.src ~= given
       if alt_to_caption(img, img.attributes.alt) then
         img.attributes.alt = nil
+        changed = true
+      end
+      -- video::clip.mp4[] and audio::talk.mp3[] have no description, for
+      -- which Pandoc's reader gives the file's name: none, so that it's
+      -- reported, and can be given one, as a picture's is.
+      if players.kind(img) and pandoc.utils.stringify(img.caption) == given then
+        img.caption = pandoc.Inlines({})
         changed = true
       end
       -- image:x.png[link=...] is a linked image, read as an attribute.

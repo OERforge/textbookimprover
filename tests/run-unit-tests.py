@@ -21816,6 +21816,8 @@ def check_filters_in_time():
     a word of four hundred thousand characters for an AsciiDoc target
     (markdown-source.lua), and a sidecar line of sixty thousand byte-order
     marks (the CSV readers of figures-and-tables.lua and math-repair.lua).
+    And runs of a <video>'s tags, opened and never closed, closed and never
+    opened, and four thousand sources and captions in one (players.lua).
     And math-repair.lua's runs of math that aren't one, of plain letters,
     and of one long formula (each read again from every atom), and a word
     of 1.2 million letters, which table.unpack refused, and its runs of en
@@ -21914,6 +21916,10 @@ def check_filters_in_time():
     attributes = run("frame.html", ["-f", "html+raw_html", "-t", "html", "-L", lua("html-raw.lua")],
                      '<p>Words.</p><iframe src="https://example.org/v" title="A video"'
                      + "".join(" a%d" % n for n in range(160000)) + "></iframe>")
+    videos = run("videos.html", ["-f", "html+raw_html", "-t", "html", "-L", lua("html-raw.lua"),
+                                 "-L", lua("target-blocks.lua")],
+                 "<p>Words.</p>" + "<video src=a.mp4>" * 8000 + "</audio>" * 8000 + "<video>"
+                 + "<source src=b.mp4>" * 4000 + "<track src=c.vtt>" * 4000 + "w</video>")
     word = run("word.md", ["-f", "markdown", "-t", "asciidoc", "-L", lua("markdown-source.lua")],
                "A " + "a" * 400000 + ": the end.\n")
     marks = b"kind,before,page\n" + b"\xef\xbb\xbf" * 60000 + b"x,y,z\n"
@@ -21961,6 +21967,7 @@ def check_filters_in_time():
     if took >= 10:
         print(f"  the width: {took:.1f} s")
     for what, (seconds, _) in (("the frame's attributes", attributes), ("the word", word),
+                               ("the videos", videos),
                                ("the marks, math-repair.lua", keep),
                                ("the marks, figures-and-tables.lua", bare),
                                ("math-repair.lua's runs", runs), ("the dashes", dashes),
@@ -21977,6 +21984,10 @@ def check_filters_in_time():
         ("a frame's tag of a hundred and sixty thousand attributes read in time, the frame kept",
          lambda: attributes[0] < 10 and 'src="https://example.org/v"' in attributes[1]
          and 'a159999="a159999"' in attributes[1]),
+        ("sixteen thousand of a <video>'s and an <audio>'s tags that pair with none, and one of "
+         "four thousand files and as many captions, read in time, the one kept",
+         lambda: videos[0] < 10 and videos[1].count("<video") == 1
+         and videos[1].count("<source") == 4000 and videos[1].count("<track") == 4000),
         ("a word of four hundred thousand characters escaped for AsciiDoc in time",
          lambda: word[0] < 10 and "a" * 400000 in word[1]),
         ("a sidecar line of sixty thousand byte-order marks read in time, by both readers",
@@ -25084,6 +25095,159 @@ def check_built_pages():
          and calls("strip_active_target", "built_pages")
          and calls("strip_active_target", "strip_pages")
          and calls("built_pages", "check_pages") and revealjs_passed()),
+    ]
+
+
+def check_players():
+    """A video and a sound as bin/players.lua reads and writes them and
+    lib/players.py counts them: the extensions of each, one list written in
+    Lua, in Python, and in lib/filekinds.py; what's kept of a stranger's
+    <video>, by name and in quotes, its addresses only a file's or a
+    server's, and no mark a page could write; and which of a book's a
+    target has."""
+    import filekinds
+    import players
+    lua = os.path.join(ROOT, "bin", "players.lua")
+    with open(lua, encoding="utf-8") as fh:
+        listed = re.search(r"M\.KINDS = \{(.*?)\n\}", fh.read(), re.S).group(1)
+    in_lua = {"." + ext: kind for ext, kind in re.findall(r"(\w+) = '(\w+)'", listed)}
+    known = {ext for ext, (role, _) in filekinds.EXPECTED.items() if role == "medium"}
+
+    def image(src, text="", attributes=(), t="Image"):
+        return {"t": t, "c": [["", [], [list(a) for a in attributes]],
+                              [{"t": "Str", "c": text}] if text else [], [src, ""]]}
+
+    def player(src, *links):
+        return {"t": "Span", "c": [["", ["player"], []], [image(src)] + [
+            {"t": "Link", "c": [["", [kind], [["kind", "captions"]]], [], [target, ""]]}
+            for kind, target in links]]}
+    passage = {"t": "Div", "c": [["", [], [["targets", "web"]]], [
+        {"t": "Para", "c": [image("web.webm")]}]]}
+    book = [{"t": "Para", "c": [player("a.mp4", ("source", "a.webm"), ("track", "a.vtt")),
+                                image("b.mp3"), image("c.png")]},
+            {"t": "Para", "c": [image("https://example.org/far.mp4?x=1.png")]}, passage]
+    kinds = [players.kind(image(*given)) for given in (
+        ("a.MP4",), ("a.b.ogg?x#t=1",), ("data:audio/mpeg;base64,AA",), ("a.png",), ("mp4",),
+        ("https://example.org/watch", "", [("player", "video")]), ("a.png?b.mp4",))]
+    rows = [
+        ("the extensions of a video and of a sound are the same in bin/players.lua, "
+         "lib/players.py, and lib/filekinds.py",
+         lambda: in_lua == players.KINDS and set(in_lua) | {".vtt"} == known),
+        ("an Image's kind is its extension's, whatever follows the path, a data: address's, or "
+         "what it says",
+         lambda: kinds == ["video", "audio", "audio", None, None, "video", None]),
+        ("a player's other files and its captions are named, a poster too, and no other link's",
+         lambda: players.files(book[0]["c"][0]) == ["a.webm", "a.vtt"]
+         and players.files(image("a.mp4", "", [("poster", "p.png")])) == ["p.png"]
+         and players.files({"t": "Span", "c": [["", [], []], book[0]["c"][0]["c"][1]]}) == []),
+        ("an EPUB's are counted by kind and by captions, not one on another server or in another "
+         "target's passage",
+         lambda: players.held(book, "epub") == {"video": 1, "audio": 1, "captioned": 1}
+         and players.held(book, "web") == {"video": 2, "audio": 1, "captioned": 1}),
+        ("what a PDF doesn't play is said, each file once, and nothing where there's none",
+         lambda: "WARNING: the pdf target can't play a video or a sound" in
+         players.not_played(book + book, "pdf") and players.not_played(book + book, "pdf")
+         .endswith(": a.mp4, b.mp3, far.mp4.")
+         and players.not_played([{"t": "Para", "c": [image("c.png")]}], "pdf") is None),
+    ]
+    if not shutil.which("pandoc"):
+        return rows
+
+    def read(page, to="html", **env):
+        """What a page's <video> comes to, and what the run says."""
+        done = subprocess.run(
+            ["pandoc", "-f", "html+raw_html+epub_html_exts", "-t", to, "--wrap=none"]
+            + [a for name in ("html-raw.lua", "target-blocks.lua")
+               for a in ("-L", os.path.join(ROOT, "bin", name))], input=page.encode(),
+            capture_output=True, env=dict(os.environ, **env))
+        out = done.stdout
+        if to == "epub3":
+            with zipfile.ZipFile(io.BytesIO(out)) as book:
+                out = b" ".join(re.findall(rb"<video.*?</video>",
+                                           book.read("EPUB/text/ch001.xhtml"), re.S))
+        return " ".join(out.decode("utf-8").split()), done.stderr.decode("utf-8", "replace")
+    quoted = read('<video src="c.mp4&quot; onerror=&quot;x" title="&quot;&gt;&lt;b&gt;" '
+                  'id="a&quot; b" style="&quot; c" onplay="void(0)" srcdoc="x" autoplay '
+                  'width="1&quot; d" preload="&quot; e"><track kind="captions" src="c.vtt&quot; f" '
+                  'srclang="&quot; g" label="&quot; h"><track kind="metadata" src="m.vtt">'
+                  '</video>')[0]
+    refused = [read(f'<video src="{address}">Words.</video>') for address in (
+        "javascript:void(0)", "JAVA&#9;SCRIPT:void(0)", "&#1;javascript:void(0)", "vbscript:x",
+        "data:text/html,x", "file:///x.mp4", "blob:x")]
+    poster = read('<video src="c.mp4" poster="java&#10;script:void(0)">w</video>')[0]
+    marked = read('<p>a <video src="c.mp4">w</video> <span id="textbookimprover-player-1"></span>b'
+                  '<span id="textbookimprover-player-2"></span></p>')[0]
+    nested = read('<video src="a.mp4"><video src="b.mp4">in</video>out</video>')
+    many = read("<p>a</p>" + ('<video src="' + "a" * 300 + '.mp4">') * 9)[1].splitlines()
+    closed = read('<p>a</p><audio src="a.mp3"/><p>b</p>')[0]
+    xhtml = read('<video src="a b.mp4" loop muted width="50%" height="20px"><source src="z.mp4">'
+                 '<track src="a.vtt" default></video>', "epub3")[0]
+    named = read('<video src="A%20b.mp4" poster="C d.png"><track src="E f.vtt"></video>',
+                 MEDIA_SAFE="1", MEDIA_LOWERCASE="1")[0]
+    timed = read('<video src="c.mp4#t=1,2.5">w</video>')[0]
+
+    def filtered(text, *names, to="markdown", **env):
+        return " ".join(subprocess.run(
+            ["pandoc", "-f", "markdown", "-t", to, "--wrap=none"]
+            + [a for name in names for a in ("-L", os.path.join(ROOT, "bin", name))], input=text,
+            capture_output=True, text=True, env=dict(os.environ, **env)).stdout.split())
+    among = filtered("<video controls>\nSee it. <source src=\"a.webm\"><source src=\"a.mp4\">\n"
+                     "<track kind=\"captions\" src=\"a.vtt\" />\n\nAnd *hear* it.\n</video>\n\n"
+                     "Words <track src=\"b.vtt\"> after.\n", "markdown-html.lua")
+    lowered = filtered("Words ![w](A.mp4){poster=P.png} here.", "target-blocks.lua",
+                       "safe-media.lua", MEDIA_SAFE="0", MEDIA_LOWERCASE="1")
+    small = filtered("Words ![w](a.mp3){width=8px} ![s](s.png){width=8px} here.",
+                     "figures-and-tables.lua", SPACER_BELOW="0.2in", STRIP_SPACER="true")
+    build_pdf = load(os.path.join(ROOT, "bin", "build-pdf.py"), "build_pdf_players")
+    played = {"blocks": [{"t": "Para", "c": [image("a.mp4"), image("https://example.org/b.mp3")]}]}
+    return rows + [
+        ("each value a page gives is in quotes, and nothing it can run is kept",
+         lambda: quoted == (
+             '<video controls id="a&quot; b" aria-label="&quot;&gt;&lt;b&gt;" style="&quot; c" '
+             'src="c.mp4&quot; onerror=&quot;x"><track kind="captions" src="c.vtt&quot; f" '
+             'label="&quot; h"><a href="c.mp4&quot; onerror=&quot;x">&quot;&gt;&lt;b&gt;</a>'
+             '</video>') or fail(quoted)),
+        ("a video at a script's address, however it's written, a page's, or this machine's is "
+         "left out, its words kept, and said; and so is a poster at one",
+         lambda: all("<video" not in out and "Words." in out and "WARNING" in said
+                     and "names no file a page can play" in said for out, said in refused)
+         and "script" not in poster and '<video controls aria-label="w" src="c.mp4">' in poster
+         or fail(repr(refused) + poster)),
+        ("a page that writes the id a tag is held by makes no player of it",
+         lambda: marked.count("<video") == 1 and marked.count("textbookimprover-player-") == 2
+         or fail(marked)),
+        ("one inside another is the inner, and the outer, never closed, is said",
+         lambda: nested[0].count("<video") == 1 and 'src="b.mp4"' in nested[0]
+         and "<video> (a.mp4) is left out" in nested[1] or fail(repr(nested))),
+        ("of nine never closed, five are named, each by the start of its address, and the rest "
+         "said in a line",
+         lambda: sum("is left out" in line and len(line) < 260 for line in many) == 5
+         and sum("and more like it" in line for line in many) == 1 or fail(repr(many))),
+        ("one that closes itself, as an EPUB's chapter may have, is one",
+         lambda: closed == '<p>a</p> <audio controls src="a.mp3"><a href="a.mp3">a.mp3</a>'
+                           '</audio> <p>b</p>' or fail(closed)),
+        ("an EPUB's is XML, a size not in pixels a style, its first file alone where its tag "
+         "names one",
+         lambda: all(part in xhtml for part in (
+             '<video controls="controls" height="20" loop="loop" muted="muted" '
+             'style="width: 50%" src="', 'a b.mp4"', '<track kind="subtitles" src="a.vtt" '
+             'label="subtitles" default="default"', ">a b.mp4</video>")) and "z.mp4" not in xhtml
+         or fail(xhtml)),
+        ("each file it names is named as it's copied, in lowercase where that's asked",
+         lambda: all(f'="{name}"' in named for name in ("a-b.mp4", "c-d.png", "e-f.vtt"))
+         or fail(named)),
+        ("a Markdown page's keeps its files and its captions among its words, and a <track> in no "
+         "<video> goes",
+         lambda: among == '[![See it. And hear it.](a.webm)[a.mp4](a.mp4){.source}[captions]'
+                          '(a.vtt){.track kind="captions"}]{.player} Words after.' or fail(among)),
+        ("a copy's poster is in lowercase as its video is, and a small player isn't taken for a "
+         "spacer, as a small picture is",
+         lambda: "(a.mp4)" in lowered and 'poster="p.png"' in lowered
+         and "(a.mp3)" in small and "s.png" not in small or fail(lowered + small)),
+        ("a PDF's own pictures are made ready without one, on another server or not",
+         lambda: build_pdf.latex_images(played, ROOT, os.path.join(ROOT, "none")) is played),
+        ("when it plays from and to is kept beside the file's name",
+         lambda: 'src="c.mp4#t=1,2.5"' in timed or fail(timed)),
     ]
 
 
@@ -37484,6 +37648,7 @@ GROUPS = [
      check_styles_in_time),
     ("a target's pages read again before it's put in place, as files and inside an EPUB",
      check_built_pages),
+    ("a video and a sound, read, written, and counted", check_players),
     ("a book's embedded player, kept under both options and listed", check_embedded_players),
     ("a frame's allow beyond a player's, a referrer policy that sends the whole address, and a "
      "ping found and held or taken off", check_frame_grants),

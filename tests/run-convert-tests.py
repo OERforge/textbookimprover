@@ -7187,7 +7187,7 @@ def case_remote_pictures(work):
     finally:
         server.shutdown()
         server.server_close()
-    left_out = ("so a Word file or a PDF comes out without them, and a PowerPoint file that "
+    left_out = ("so a Word file or a PDF comes out without such a picture, and a PowerPoint file that "
                 "has one isn't written; a page's readers fetch them each time they read it. "
                 "util/import-files.py --fetch saves each picture into src/")
     markdown = project("markdown", "# One\n\n![a picture](http://127.0.0.1:9/a.png)\n\n"
@@ -7241,7 +7241,7 @@ def case_remote_pictures(work):
         ("without a sandbox, a Word and a PowerPoint target fetch it as they build, as the "
          "warning says",
          lambda: all(code == 0 and was_asked and held
-                     and "A Word, PDF, or PowerPoint target fetches them as it builds" in said
+                     and "A Word, PDF, or PowerPoint target fetches a picture as it builds" in said
                      for code, said, was_asked, held in fetched.values())
          or fail(repr({t: (g[0], g[2], g[3], g[1][-600:]) for t, g in fetched.items()}))),
         ("in the sandbox neither asks for it: the Word file comes out without it and the "
@@ -7250,13 +7250,13 @@ def case_remote_pictures(work):
                                         + (f" ({why})" if why else "")) is None
          or shut["docx"][0] == 0 and not shut["docx"][2] and shut["docx"][3] == []
          and shut["pptx"][0] != 0 and not shut["pptx"][2] and shut["pptx"][3] is None
-         and all(left_out in got[1] and "fetches them as it builds" not in got[1]
+         and all(left_out in got[1] and "fetches a picture as it builds" not in got[1]
                  for got in shut.values())
          or fail(repr({t: (g[0], g[2], g[3], g[1][-600:]) for t, g in shut.items()}))),
         ("and the line a run stops with there says so too",
          lambda: shut is None or "Stopping: 1 picture(s) or media are named by URL. The "
          "sandbox a run converts in has no network, so a Word file or a PDF would come out "
-         "without them, and a PowerPoint file that has one wouldn't be written" in shut_stop
+         "without such a picture, and a PowerPoint file that has one wouldn't be written" in shut_stop
          or fail(shut_stop[-800:])),
     ]
 
@@ -10608,6 +10608,232 @@ def case_markdown_html(work):
         ("and so is a code block",
          lambda: '&lt;img src=&quot;/logo.png&quot; align=&quot;left&quot;&gt;'
          in page or '&lt;img src="/logo.png" align="left"&gt;' in page),
+    ]
+
+
+# Videos and sounds, dummies all: what a file of each kind begins with.
+DUMMY_MP4 = b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom" + b"\0" * 64
+DUMMY_MP3 = b"ID3\x03\0\0\0\0\0\0" + b"\xff\xfb\x90\x64" + b"\0" * 400
+DUMMY_VTT = "WEBVTT\n\n00:00.000 --> 00:02.000\nDummy words.\n"
+PLAYED_MD = """# One
+
+<video controls autoplay onerror="void(0)" width="320" poster="A still.png" loop
+aria-label="A dot &quot;crosses&quot; the screen.">
+  <source src="My clip.mp4" type="video/mp4; codecs=avc1"><source src="clip2.mp4" type="video/mp4">
+  <track kind="captions" src="clip.vtt" srclang="en" label="English" default>
+</video>
+
+In a line, <audio src="talk.mp3">a talk</audio>, and a sound with no description:
+
+<audio src="talk.mp3" controls>Your browser does not support the audio element.</audio>
+
+![A square turns.](clip2.mp4)
+"""
+PLAYED_HTML = ('<!DOCTYPE html>\n<html lang="en"><head><title>Two</title></head><body><h1>Two</h1>'
+               '<figure id="dot"><video src="clip2.mp4" controls>A dot.</video><figcaption>'
+               'Figure 1. The dot.</figcaption></figure><p>See <a href="#dot">it</a>.</p>'
+               '</body></html>\n')
+PLAYED_ADOC = "= Three\n\nWords.\n\nvideo::clip2.mp4[width=200,poster=\"A still.png\"]\n"
+
+
+def case_players(work):
+    """A video and a sound, which a run dropped from a page without a word:
+    a <video> and an <audio> in Markdown and in HTML, a Markdown page's
+    ![](clip.mp4), and AsciiDoc's video macro, in each target. A page and
+    an EPUB play it, built from what's kept by name, its captions with it;
+    a Word file, LaTeX, and a PDF have its description, as the run says;
+    and a Markdown and an AsciiDoc copy read back to the same player. One
+    whose file, or whose captions, aren't there stops the run, one on
+    another server stops it but with --allow-remote-pictures, and one that
+    can't be kept is said."""
+    def write(folder, files):
+        for name, text in files.items():
+            os.makedirs(os.path.dirname(place(folder, name)), exist_ok=True)
+            with open(place(folder, name), "wb") as fh:
+                fh.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+    held = {"My clip.mp4": DUMMY_MP4, "clip2.mp4": DUMMY_MP4, "talk.mp3": DUMMY_MP3,
+            "clip.vtt": DUMMY_VTT, "A still.png": ONE_PIXEL}
+    write(work, dict(held, **{"one.md": PLAYED_MD, "two.html": PLAYED_HTML,
+                              "_pt/five.html": '<!DOCTYPE html>\n<html lang="en"><head><title>Five'
+                              '</title></head><body><h1>Five</h1><video src="clip2.mp4" controls '
+                              'poster="finished.png">A finished one.</video></body></html>\n',
+                              "finished.png": ONE_PIXEL,
+                              "three.adoc": PLAYED_ADOC, "media/clip3.mp4": DUMMY_MP4,
+                              "media/still3.png": ONE_PIXEL,
+                              "four.adoc": "= Four\n:imagesdir: media\n\nWords.\n\n"
+                              "video::clip3.mp4[poster=still3.png]\n"}))
+    pdf_too = shutil.which("lualatex") is not None
+    done = convert(work, "targets:\n" + "".join(
+        f"  {name}:\n    format: {kind}\n" for name, kind in (
+            ("html", "html"), ("md", "markdown"), ("adoc", "asciidoc"), ("epub", "epub3"),
+            ("docx", "docx"), ("tex", "latex")) + ((("pdf", "pdf"),) if pdf_too else ())),
+        fixtures=())
+    if done.returncode:
+        print("  " + done.stderr[-2000:])
+
+    def page(folder, target, name):
+        text = read(folder, target, name) if exists(folder, target, name) else ""
+        return re.sub(r"\s+", " ", text)
+    one, two, three = (page(work, "html", f"{n}.html") for n in ("one", "two", "three"))
+    full = ('<video controls aria-label="A dot &quot;crosses&quot; the screen." width="320" '
+            'poster="A-still.png" loop><source src="My-clip.mp4" type="video/mp4"><source '
+            'src="clip2.mp4" type="video/mp4"><track kind="captions" src="clip.vtt" '
+            'srclang="en" label="English" default><a href="My-clip.mp4">A dot '
+            '&quot;crosses&quot; the screen.</a></video>')
+    names, chapters, opf = [], "", ""
+    for name in os.listdir(place(work, "epub")) if exists(work, "epub") else []:
+        with zipfile.ZipFile(place(work, "epub", name)) as book:
+            names = book.namelist()
+            chapters = " ".join(book.read(n).decode("utf-8") for n in names if "/text/" in n)
+            opf = book.read(next(n for n in names if n.endswith(".opf"))).decode("utf-8")
+            problems = epubcheck(place(work, "epub", name))
+    word = ""
+    if exists(work, "docx", "one.docx"):
+        with zipfile.ZipFile(place(work, "docx", "one.docx")) as book:
+            word = "".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>",
+                                      book.read("word/document.xml").decode("utf-8")))
+            word_names = book.namelist()
+    fidelity = read(work, "output", "reports", "book", "fidelity.csv") \
+        if exists(work, "output", "reports", "book", "fidelity.csv") else ""
+    missing = read(work, "output", "reports", "book", "image-alt-missing.csv") \
+        if exists(work, "output", "reports", "book", "image-alt-missing.csv") else ""
+    latex = "".join(open(path, encoding="utf-8").read() for path in glob.glob(
+        os.path.join(place(work, "tex"), "**", "*.tex"), recursive=True))
+    checked = read(work, "output", "reports", "book", "output-check.csv") \
+        if exists(work, "output", "reports", "book", "output-check.csv") else ""
+
+    # Each copy read again, as a source of its own.
+    back = {}
+    for target, ending in (("md", ".md"), ("adoc", ".adoc")):
+        again = beside(work, "again-" + target)
+        for folder, _, files in os.walk(place(work, target)) if exists(work, target) else ():
+            for name in files:
+                path = os.path.join(folder, name)
+                with open(path, "rb") as fh:
+                    write(again, {os.path.relpath(path, place(work, target)): fh.read()})
+        convert(again, "targets:\n  html:\n    format: html\n", fixtures=())
+        back[target] = [re.findall(r"<(?:video|audio).*?</(?:video|audio)>",
+                                   page(again, "html", f"{n}.html")) for n in
+                        ("one", "two", "three")]
+    front = [re.findall(r"<(?:video|audio).*?</(?:video|audio)>", text)
+             for text in (one, two, three)]
+
+    def stopped(name, text, *arguments, **more):
+        folder = beside(work, name)
+        write(folder, dict({"one.md": "# One\n\n" + text + "\n"}, **more))
+        result = convert(folder, "targets:\n  html:\n    format: html\n  epub:\n"
+                                 "    format: epub3\n", arguments=arguments, fixtures=())
+        return folder, result, " ".join((result.stdout + result.stderr).split())
+    _, gone, gone_said = stopped("gone", '<video src="gone.mp4" controls></video>')
+    _, wordless, wordless_said = stopped(
+        "wordless", '<video src="a.mp4"><track kind="captions" src="gone.vtt"></video>',
+        **{"a.mp4": DUMMY_MP4})
+    far = ('<video src="https://example.org/far.mp4" poster="https://example.org/far.png" '
+           'controls>A far dot.<track kind="captions" src="//example.org/far.vtt"></video>')
+    _, remote, remote_said = stopped("remote", far)
+    allowed_in, allowed, _ = stopped("allowed", far, "--allow-remote-pictures")
+    allowed_page = page(allowed_in, "html", "one.html")
+    allowed_epub = ""
+    for name in os.listdir(place(allowed_in, "epub")) if exists(allowed_in, "epub") else []:
+        with zipfile.ZipFile(place(allowed_in, "epub", name)) as book:
+            allowed_epub = " ".join(book.read(n).decode("utf-8") for n in book.namelist()
+                                    if "/text/" in n)
+    left_in, left, left_said = stopped(
+        "left", 'Before.\n\n<video src="javascript:void(0)">Words one.</video>\n\n'
+        '<video src="a.mp4">\n\nWords two.', **{"a.mp4": DUMMY_MP4})
+    left_page = page(left_in, "html", "one.html")
+    return [
+        ("a page plays a <video> as its source has it, by name: its files, its captions, its "
+         "description, and its size, but not a handler or autoplay",
+         lambda: done.returncode == 0 and full in one and "onerror" not in one
+         and "autoplay" not in one or fail(one[-1500:])),
+        ("a sound in a line is in the line, and one whose only words are a browser's has no "
+         "description, and is reported",
+         lambda: 'In a line, <audio controls aria-label="a talk" src="talk.mp3"><a '
+         'href="talk.mp3">a talk</a></audio>, and a sound' in one
+         and '<audio controls src="talk.mp3"><a href="talk.mp3">talk.mp3</a></audio>' in one
+         and "support the audio element" not in one and "talk.mp3" in missing),
+        ("a Markdown page's ![](clip.mp4) is the same player, its figure's caption hidden from a "
+         "screen reader, which reads the player's label",
+         lambda: '<figure> <video controls aria-label="A square turns." src="clip2.mp4"><a '
+         'href="clip2.mp4">A square turns.</a></video> <figcaption><span aria-hidden="true">A '
+         'square turns.</span></figcaption> </figure>' in one or fail(one[-1500:])),
+        ("an HTML page's, in a figure, keeps its place, its caption, and the figure's id; and "
+         "AsciiDoc's video macro has its size and its poster, both under its imagesdir",
+         lambda: '<figure id="dot"> <video controls aria-label="A dot." src="clip2.mp4"><a '
+         'href="clip2.mp4">A dot.</a></video> <figcaption>Figure 1. The dot.</figcaption>' in two
+         and '<video controls width="200" poster="A-still.png" src="clip2.mp4">' in three
+         and '<video controls poster="media/still3.png" src="media/clip3.mp4">'
+         in page(work, "html", "four.html") or fail(two[-800:] + three[-800:])),
+        ("its files are copied beside the page, renamed as the page names them, and the page's "
+         "video with no captions is a note of the output check",
+         lambda: all(exists(work, "html", name) for name in (
+             "My-clip.mp4", "clip2.mp4", "talk.mp3", "clip.vtt", "A-still.png"))
+         and "media-no-captions" in checked),
+        ("a finished page's video keeps its tag on its page, its poster copied and listed in the "
+         "package, and is in the EPUB, which had dropped it",
+         lambda: 'poster="finished.png">A finished one.</video>' in page(work, "html", "five.html")
+         and exists(work, "html", "finished.png") and "finished.png" in read(
+             work, "output", "packages", "cartridge", "imsmanifest.xml")
+         and 'aria-label="A finished one."' in chapters),
+        ("a Markdown and an AsciiDoc copy, read again, give the same players",
+         lambda: [len(each) for each in front] == [4, 1, 1] and back["md"] == front
+         and back["adoc"] == front or fail(repr(back)[:3000])),
+        ("an EPUB holds each file, its captions among them and in the manifest, and plays them",
+         lambda: '<source type="video/mp4" src="../media/' in chapters
+         and re.search(r'<track kind="captions" src="\.\./media/captions0\.vtt"', chapters)
+         and any(n.endswith("media/captions0.vtt") for n in names)
+         and 'href="media/captions0.vtt" media-type="text/vtt"' in opf
+         and "<a href" not in "".join(re.findall(r"<video.*?</video>", chapters, re.S))
+         and not problems or fail(chapters[-1500:] + repr(problems))),
+        ("and claims no more than it knows: its hazards unknown, text alone not enough",
+         lambda: "accessibilityHazard\">unknown<" in opf and "accessMode\">auditory<" in opf
+         and "accessModeSufficient\">textual,visual,auditory<" in opf
+         and "It plays 6 videos and 2 sound recordings, 1 with captions." in opf
+         or fail(opf[:3000])),
+        ("a Word file has each one's description, or its file's name, and no file; fidelity.csv "
+         "names each",
+         lambda: "A dot &quot;crosses&quot; the screen." in word and "a talk, and a sound" in word
+         and "talk.mp3" in word and not any(n.endswith((".mp4", ".mp3")) for n in word_names)
+         and "docx,one,medium," in fidelity.replace('"', "") or fail(word + fidelity)),
+        ("LaTeX has its description, with no \\includegraphics, which stopped a PDF, nor the "
+         "file beside it; and the run says so",
+         lambda: "A square turns." in latex and "includegraphics" not in "".join(
+             re.findall(r".*(?:mp4|mp3).*", latex))
+         and not glob.glob(os.path.join(place(work, "tex"), "**", "*.mp4"), recursive=True)
+         and "WARNING: the tex target can't play a video or a sound: each is its description "
+         "there, its file's name where it has none, or a link where it's on another server: "
+         "clip2.mp4, clip3.mp4, My clip.mp4, talk.mp3." in done.stderr or fail(done.stderr[-2500:])),
+        ("skip: a PDF needs LuaLaTeX", lambda: True) if not pdf_too else
+        ("a PDF is built, and has its description",
+         lambda: exists(work, "pdf", "org.example.fixtures.pdf")
+         and (shutil.which("pdftotext") is None or "A square turns." in subprocess.run(
+             ["pdftotext", place(work, "pdf", "org.example.fixtures.pdf"), "-"],
+             capture_output=True, text=True).stdout)
+         and "WARNING: the pdf target can't play" in done.stderr),
+        ("a file that isn't there stops the run, named, as a picture's does, and so do captions "
+         "that aren't",
+         lambda: gone.returncode != 0 and "gone.mp4" in gone_said
+         and wordless.returncode != 0 and "gone.vtt" in wordless_said
+         or fail(gone_said[-500:] + wordless_said[-500:])),
+        ("one on another server stops it too, its poster and its captions named with it, but with --allow-remote-pictures, where a page "
+         "plays it from there and an EPUB links to it",
+         lambda: remote.returncode != 0 and all(
+             f"names {url}, a picture or a medium named by URL" in remote_said for url in (
+                 "https://example.org/far.mp4", "https://example.org/far.png",
+                 "//example.org/far.vtt")) and allowed.returncode == 0
+         and '<video controls aria-label="A far dot." poster="https://example.org/far.png" '
+         'src="https://example.org/far.mp4"><track kind="captions" src="//example.org/far.vtt"'
+         in allowed_page and '<a href="https://example.org/far.mp4">A far dot.</a>' in allowed_epub
+         and "<video" not in allowed_epub or fail(remote_said[-600:] + allowed_epub[-600:])),
+        ("one at a script's address, and one never closed, is left out, its words kept, and each "
+         "is said",
+         lambda: left.returncode == 0 and "<video" not in left_page and "javascript" not in left_page
+         and "Words one." in left_page and "Words two." in left_page
+         and "[html-raw] WARNING: one.md: a <video> (javascript:void(0)) is left out, and only the words "
+         "inside it kept: it names no file a page can play." in left_said
+         and "[html-raw] WARNING: one.md: a <video> (a.mp4) is left out, and only the words inside it kept: "
+         "it has no closing tag beside it." in left_said or fail(left_said[-1500:])),
     ]
 
 
@@ -21501,6 +21727,7 @@ CASES = [
     ("the footer on every page of every format", case_page_footer),
     ("a book's own template, stylesheet, and reference document", case_own_files),
     ("raw HTML in a Markdown source", case_markdown_html),
+    ("videos and sounds in each target", case_players),
     ("raw code in a Markdown source, as written", case_markdown_raw_code),
     ("a note in a link's text, after the link", case_note_in_link),
     ("title rows and bands, split and grouped", case_bands),

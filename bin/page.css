@@ -260,6 +260,10 @@ table caption {
 
 figure { margin: 1.5em 0; }
 figure img { height: auto; }
+/* A video or a sound no wider than the page (WCAG 1.4.10), as Pandoc's
+   stylesheet has a picture. */
+video, audio { max-width: 100%; }
+video { height: auto; }
 
 /* Pictures side by side in one figure, as a page saved from the web lays
    them out in a row of its grid (<figure><div class="row"><figure>, as

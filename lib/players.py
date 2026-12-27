@@ -1,0 +1,142 @@
+"""A video or a sound in a page Pandoc has read, for the programs that
+copy its files, count it, and build a book with it.
+
+bin/players.lua says how a page has one: an Image, as Pandoc's Markdown
+reader makes of ![A dot crosses the screen.](clip.mp4), or, with captions
+or another file of the same video, a Span of class player that holds the
+Image and a Link to each. What's here reads the same shapes from Pandoc's
+JSON:
+
+    kind(node)             "video", "audio", or None for a picture
+    files(node)            what the node names beside its own file
+    each(blocks, target)   [(node, whether it has captions)]
+    held(blocks, target)   {"video": 2, "audio": 0, "captioned": 1}
+    not_played(blocks, target)   what a PDF has in place of each, or None
+
+Copyright 2026 Robert Szarka
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import os
+import re
+from urllib.parse import unquote
+
+from bookcontents import passage_wants
+
+# Each extension's kind, as bin/players.lua's KINDS has it: the media
+# lib/filekinds.py knows, but captions.
+KINDS = {".mp4": "video", ".m4v": "video", ".mov": "video", ".webm": "video",
+         ".mkv": "video", ".ogv": "video",
+         ".mp3": "audio", ".m4a": "audio", ".ogg": "audio", ".oga": "audio",
+         ".opus": "audio", ".wav": "audio", ".flac": "audio"}
+DATA = re.compile(r"\s*data:(video|audio)/", re.I)
+REMOTE = re.compile(r"\s*(?:https?:|//)", re.I)
+# What beside the Image a player's Span holds: other files, and captions.
+BESIDE = {"source", "track"}
+
+
+def kind(node):
+    """What an AST's Image is: "video", "audio", or None for a picture."""
+    try:
+        attributes, address = node["c"][0][2], node["c"][2][0]
+        said = next((value for key, value in attributes if key == "player"), None)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    if said in ("video", "audio"):
+        return said
+    data = DATA.match(address)
+    if data:
+        return data.group(1).lower()
+    return KINDS.get(os.path.splitext(re.split(r"[?#]", address, maxsplit=1)[0])[1].lower())
+
+
+def beside(node):
+    """The Links in a Span of class player."""
+    try:
+        if node.get("t") == "Span" and "player" in node["c"][0][1]:
+            return [inline for inline in node["c"][1]
+                    if inline.get("t") == "Link" and BESIDE & set(inline["c"][0][1])]
+    except (AttributeError, KeyError, IndexError, TypeError):
+        pass
+    return []
+
+
+def files(node):
+    """What an AST's node names for a video or a sound beside its own file:
+    an Image's poster, and the target of each Link in a player. Each is
+    copied, and has to be there, as a picture does, which a link's file
+    doesn't."""
+    try:
+        if node.get("t") == "Image":
+            return [value for key, value in node["c"][0][2] if key == "poster"]
+        return [link["c"][2][0] for link in beside(node)]
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        return []
+
+
+def each(blocks, target):
+    """[(Image, whether it has captions)] of every video and sound in a
+    page for the target, in order: not one in a passage the target leaves
+    out (its targets attribute)."""
+    found, waiting = [], [(blocks, False)]
+    while waiting:
+        node, captioned = waiting.pop()
+        if isinstance(node, list):
+            waiting += [(value, captioned) for value in reversed(node)]
+        elif isinstance(node, dict):
+            content = node.get("c")
+            if node.get("t") == "Image" and kind(node):
+                found.append((node, captioned))
+                continue
+            if node.get("t") in ("Div", "Span"):
+                spec = next((value for key, value in content[0][2] if key == "targets"), None)
+                if spec is not None and not passage_wants(spec, target):
+                    continue
+                captioned = any(["kind", "captions"] in link["c"][0][2] for link in beside(node))
+            waiting += [(value, captioned) for value in node.values()]
+    return found
+
+
+def held(blocks, target):
+    """How many videos and sounds a target that holds its own files (an
+    EPUB) plays, and how many of them have captions: not one on another
+    server, which it links to."""
+    found = {"video": 0, "audio": 0, "captioned": 0}
+    for node, captioned in each(blocks, target):
+        if not REMOTE.match(node["c"][2][0]):
+            found[kind(node)] += 1
+            found["captioned"] += captioned
+    return found
+
+
+def not_played(blocks, target):
+    """A warning of what a target whose files can't play a video or a sound
+    (a PDF, LaTeX, a PowerPoint file) has in place of each, or None where
+    the book has none. A Word file's and an EPUB's are in fidelity.csv."""
+    names = []
+    for node, _captioned in each(blocks, target):
+        address = node["c"][2][0]
+        if address.lstrip()[:5].lower() == "data:":
+            names.append("data:")
+        else:
+            names.append(unquote(re.split(r"[?#]", address, maxsplit=1)[0].rstrip("/")
+                                 .rsplit("/", 1)[-1]))
+    if not names:
+        return None
+    names = list(dict.fromkeys(names))
+    return (f"WARNING: the {target} target can't play a video or a sound: each is its "
+            "description there, its file's name where it has none, or a link where it's on "
+            "another server: " + ", ".join(names[:5])
+            + (f", and {len(names) - 5} more" if len(names) > 5 else "") + ".")

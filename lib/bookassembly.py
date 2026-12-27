@@ -38,6 +38,7 @@ import sys
 
 import languages
 import oerconfig
+import players
 import projectarchive
 import projectpaths
 from bookcontents import (
@@ -322,7 +323,8 @@ def opens_with_h1(blocks):
 
 
 def count_images(node, found):
-    """Tally images and the ones with no alternative text.
+    """Tally images and the ones with no alternative text. A video or a
+    sound, which Pandoc has as one, isn't one (players.py).
 
     An image the filter marked decorative -- alt="" with
     aria-hidden="true" (role="presentation" in older intermediates) --
@@ -330,7 +332,7 @@ def count_images(node, found):
     alt and no such marker has not.
     """
     if isinstance(node, dict):
-        if node.get("t") == "Image":
+        if node.get("t") == "Image" and not players.kind(node):
             attr, alt, _ = node["c"]
             found["images"] += 1
             decorative = ["aria-hidden", "true"] in attr[2] \

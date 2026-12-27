@@ -112,6 +112,7 @@ class Page:
                                     # only formulas
         self.presentation = False   # a reveal.js presentation (its div)
         self.autoplays = []         # media set to start by itself (plays_itself)
+        self.uncaptioned = []       # videos with no captions (captions)
         self.parse_error = None
 
 
@@ -152,6 +153,13 @@ def plays_itself(tag, attributes):
     if tag == "iframe" and _asks_to_play(attributes.get("src")):
         return attributes["src"][:120]
     return None
+
+
+def captions(tag, attributes):
+    """Whether a start tag is a video's captions: a <track> of the kind
+    captions or subtitles, which is what one with no kind is."""
+    return tag == "track" and (attributes.get("kind") or "subtitles").strip().lower() in (
+        "captions", "subtitles")
 
 
 def is_math_span(classes):
@@ -253,6 +261,8 @@ class _Collector(HTMLParser):
         self._header = None         # a th being read: its words, its
                                     # formulas' TeX, and how deep in a math
                                     # element the parser is
+        self._video = None          # a video being read: its address, and
+                                    # whether it has captions
 
     def _end_header(self):
         """A th ends: a formula and nothing else in it is a finding."""
@@ -285,6 +295,11 @@ class _Collector(HTMLParser):
         played = plays_itself(tag, a)
         if played:
             self.page.autoplays.append(played)
+        if tag == "video":
+            self._video = [a.get("src") or "", False]
+        elif self._video:
+            self._video[0] = self._video[0] or (tag == "source" and a.get("src")) or ""
+            self._video[1] = self._video[1] or captions(tag, a)
         if a.get("id"):
             self.page.ids.append(a["id"])
         if tag == "span" and self._math is not None:
@@ -333,6 +348,10 @@ class _Collector(HTMLParser):
             self._table[1] = True
 
     def handle_endtag(self, tag):
+        if tag == "video" and self._video:
+            if not self._video[1]:
+                self.page.uncaptioned.append(self._video[0])
+            self._video = None
         if self._header is not None:
             if tag == "annotation":
                 self._header["annotation"] = False
@@ -420,6 +439,11 @@ def read_xhtml(name, markup):
         played = plays_itself(tag, el.attrib)
         if played:
             page.autoplays.append(played)
+        if tag == "video":
+            inner = [(i.tag.replace(XHTML, ""), i.attrib) for i in (el, *el)]
+            if not any(captions(name, a) for name, a in inner):
+                page.uncaptioned.append(next((a["src"] for name, a in inner
+                                              if name in ("video", "source") and a.get("src")), ""))
         if tag == "title" and page.title is None:
             page.title = " ".join("".join(el.itertext()).split())
         elif tag == "a" and el.get("href") is not None:
@@ -487,6 +511,8 @@ def check_page(page, findings):
         findings.append(Finding(where, "not-well-formed", page.parse_error))
     for played in page.autoplays:
         findings.append(Finding(where, "media-autoplay", played))
+    for src in page.uncaptioned:
+        findings.append(Finding(where, "media-no-captions", src[:120] or "<video>"))
     if not page.lang:
         findings.append(Finding(where, "no-lang",
                                 "the html element declares no language"))

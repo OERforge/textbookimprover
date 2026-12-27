@@ -283,7 +283,8 @@ money</meaning></definition></glossary>""")
 <link document="m10003"/>, and <link document="m10009"/>, in another
 book. A <term id="t1">barter</term> needs no
 money. Missing: <media alt="gone"><image mime-type="image/png"
-src="../../media/missing.png"/></media> Outside: <media alt="out"><image
+src="../../media/missing.png"/></media><media alt="A lost film"><video
+mime-type="video/mp4" src="../../media/missing.mp4"/></media> Outside: <media alt="out"><image
 mime-type="image/png" src="../../../outside.png"/></media> Linked: <media
 alt="linked"><image mime-type="image/png" src="../../media/linked.png"/></media></para>
 <para id="p2">The items: <list id="l1" list-type="enumerated"
@@ -698,7 +699,8 @@ def case_trade(work):
          "reported, its description in its place",
          lambda: os.path.exists(place(out, "media", "dot.png"))
          and any(r["Check"] == "media-missing" for r in report)
-         and "[gone: missing]" in gains and "missing.png" not in gains),
+         and "[gone: missing]" in gains and "missing.png" not in gains
+         and "[A lost film: missing]" in gains and "missing.mp4" not in gains),
         ("a file outside the repository, named by a path that climbs out of "
          "it or by a link in it, isn't copied, and is reported as missing",
          lambda: not any(name in ("outside.png", "linked.png")

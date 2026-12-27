@@ -107,6 +107,8 @@ ROOT = os.path.dirname(HERE)
 MARKDOWN_READER = os.path.join(ROOT, "bin", "markdown-reader.lua")
 # What that reader loads as it starts, shown in the sandbox with it.
 MESSAGES = os.path.join(ROOT, "bin", "messages.lua")
+# And what html-raw.lua loads.
+PLAYERS = os.path.join(ROOT, "bin", "players.lua")
 # How each kind of page is read, as a run reads it.
 READERS = {".md": MARKDOWN_READER, ".html": "html+raw_html", ".docx": "docx"}
 # The filters a run reads each with, which make its raw HTML what a run
@@ -543,7 +545,8 @@ def _pandoc_readable(pandoc):
     """What Pandoc reads beside the system's: its own folder, the run's
     Markdown reader, and HTML_FILTERS, by sandbox.apart_shown's rules."""
     return sandbox.apart_shown([os.path.dirname(os.path.realpath(pandoc)), MARKDOWN_READER,
-                                MESSAGES, *(f for names in HTML_FILTERS.values() for f in names)])
+                                MESSAGES, PLAYERS,
+                                *(f for names in HTML_FILTERS.values() for f in names)])
 
 
 def read_json(path, ext):

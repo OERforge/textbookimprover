@@ -216,6 +216,20 @@ Decisions about TextbookImprover itself whose reasons aren't obvious from the co
 
 **`[html-raw] … iframe x1` in a run's messages counts the closing `</iframe>` fragment**, the frame itself having been made an embed. It's misleading to read but deliberate, and tested as such (the convert suite's `"iframe x1" in marked.stderr`; seen converting OpenStax's books from CNXML, 2026-10-14).
 
+### Videos and sounds
+
+**A page's `<video>` is read into the Image Pandoc's Markdown reader makes of `![…](clip.mp4)`** (2026-12-27; `bin/players.lua`, `lib/players.py`). Pandoc has no element for a video: its HTML reader gives the tags as raw fragments, which `html-raw.lua` dropped, and its Markdown reader makes an Image that the HTML writer writes as a `<video>` by the file's extension. Read into that Image, a video goes the way a picture goes: the media gate, the copying, the renaming, the alt text sidecar and its report, and the stop for one on another server, none of which had to learn of it. A frame's way, a div holding a link, would have left each of those to be written again. What an Image has no room for, its captions and its other files, is links beside it in a span of class `player`, since a list of attributes would have hidden files from everything that reads a page for the files it names.
+
+**The tags are paired by the filter, not before Pandoc reads.** A filter is given each raw fragment alone and then the list it's in, so each tag is a mark in its place, and the list's handler makes a player of the marks from an opening tag to its closing one. A mark is an empty span whose id has a random number in it: with a plain count, a page could have written a hundred thousand spans with the first mark's id, each a copy of a description a megabyte long.
+
+**The player's markup is ours, by a list of what's kept.** `<video onerror="…">` runs a script, as `<img onerror>` does, and the alternative, taking the handlers off the page's own tag, is a list of what to leave out, which is never whole. Autoplay isn't kept (WCAG 1.4.2 and 2.2.2), though an `<iframe>`'s address can still ask its player for it, which the output check notes.
+
+**A target that can't play one has its description, not nothing and not a link to the file.** A Word file's or a PDF's link to a file beside it is dead once the file is sent to someone. A PDF can hold a video, but few readers play one.
+
+**The captions note is a note.** Nothing here can tell a film of someone speaking from a silent one, which needs none.
+
+**An EPUB's hazards are `unknown` with a video in it.** `none` says that someone looked. The three hazards could each be asked of the author in a setting, and no book has needed it.
+
 ### `images.downsample`
 
 **`images.downsample` measures an image against the width its page shows it at, and makes its copies once per value** (2026-10-18). The width an image is shown at is its page's, in CSS pixels, from its `width` or its `height` and proportions, no wider than the column (36em, 576 pixels at a browser's default size); `images.responsive` drops a height, so an image sized by its height alone measures at its own width, which the convert suite's case had to turn off to test. Copies are made once per value, in the run's temporary folder: an `html` or `revealjs` target copies them in the originals' place, and the EPUB, Word, PDF, and deck writers find them first through `--resource-path`, which puts its folders before `.` (PANDOC-NOTES, Options every writer shares). The source-like targets, and a LaTeX book's PDF from its own files, keep the originals. Without Pillow a run that sets it stops before reading a page. On _Instrumental Analysis_ as first built: at 0 the run warns of 442 images, 173 over twice their shown width, up to 11.9 times (`nmr_tube.png`, 2,150 pixels shown at 180), 143.2 MB; at 4 it scaled 31, 83.1 MB to 33.1 MB, and the EPUB went from 142 MB to 93, the Word zip from 155 to 102, and the PDF from 165 to 112.

@@ -22,6 +22,9 @@ on a source:
     the <iframe> back, the EPUB and anything else the link, since a
     reading system can't be relied on to load a remote frame. A frame
     with no title is given one, which WCAG 4.1.2 wants of it anyway.
+    A <video> or an <audio> becomes the Image a Markdown page's
+    ![A dot crosses the screen.](clip.mp4) is, its captions kept beside
+    it (players.lua).
     What was dropped is counted on stderr, by tag.
 
 Copyright 2026 Robert Szarka
@@ -54,6 +57,9 @@ end
 
 local say = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
                                       'messages.lua' })).say
+
+local players = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                          'players.lua' }))
 
 local dropped = {}
 
@@ -180,6 +186,10 @@ local function raw_html(el, block)
     local embed = framed(el.text, block)
     if embed then return embed end
   end
+  if players.TAGS[tag] then
+    return players.mark(tag, el.text:match('^%s*</') ~= nil, el.text:match('/%s*>%s*$') ~= nil,
+                        tag_attributes(el.text), block)
+  end
   if tag ~= '' then dropped[tag] = (dropped[tag] or 0) + 1 end
   return {}
 end
@@ -196,7 +206,9 @@ local function raw_is(block, pattern)
 end
 
 function Blocks(blocks)
-  local changed = false
+  local played = players.gather(blocks, true)
+  local changed = played ~= nil
+  blocks = played or blocks
   for i = 2, #blocks - 1 do
     if blocks[i].t == 'Para' and raw_is(blocks[i - 1], '^%s*<summary[%s>]')
         and raw_is(blocks[i + 1], '^%s*</summary') then
@@ -205,6 +217,35 @@ function Blocks(blocks)
     end
   end
   return changed and blocks or nil
+end
+
+function Inlines(inlines) return players.gather(inlines, false) end
+
+-- doc with the tags of a <video> or an <audio> that made no player gone
+-- (players.lua), its words kept, and a word of each, of a page's first
+-- few: markdown-html.lua asks it of what it reads, as Pandoc does below.
+local NAMED, unnamed = 5, 0
+function WithoutStrays(doc)
+  local swept, strays = players.swept(doc)
+  local input = PANDOC_STATE.input_files[1] or '-'
+  for _, stray in ipairs(strays) do
+    local tag, src, closed = stray[1], stray[2], stray[3]
+    dropped[tag] = (dropped[tag] or 0) + 1
+    if tag == 'video' or tag == 'audio' then
+      unnamed = unnamed + 1
+      if unnamed <= NAMED then
+        say(('[html-raw] WARNING: %s: a <%s>%s is left out, and only the words inside it '
+          .. 'kept: %s.'):format(input:match('[^/\\]+$') or input, tag,
+            src and (' (' .. pandoc.text.sub(src, 1, 80) .. ')') or '',
+            closed and 'it names no file a page can play'
+            or 'it has no closing tag beside it'))
+      elseif unnamed == NAMED + 1 then
+        say(('[html-raw] WARNING: %s: and more like it, not named here.')
+          :format(input:match('[^/\\]+$') or input))
+      end
+    end
+  end
+  return swept
 end
 
 local function report_dropped()
@@ -225,6 +266,7 @@ end
 
 
 function Pandoc(doc)
+  doc = WithoutStrays(doc)
   report_dropped()
   -- The record of where a page was cut from is the run's to write
   -- (split-pages.py), and a page that gives it itself was read as a piece
@@ -239,7 +281,7 @@ function Pandoc(doc)
       doc.meta[name] = nil
     end
   end
-  if #own == 0 then return nil end
+  if #own == 0 then return doc end
   local input = PANDOC_STATE.input_files[1] or '-'
   say(("[html-raw] %s: %s in the page's own metadata, which only a run's cut of a page "
     .. "sets, isn't read"):format(input:match('[^/\\]+$') or input, table.concat(own, ', ')))

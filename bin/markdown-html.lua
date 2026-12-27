@@ -20,8 +20,8 @@ matching closing tag are put back together with what lies between them
 tag that stands alone (<br>, <img>, <hr>) is read the same way. What
 comes back is cleaned by html-raw.lua and html-source.lua, loaded from
 their own files, so there is one set of rules. An unmatched tag is left
-for html-raw.lua, which drops it and keeps what it wrapped, as it does
-for an HTML source.
+as it is, but a <video>'s or an <audio>'s, which html-raw.lua drops, and
+says so: a page with one shows nothing after it.
 
 A raw <pre> the Markdown reader keeps whole, as it does one that opens a
 block, is read the same way, a CodeBlock: kept as raw HTML, it was in
@@ -71,15 +71,21 @@ local function handlers(name, wanted)
   return out
 end
 
-local RAW = handlers('html-raw.lua', { 'RawInline', 'RawBlock', 'Blocks' })
+local RAW = handlers('html-raw.lua', { 'RawInline', 'RawBlock', 'Inlines', 'Blocks',
+                                      'WithoutStrays' })
+local without_strays = RAW.WithoutStrays
+RAW.WithoutStrays = nil
 local SOURCE = handlers('html-source.lua', { 'Table', 'Div', 'Span', 'Header',
                                             'Image', 'Link' })
 
 local VOID = { area = true, br = true, col = true, embed = true, hr = true,
-               img = true, input = true, source = true, track = true,
-               wbr = true }
+               img = true, input = true, wbr = true }
 local VERBATIM = { pre = true, script = true, style = true, math = true,
                    textarea = true }
+-- A <video>'s files and captions, tags that stand alone too, but not to be
+-- read alone: <track> in a paragraph of a <video>'s words would be lost
+-- before the list of blocks the <video> opens in is read.
+local BESIDE = { source = true, track = true }
 local reread = 0
 
 -- The tag a raw fragment opens or closes: (name, closing?, self-closed?)
@@ -99,7 +105,7 @@ local function is_raw(el)
 end
 
 local function clean(doc)
-  doc = doc:walk(RAW)
+  doc = without_strays(doc:walk(RAW))
   return doc:walk(SOURCE)
 end
 
@@ -236,7 +242,7 @@ local function balance(list, inline)
     if is_raw(el) then name, closing, alone = tag_of(el) end
     local done = false
     local pre = not inline and is_raw(el) and whole_pre(el)
-    if name and not closing and (not VERBATIM[name] or pre) then
+    if name and not closing and not BESIDE[name] and (not VERBATIM[name] or pre) then
       if alone or VOID[name] then
         local new = read_html(pre and code_pre(el.text) or el.text, inline)
         if new then out:extend(new); done, changed = true, true end
@@ -296,10 +302,29 @@ function Div(div)
   if div.attributes.href then div.attributes.href = nil; return div end
 end
 
+-- A <video>'s or an <audio>'s tags that Blocks and Inlines found no pair
+-- for, in one list, as html-raw.lua reads an HTML page's.
+local PLAYER_TAGS = { video = true, audio = true, source = true, track = true }
+local function unpaired_players(doc)
+  local found = false
+  local function only(read)
+    return function(raw)
+      if PLAYER_TAGS[tag_of(raw) or ''] then
+        found = true
+        return read(raw)
+      end
+    end
+  end
+  local marked = doc:walk({ RawInline = only(RAW.RawInline), RawBlock = only(RAW.RawBlock),
+                            Inlines = RAW.Inlines })
+  return found and without_strays(marked:walk({ Blocks = RAW.Blocks })) or nil
+end
+
 function Pandoc(doc)
+  local swept = unpaired_players(doc)
   if reread > 0 then
     say(('[markdown-html] %s: %d raw HTML element(s) read as '
       .. 'HTML'):format(PANDOC_STATE.input_files[1] or '-', reread))
   end
-  return nil
+  return swept
 end

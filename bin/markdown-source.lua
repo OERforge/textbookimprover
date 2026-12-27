@@ -99,6 +99,9 @@ end
 -- Metadata the pipeline wrote, which the next read recomputes.
 local ADOC = FORMAT:match('asciidoc') ~= nil
 
+local players = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                          'players.lua' }))
+
 -- An open block with a role, written whole: the reader loses the block
 -- when a blank line comes before its closing "--" after a delimited
 -- block (a quotation), and the writer puts a blank line between any two
@@ -113,6 +116,43 @@ local function passthrough(html)
   -- Pandoc writes a raw block as it stands, so the block ends with its own
   -- blank line; one before it would end a list item's continuation.
   return pandoc.RawBlock('asciidoc', '++++\n' .. html .. '\n++++\n\n')
+end
+
+-- A video or a sound in AsciiDoc, as the HTML a page has for one, in a
+-- passthrough: AsciiDoc's own video macro has no words for a reader who
+-- can't see it and no captions, and its image macro, which the writer
+-- gives one, is a broken picture in Asciidoctor. Alone in its paragraph,
+-- or in a figure, whose caption goes with it, it's a block; among words,
+-- it's where they have it. Read back, each is what it was.
+local function played(only)
+  if only.t == 'Image' then return players.markup(only, {}) end
+  local img, links = nil, nil
+  if only.t == 'Span' then img, links = players.in_span(only) end
+  return img and players.markup(img, links) or nil
+end
+
+local function played_alone(block)
+  return #block.content == 1 and played(block.content[1]) or nil
+end
+
+local function played_paragraph(block)
+  local html = played_alone(block)
+  if html then return passthrough(html), false end
+end
+
+local function played_among(inline)
+  local html = played(inline)
+  if html then return pandoc.RawInline('asciidoc', '+++' .. html .. '+++'), false end
+end
+
+local function played_figure(fig)
+  local block = fig.content[1]
+  if #fig.content ~= 1 or (block.t ~= 'Plain' and block.t ~= 'Para') then return nil end
+  local html = played_alone(block)
+  if not html then return nil end
+  fig.content = { pandoc.Plain({ pandoc.RawInline('html', html) }) }
+  return passthrough(trim_end(pandoc.write(pandoc.Pandoc({ fig }), 'html',
+    { wrap_text = 'none', html_math_method = 'mathml' }))), false
 end
 
 local PIPELINE_META = { 'source-page', 'source-title', 'page-part',
@@ -1457,11 +1497,13 @@ local function HorizontalRule()
   return pandoc.RawBlock('asciidoc', "'''\n\n")
 end
 
--- For AsciiDoc, two passes: the tables that go as HTML, from the text as
--- it stands, then everything else. A file that returns filters runs no
--- global function, so every handler is named.
+-- For AsciiDoc, three passes: the videos and sounds, the tables that go
+-- as HTML, from the text as it stands, then everything else. A file that
+-- returns filters runs no global function, so every handler is named.
 if ADOC then
   return {
+    { traverse = 'topdown', Figure = played_figure, Para = played_paragraph,
+      Plain = played_paragraph, Span = played_among, Image = played_among },
     { Table = adoc_html_table, Span = merge_spans },
     { Div = Div, Table = Table, Image = Image, Para = Para, Plain = Plain,
       Math = Math, Header = Header, Meta = Meta, Span = Span,

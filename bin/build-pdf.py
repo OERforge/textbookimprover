@@ -87,6 +87,7 @@ from latexbuild import (  # noqa: E402
 import pagefooter  # noqa: E402
 import identifiers  # noqa: E402
 import people  # noqa: E402
+import players  # noqa: E402
 import pdfparagraphs  # noqa: E402
 import pdfheadings  # noqa: E402
 import pdfretag  # noqa: E402
@@ -861,7 +862,8 @@ def svg_to_pdf(blocks, base, out_dir):
 
 def copy_images(blocks, base, out_dir):
     """Every local image the book shows, copied to out_dir at its own
-    relative path, so the folder builds on its own. Returns how many."""
+    relative path, so the folder builds on its own, but not a video or a
+    sound, which the LaTeX has as its description. Returns how many."""
     count = [0]
 
     def walk(value):
@@ -871,7 +873,8 @@ def copy_images(blocks, base, out_dir):
                 source = P(base).referenced(src)
                 out = os.path.join(out_dir, src)
                 if "://" not in src and os.path.isfile(source) \
-                        and not os.path.exists(out):
+                        and not os.path.exists(out) \
+                        and not players.kind(value):
                     os.makedirs(os.path.dirname(out) or out_dir, exist_ok=True)
                     shutil.copy(source, out)
                     count[0] += 1
@@ -2191,7 +2194,8 @@ def latex_images(document, base, out_dir, dpi=96, copies=None, every=None):
 
     def walk(value):
         if isinstance(value, dict):
-            if value.get("t") == "Image":
+            # Not a video or a sound, which is words by the time LaTeX reads.
+            if value.get("t") == "Image" and not players.kind(value):
                 src = value["c"][2][0]
                 if "://" in src or src.startswith("data:"):
                     remote.append(src)
@@ -2893,6 +2897,9 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
                            assembly.mark_token, assembly.file_names)
     if not latex_only:
         scan_supplied(base, resolved, pages_dir, real)
+    said = players.not_played(document["blocks"], name)
+    if said:
+        print(said, file=sys.stderr)
     # The cover, or why the one named can't be (lib/coverpage.py).
     try:
         cover = coverpage.read(resolved, P(base), project["title"])
@@ -3121,6 +3128,9 @@ def write_latex(base, name, resolved, project, document, out_dir, token="", file
     shows beside them, SVGs made PDFs, split at the run's marks (token's),
     each naming one of file_names, and each file written in out_dir
     itself. Prints the master's path."""
+    said = players.not_played(document["blocks"], name)
+    if said:
+        print(said, file=sys.stderr)
     svgs, failed = svg_to_pdf(document["blocks"], base, out_dir)
     copied = copy_images(document["blocks"], base, out_dir)
     work = projectpaths.mkdtemp(prefix="build-latex-")

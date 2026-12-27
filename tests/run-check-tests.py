@@ -150,6 +150,19 @@ PLAYED_XHTML = ('<html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><tit
                 '</audio><video src="loop.mp4" autoplay="autoplay" muted="muted"></video>'
                 '</body></html>')
 
+# Videos with captions, and two without: one whose <track> is its chapters,
+# and one with nothing in it.
+CAPTIONED = ('<video src="a.mp4" controls><track kind="captions" src="a.vtt"></video>'
+             '<video controls><source src="b.mp4"><track kind="Subtitles" src="b.vtt"></video>'
+             '<video src="c.mp4" controls><track src="c.vtt"></video>'
+             '<audio src="d.mp3" controls></audio>'
+             '<video controls><source src="chapters.mp4"><source src="chapters.webm">'
+             '<track kind="chapters" src="e.vtt"></video><video controls></video>')
+CAPTIONED_XHTML = ('<html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>P</title>'
+                   '</head><body>' + re.sub(r"(<(?:track|source)[^>]*)>", r"\1/>", CAPTIONED)
+                   .replace(" controls", ' controls="controls"') + '</body></html>')
+
+
 def checks(findings):
     return sorted(f.check for f in findings)
 
@@ -203,6 +216,9 @@ def main():
             fh.write(OTHER.replace("</body>", PLAYED + "</body>"))
         played = outputcheck.check_html_files([os.path.join(work, "played.html")])
         played_xhtml = outputcheck.read_xhtml("p.xhtml", PLAYED_XHTML).autoplays
+        with open(os.path.join(work, "captioned.html"), "w", encoding="utf-8") as fh:
+            fh.write(OTHER.replace("</body>", CAPTIONED + "</body>"))
+        captioned = outputcheck.check_html_files([os.path.join(work, "captioned.html")])
         # A reveal.js presentation's links within it are reveal.js's routes,
         # #/ and an id, or a slide's place, which a page's aren't.
         routes = ('<a href="#/one">1</a> <a href="#/one/2">2</a> <a href="#/3/1">3</a> '
@@ -332,7 +348,17 @@ def main():
                  "https://j.example/p?autostart=true",
                  "<audio> talk.mp3", "<video>"], played)
              and findings_lib.CHECKS["media-autoplay"][1] == "note"
-             and all(f.check == "media-autoplay" for f in played)),
+             and {f.check for f in played} == {"media-autoplay", "media-no-captions"}),
+            ("a video with no captions is listed as a note, by its address or its first file's, "
+             "in HTML and in XHTML; not one with a <track> of captions or of subtitles, which "
+             "one with no kind is, and not a sound, whose words a page has as text",
+             lambda: expect([f.detail for f in played if f.check == "media-no-captions"] == [
+                 "clip.mp4", "loop.mp4", "still.mp4"], played)
+             and [f.detail for f in captioned if f.check == "media-no-captions"]
+             == ["chapters.mp4", "<video>"]
+             and outputcheck.read_xhtml("p.xhtml", CAPTIONED_XHTML).uncaptioned
+             == ["chapters.mp4", ""]
+             and findings_lib.CHECKS["media-no-captions"][1] == "note"),
             ("and in XHTML too",
              lambda: played_xhtml == ["https://www.youtube.com/embed/a?autoplay=1",
                                       "<audio> talk.mp3"]),

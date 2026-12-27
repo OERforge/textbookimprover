@@ -52,6 +52,7 @@ import shutil
 import zipfile
 import subprocess
 import sys
+from urllib.parse import unquote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
@@ -81,7 +82,9 @@ import identifiers  # noqa: E402
 import licenses  # noqa: E402
 import lineage  # noqa: E402
 import people  # noqa: E402
+import players  # noqa: E402
 import projectpaths  # noqa: E402
+import texreads  # noqa: E402
 import tiversion  # noqa: E402
 from bookassembly import (  # noqa: E402
     INTERMEDIATE, api_problem, page_id, load_page, inlines, header, Assembly, meta_text,
@@ -153,22 +156,33 @@ def accessibility_claims(found):
     modes = ["textual"]
     if found["images"]:
         modes.append("visual")
+    played = found.get("players") or {}
+    videos, sounds = played.get("video", 0), played.get("audio", 0)
+    if videos and not found["images"]:
+        modes.append("visual")
+    if videos or sounds:
+        modes.append("auditory")
     alt_complete = found["without_alt"] == 0
     # accessModeSufficient lists sets, one entry each. "textual" alone says
     # a reader who cannot see the page misses nothing, which is true only
-    # when every image has been described (or marked decorative).
+    # when every image has been described (or marked decorative), and isn't
+    # of a video or a sound, whose description isn't what it says.
     sufficient = ["textual"] if alt_complete else ["textual,visual"]
+    if videos or sounds:
+        sufficient = [",".join(modes)]
     features = ["structuralNavigation", "tableOfContents", "readingOrder"]
     if found["images"] and alt_complete:
         features.append("alternativeText")
     if found["math"]:
         features.append("MathML")
+    if videos and played["captioned"] == videos + sounds:
+        features.append("closedCaptions")
     return {
         "accessModes": modes,
         "accessModeSufficient": sufficient,
         "accessibilityFeatures": features,
-        # No video, audio, animation, or script comes out of a Word file.
-        "accessibilityHazards": ["none"],
+        # Nothing here can tell whether a video flashes or a sound startles.
+        "accessibilityHazards": ["unknown" if videos or sounds else "none"],
     }
 
 
@@ -182,6 +196,13 @@ def derived_summary(found):
         else:
             parts.append(f"{found['without_alt']} of {found['images']} "
                          "images have no alternative text yet.")
+    played = found.get("players") or {}
+    counted = [f"{played[kind]} {words[played[kind] != 1]}" for kind, words in (
+        ("video", ("video", "videos")), ("audio", ("sound recording", "sound recordings")))
+        if played.get(kind)]
+    if counted:
+        parts.append(f"It plays {' and '.join(counted)}, {played['captioned'] or 'none'} "
+                     "with captions.")
     if found["math"]:
         parts.append("Equations are MathML.")
     return " ".join(parts)
@@ -1278,6 +1299,78 @@ def mark_page_languages(path, assembly, book):
 SECTION_ID = re.compile(r'<section id="([^"]+)"')
 
 
+TRACK = re.compile(r'<track\b[^>]*?\ssrc="([^">]*)"[^>]*>(?:\s*</track>)?')
+TRACK_OPENING = re.compile(r"<track\b")
+
+
+def add_captions(path, paths):
+    """A video's captions (<track>) put in the package beside it: Pandoc's
+    writer puts there what a <video>, a <source>, and a poster name, and
+    leaves a <track> naming a file that isn't there (RSC-007). One whose
+    file can't be read, or isn't WebVTT, which is what a <track> plays, is
+    left out, and said so. Returns the number of files added."""
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        texts = {n: bags.read_member(archive, n).decode("utf-8")
+                 for n in names if "/text/" in n and n.endswith(".xhtml")}
+    if not any("<track" in text for text in texts.values()):
+        return 0
+    opf = next(n for n in names if n.endswith(".opf"))
+    folder = posixpath.dirname(opf)
+    readable = texreads.rule(paths)
+    added, problems = {}, []               # {address: (name, bytes) or None}
+
+    def read(address):
+        found = paths.referenced(unquote(html_unescape(address)))
+        shown = os.path.basename(found)
+        if readable(found) or not os.path.isfile(found):
+            problems.append(f"{shown}, which isn't a file the book may read")
+            return None
+        with open(found, "rb") as fh:
+            data = fh.read()
+        if not data.removeprefix(b"\xef\xbb\xbf").startswith(b"WEBVTT"):
+            problems.append(f"{shown}, which isn't WebVTT")
+            return None
+        return "media/captions%d.vtt" % sum(1 for each in added.values() if each), data
+
+    def fix(m):
+        if m.group(1) not in added:
+            added[m.group(1)] = read(m.group(1))
+        held = added[m.group(1)]
+        if held is None:
+            return ""
+        return m.group(0).replace('src="' + m.group(1), 'src="../' + held[0], 1)
+    changed = {n: htmlparse.opened_sub(TRACK, fix, text, None, TRACK_OPENING)
+               for n, text in texts.items() if "<track" in text}
+    for problem in problems:
+        print(f"WARNING: a video's captions are left out of the EPUB: {problem}.",
+              file=sys.stderr)
+    held = [each for each in added.values() if each]
+    items = "".join('<item id="%s" href="%s" media-type="text/vtt" />\n' % (
+        posixpath.basename(name).replace(".", "_"), name) for name, _ in held)
+    tmp = path + ".tmp"
+    with zipfile.ZipFile(path) as zin, \
+            zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = bags.read_member(zin, info.filename)
+            if info.filename == "mimetype":
+                zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
+                continue
+            if info.filename in changed:
+                data = changed[info.filename].encode("utf-8")
+            elif info.filename == opf:
+                data = data.decode("utf-8").replace("</manifest>", items + "</manifest>",
+                                                    1).encode("utf-8")
+            zout.writestr(info, data)
+        for name, data in held:
+            # Dated as Pandoc dates what it adds, so that a build of the same
+            # book on the same day is the same file.
+            zout.writestr(zipfile.ZipInfo(posixpath.join(folder, name), info.date_time), data,
+                          compress_type=zipfile.ZIP_DEFLATED)
+    os.replace(tmp, path)
+    return len(held)
+
+
 def mark_licenses(path, project, stems, sources=None):
     """Each content document's licenses as links to their deeds in its
     head (<link rel="license">): the licenses of the pages it holds, by
@@ -1481,6 +1574,7 @@ def build(paths, name, resolved, keep, intermediates=None):
     else:
         assembly.add_tree(tree)
     assembly.finish()
+    assembly.found["players"] = players.held(assembly.blocks, name)
     title_page = wants_title_page(str(resolved["title_page"]), tree, assembly)
     numbering = str(resolved["notes.numbering"])
     placement = str(resolved["notes.placement"])
@@ -1581,6 +1675,7 @@ def build(paths, name, resolved, keep, intermediates=None):
         if numbering != "page" or placement != "page":
             arrange_epub_notes(out_path, assembly, numbering, placement)
         link_across_chapters(out_path)
+        add_captions(out_path, paths)
         nav_without_commas(out_path)
         mark_divisions(out_path, assembly.divisions(), assembly.contents_id)
         # Last, as it marks the footer the notes are placed before.

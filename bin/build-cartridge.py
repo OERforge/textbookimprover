@@ -115,7 +115,7 @@ EXTERNAL = ("http://", "https://", "//", "data:", "mailto:", "tel:", "#",
 # code, where it's escaped as &lt;img and names nothing. Every reference
 # a tag holds counts, not just the first.
 TAG_RE = re.compile(r'<[a-zA-Z][^<>]*>')
-_ATTR_RE = re.compile(r'\b(?:src|href)\s*=\s*"([^"]+)"', re.I)
+_ATTR_RE = re.compile(r'\b(?:src|href|poster)\s*=\s*"([^"]+)"', re.I)
 
 
 class _References:

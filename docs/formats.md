@@ -203,6 +203,31 @@ A formula in a picture's description is its text in the picture's alt text, as i
 
 Pandoc's HTML writer hides a figure's caption from a screen reader where it says what its one picture's alt text says, as a Markdown figure's caption does, `![caption](file)` being both. With the formula's text in the alt text and the formula in the caption, the two no longer match, so the caption's words are hidden in a span instead, on a page, in an EPUB, and in a presentation, and the caption still shows. A note's mark is a link, which a screen reader can't reach once it's hidden, and the writer leaves notes out of the comparison, so it hid a caption with a note whole, its marks too: in a caption with a note only the words are hidden, a formula in it or not, and each mark is read after the alt text, a link to its note. A caption with an author's link is shown whole, its words read twice, since its words are the link's too and a link can't be reached once it's hidden; the writer hid one with no formula, the link with it. A caption the alt text doesn't repeat, a figure div's own say, is shown to a screen reader as written, and one with no formula, note, or link is the writer's to hide, as it was. In an EPUB, a picture on another server is a link named by its alt text, beside which the writer hides no caption, so one that says the same is hidden in a span too, a formula in it or not; a figure of an author's own link keeps its caption, as the writer gives it. A PowerPoint file marks a caption that repeats the alt text decorative, a formula and all, as it does one without, but not one with an author's link or a note, which it shows to a screen reader whole, since the mark would hide the link, or the note's mark, with the words ([The PowerPoint file](slides.md#the-powerpoint-file)).
 
+### A video or a sound
+
+A page has a video or a sound in either of two ways, in Markdown or in HTML. A Markdown page can name one as it names a picture, `![A dot crosses the screen.](clip.mp4)`; the file's extension says what it is (`.mp4`, `.m4v`, `.mov`, `.webm`, `.mkv`, and `.ogv` a video; `.mp3`, `.m4a`, `.ogg`, `.oga`, `.opus`, `.wav`, and `.flac` a sound). Or a page can have HTML's own `<video>` or `<audio>`, which is what takes captions, a picture shown before it plays, and more than one file:
+
+```html
+<video controls width="640" poster="still.png" aria-label="A dot crosses the screen.">
+  <source src="clip.webm" type="video/webm">
+  <source src="clip.mp4" type="video/mp4">
+  <track kind="captions" src="clip.vtt" srclang="en" label="English">
+</video>
+```
+
+Its description is its `aria-label`, else its `title`, else the words between its tags, unless they're only the usual ones for an old browser ("Your browser does not support the video tag."). A row of `image-alt.csv` ([Sidecars](sidecars.md)) gives it one, or another, as it gives a picture one, and a video or a sound with none is listed in `image-alt-missing.csv`. AsciiDoc's `video::clip.mp4[]` and `audio::talk.mp3[]` are read too, and have no description of their own.
+
+What each target has:
+
+- **A page and a reveal.js presentation** play it, its files copied beside the page with its captions. The player is written anew from what the page's tag says by name: its files, its captions and other tracks, its description, `width`, `height`, `poster`, `preload`, `loop`, `muted`, `playsinline`, and the `id`, `class`, `title`, `lang`, `dir`, and `style` any element has. Nothing else of the tag is kept, since an `onerror` or an `onplay` is a script. It always has its controls, and it never starts by itself, whatever the page asked: a sound that does is heard over a screen reader ([WCAG 1.4.2](https://www.w3.org/WAI/WCAG21/Understanding/audio-control.html)).
+- **An EPUB** holds the files and plays them, where the reading system can. When a video starts and ends (`clip.mp4#t=10,20`), which a page keeps, isn't kept there. One on another server is a link to it.
+- **A Word file, a PDF, LaTeX, and a PowerPoint file** have its description where it stood, or a link where it's on another server, or its file's name where it has no description. A Word file's are listed in `fidelity.csv` as `medium`, and a run says so of the others.
+- **A Markdown copy** has `![…](clip.mp4)`, and one with captions or more files as a span of class `player`, which reads back to the same player and which you can write yourself: `[![A dot crosses the screen.](clip.mp4)[English](clip.vtt){.track kind=captions srclang=en}]{.player}`. Another file is a link of class `source`. **An AsciiDoc copy** has the HTML in a passthrough (`++++`), since AsciiDoc's own macro has no description and no captions.
+
+A run stops where a file it names isn't there, captions among them, as it does for a picture, and where one is on another server ([What a part reads](layout.md#what-a-part-reads)). A `<video>` or an `<audio>` with no closing tag beside it, or with no file a page can play (a `file:` or a script's address), is left out with a warning, and the words inside it kept. The output check lists a video with no captions as a note, `media-no-captions` ([Checking the output](checking.md)).
+
+What a video's or a sound's file says about its people isn't taken out, as [a picture's is](configuration.md#what-a-pictures-file-says-about-its-people): a phone's video can say where it was made. `ffprobe -show_entries format_tags clip.mp4` shows what one says, and `ffmpeg -i clip.mp4 -map_metadata -1 -c copy clean.mp4` writes a copy without it.
+
 ### EPUB
 
 One `.epub` per `epub3` target, built by [`build-epub.py`](epub.md) from the same pages and the same contents, its accessibility claims computed from the build. An EPUB holds its own resources and a reading system follows links only among its pages, so every EPUB, whatever the input:
@@ -259,6 +284,7 @@ The post-processing finds what it changes by marks the target puts on the elemen
 | `code-language` | A code block's language, and so its highlighting, is lost, when its name holds more than letters and digits. |
 | `layout-table` | A layout table comes back as a data table, since Word keeps no mark of one. |
 | `frame` | A frame, a video say, becomes a link to what it shows. |
+| `medium` | A video or a sound becomes its description, or a link where it's on another server ([A video or a sound](#a-video-or-a-sound)). |
 | `cell-headers` | A table's cells lose the header cells they name (`headers`); its header rows and column stay. |
 | `alt-formula` | A formula in an image's alt text comes back as its text, which is all a description holds ([A picture's alt text](#a-pictures-alt-text)). |
 | `figure-blocks` | A figure holding more than pictures is written as what it holds, one block after another, its caption after them, and comes back so: the caption a paragraph, or the caption of a table it ends with. |

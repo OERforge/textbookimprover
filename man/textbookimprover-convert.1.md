@@ -105,7 +105,7 @@ By default the programs a run starts (Pandoc, LuaLaTeX, and the others) run in a
 
 - **--allow-remote-pictures**
 
-  Leave a picture or a medium a page names by URL as it is, where it otherwise stops the run: a page's readers fetch it as they read, but the sandbox has no network, so a Word file or a PDF comes out without it and a PowerPoint file that has one isn't written; util/import-files.py --fetch saves each picture into the project instead, for every target.
+  Leave a picture or a medium a page names by URL as it is, where it otherwise stops the run: a page's readers fetch it as they read, but the sandbox has no network, so a Word file or a PDF comes out without such a picture and a PowerPoint file that has one isn't written, and each has a link to a video or a sound; util/import-files.py --fetch saves each picture into the project instead, for every target.
 
 - **--no-sandbox**
 

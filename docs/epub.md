@@ -56,10 +56,10 @@ An EPUB carries [accessibility metadata](https://www.w3.org/TR/epub-a11y-11/#sec
 
 The assembler computes them from the build instead:
 
-- `accessMode` is `textual`, plus `visual` when the book has images.
-- `accessModeSufficient` is `textual` only when every image has alternative text or is marked decorative; otherwise `textual,visual`, meaning a reader needs both.
-- `accessibilityFeature` always includes `structuralNavigation`, `tableOfContents`, and `readingOrder`; `alternativeText` is added when the images are all described, and `MathML` when there are equations.
-- `accessibilityHazard` is always `none`. It was written for Word files, out of which nothing that flashes, moves, or sounds comes, and nothing checks it for another source: an EPUB makes a video in a frame a link to it, but a book whose own pages hold an animated image would want the claim looked at.
+- `accessMode` is `textual`, plus `visual` when the book has images or videos, and `auditory` when it has videos or sounds.
+- `accessModeSufficient` is `textual` only when every image has alternative text or is marked decorative; otherwise `textual,visual`, meaning a reader needs both. With a video or a sound it's every mode the book has, since a description doesn't say what's said in one.
+- `accessibilityFeature` always includes `structuralNavigation`, `tableOfContents`, and `readingOrder`; `alternativeText` is added when the images are all described, `MathML` when there are equations, and `closedCaptions` when every video and sound has captions.
+- `accessibilityHazard` is `none`, or `unknown` in a book with a video or a sound, since nothing here can tell whether one flashes or startles. `none` was written for Word files, out of which nothing that flashes, moves, or sounds comes, and nothing checks it for a picture: an EPUB makes a video in a frame a link to it, but a book whose own pages hold an animated image would want the claim looked at.
 - `accessibilitySummary` is derived from the same counts unless `epub.accessibility_summary` is set, and then that text is used as written.
 
 So the claims change as the sidecars are filled in. A book whose `image-alt-missing.csv` still has rows says so in its summary and withholds `alternativeText`; supply the text through `image-alt.csv`, rebuild, and the EPUB starts claiming it. The run prints what it claimed.

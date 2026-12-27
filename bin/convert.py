@@ -100,6 +100,7 @@ from urllib.parse import unquote
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import bags  # noqa: E402
+import players  # noqa: E402
 import projectpaths  # noqa: E402
 
 # Where a project's files are is lib/projectpaths.py's to say: a function
@@ -5718,7 +5719,7 @@ def read_to_json(base, docs, env, work):
     return stems
 
 
-LOCAL_REF = re.compile(r'\b(?:src|href)\s*=\s*"([^"]+)"', re.I)
+LOCAL_REF = re.compile(r'\b(?:src|href|poster)\s*=\s*"([^"]+)"', re.I)
 # Not a file of the book's, a scheme in any case ("Http://") compared
 # lowercased.
 EXTERNAL_REF = ("http://", "https://", "//", "data:", "mailto:", "tel:", "#",
@@ -6031,6 +6032,7 @@ def media_references(path):
                     refs.append(node["c"][2][0])
                 except (KeyError, IndexError, TypeError):
                     pass
+            refs.extend(players.files(node))
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
@@ -6151,7 +6153,8 @@ def page_reads(path, urls=False):
     and what the page's raw HTML and its elements' style, src, srcset,
     data, and poster name. As written, %20 and the rest still escaped.
     With urls, what it shows that it names by URL instead (by_url): a
-    picture, and what raw HTML shows (shown_by_url), not a link."""
+    picture, a video's poster, captions, and other files (players.files),
+    and what raw HTML shows (shown_by_url), not a link."""
     refs = []
 
     def walk(node):
@@ -6161,6 +6164,8 @@ def page_reads(path, urls=False):
             try:
                 if kind == "Image":
                     refs.append(content[2][0])
+                if kind in ("Image", "Span"):
+                    refs.extend(players.files(node))
                 elif kind == "Link" and not urls:
                     parts = linked_file(content[2][0])
                     if parts:
@@ -6437,7 +6442,8 @@ def check_remote(remote):
     doesn't write a PowerPoint file at all. Without a sandbox, or in one
     that doesn't refuse the network (sandbox.no_network), each of the
     three targets fetches it as it builds, from wherever it names, a
-    server on the person's own network too."""
+    server on the person's own network too. A video or a sound none of
+    them fetches: it's a link in each, as in an EPUB (bin/players.lua)."""
     if not remote:
         return
     import sandbox
@@ -6449,10 +6455,10 @@ def check_remote(remote):
             say(f"WARNING: --allow-remote-pictures: {len(remote)} picture(s) or media a page "
                 "names by URL are left as they are. "
                 + ("The sandbox a run converts in has no network, so a Word file or a PDF "
-                   "comes out without them, and a PowerPoint file that has one isn't written; "
-                   "a page's readers fetch them each time they read it. " if shut else
-                   "A Word, PDF, or PowerPoint target fetches them as it builds, and a page's "
-                   "readers each time they read it. ")
+                   "comes out without such a picture, and a PowerPoint file that has one isn't "
+                   "written; a page's readers fetch them each time they read it. " if shut else
+                   "A Word, PDF, or PowerPoint target fetches a picture as it builds, and a "
+                   "page's readers fetch them each time they read it. ")
                 + "util/import-files.py --fetch saves each picture into "
                 f"src/{PART}/, for every target. Here, " + "; ".join(shown[:5])
                 + (f"; and {len(shown) - 5} more" if len(shown) > 5 else "") + ".")
@@ -6461,11 +6467,11 @@ def check_remote(remote):
         say(f"ERROR: {line}, a picture or a medium named by URL.")
     die(f"Stopping: {len(remote)} picture(s) or media are named by URL. "
         + ("The sandbox a run converts in has no network, so a Word file or a PDF would come "
-           "out without them, and a PowerPoint file that has one wouldn't be written; a "
-           "page's readers would fetch them, from wherever each names, each time they read "
-           "it. " if shut else
-           "A Word, PDF, or PowerPoint target would fetch them as it builds, from wherever "
-           "each names, and a page's readers each time they read it. ")
+           "out without such a picture, and a PowerPoint file that has one wouldn't be "
+           "written; a page's readers would fetch them, from wherever each names, each time "
+           "they read it. " if shut else
+           "A Word, PDF, or PowerPoint target would fetch a picture as it builds, from "
+           "wherever it names, and a page's readers would fetch them each time they read it. ")
         + f"util/import-files.py --fetch saves each picture into src/{PART}/ and names it "
         "there (save a video or a sound there yourself); or --allow-remote-pictures leaves "
         "them as they are for this run. Nothing was converted.")
@@ -9064,6 +9070,18 @@ def deck_intermediate(target, stem):
         target.pages_dir, stem + INTERMEDIATE)
 
 
+def say_not_played(target, stems):
+    """A word of the decks' videos and sounds, where a deck's PDF or
+    PowerPoint file has each one's description in its place."""
+    decks = []
+    for stem in stems:
+        with open(deck_intermediate(target, stem), encoding="utf-8") as fh:
+            decks.append(json.load(fh).get("blocks"))
+    said = players.not_played(decks, target.name)
+    if said:
+        say(said)
+
+
 def _plain_text(node):
     if isinstance(node, list):
         return "".join(_plain_text(n) for n in node)
@@ -9245,6 +9263,7 @@ def deck_pdfs(target, stems, names, base, language):
         say(f"NOTE: pdf.metadata isn't read for decks (target {target.name}): a deck's "
             "PDF is written with the template of its own, ltx-talk.latex, and the deck's "
             "YAML.")
+    say_not_played(target, stems)
     standards = [str(s).strip() for s in (target["pdf.standard"] or []) if str(s).strip()]
     # footnote-code.lua before deck-pdf.lua, which moves footnotes' texts
     # where it would no longer find them; deck-pdf.lua before pdf-target.lua,
@@ -9521,6 +9540,7 @@ def deck_pptxs(target, stems, names, base, language, work):
                 "first), and a deck's PowerPoint file needs rsvg-convert to make each a PNG, "
                 "which PowerPoint shows beside it: sudo apt install librsvg2-bin (see "
                 "docs/installation.md).")
+    say_not_played(target, stems)
     jobs, spoken = [], {}
     for stem in stems:
         intermediate = deck_intermediate(target, stem)
@@ -11270,6 +11290,9 @@ SOURCE_TARGET_LOSSES = {
     # EPUB, and Word for a frame (target-blocks.lua)
     "frame": "a frame becomes a link to what it shows, a video's own page for a video",
     "remote-image": "an image on another server becomes a link to it, named by its alt text",
+    # EPUB, Word, PDF, LaTeX, and PowerPoint (players.lua)
+    "medium": "a video or a sound that can't play there becomes its description, a link to it "
+              "where it's on another server",
     "file-link": "a link to a local file keeps only its text (the output check lists it too)",
     # Word, and any writer without styles or ARIA (target-blocks.lua)
     "screen-reader-pair": "text hidden from a screen reader beside the same said for a "
@@ -11552,8 +11575,9 @@ def main():
                         help="leave a picture or a medium a page names by URL as it is, "
                              "where it otherwise stops the run: a page's readers fetch it "
                              "as they read, but the sandbox has no network, so a Word file "
-                             "or a PDF comes out without it and a PowerPoint file that has "
-                             "one isn't written; util/import-files.py --fetch saves "
+                             "or a PDF comes out without such a picture and a PowerPoint "
+                             "file that has one isn't written, and each has a link to a "
+                             "video or a sound; util/import-files.py --fetch saves "
                              "each picture into the project instead, for every target")
     parser.add_argument("--no-sandbox", action="store_true", default=None,
                         help="convert without the sandbox (bubblewrap, or Landlock) that "

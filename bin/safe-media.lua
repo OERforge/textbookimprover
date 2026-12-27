@@ -59,6 +59,9 @@ function Image(img)
   if is_local(img.src) then
     img.src = output_path(img.src)
   end
+  -- A video's, shown before it plays (players.lua).
+  local poster = img.attributes.poster
+  if poster and is_local(poster) then img.attributes.poster = output_path(poster) end
   return img
 end
 

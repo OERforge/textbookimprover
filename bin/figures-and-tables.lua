@@ -1216,6 +1216,10 @@ function RawBlock(raw)
   return nil
 end
 
+-- Whether an image is a video or a sound (players.lua). A global: the file
+-- is at Lua's limit of locals.
+MEDIUM = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE), 'players.lua' })).kind
+
 function Image(img)
   -- Applies to every image, not just the ones that end up in figures, so
   -- equation images scale on narrow viewports too.
@@ -1275,7 +1279,9 @@ function Image(img)
   local width = img.attributes.width
   local inches = to_inches(width)
 
-  if inches == nil then
+  if MEDIUM(img) then
+    -- A small player is a player.
+  elseif inches == nil then
     if SPACER_LIMIT > 0 then
       widthless = widthless + 1
     end
