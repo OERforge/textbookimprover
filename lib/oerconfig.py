@@ -270,6 +270,23 @@ class SafeLoader(yaml.SafeLoader):
             self._nesting -= 1
             self._within.pop()
 
+    def construct_object(self, node, deep=False):
+        # A tag written out on a value it doesn't fit (!!int abc, !!bool
+        # maybe, !!float x, !!timestamp x, !!int with nothing after it) is
+        # turned into what the tag says by PyYAML's own code, which raises
+        # whatever that code raises, a ValueError, a KeyError, an
+        # AttributeError, or an IndexError: none of them YAML's, so no
+        # reader caught it, and the program ended in a traceback
+        # (measured, 2026-12-27).
+        try:
+            return super().construct_object(node, deep=deep)
+        except yaml.YAMLError:
+            raise
+        except (ValueError, KeyError, AttributeError, IndexError, TypeError, OverflowError):
+            raise yaml.constructor.ConstructorError(
+                None, None, "a value that isn't what its tag, %s, says"
+                % node.tag.replace("tag:yaml.org,2002:", "!!"), node.start_mark) from None
+
 
 SafeLoader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp)
 SafeLoader.add_constructor("tag:yaml.org,2002:str", _text)

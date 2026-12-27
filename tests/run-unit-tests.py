@@ -21763,6 +21763,67 @@ def check_limit_reached():
     ]
 
 
+def check_settings_tags():
+    """A tag written out on a value it doesn't fit (!!int abc, !!float x,
+    !!bool maybe, !!timestamp x, !!int with nothing after it), as a
+    setting's value or its name, is refused as YAML that can't be read, by
+    every reader of the project's own loader: PyYAML turns the value into
+    what the tag says with code that raises a ValueError, a KeyError, an
+    AttributeError, or an IndexError, none of them YAML's, so no reader
+    caught it and the program ended in a traceback (measured,
+    2026-12-27). A tag that fits still reads."""
+    import oerconfig
+    import yaml
+    work = scratch("settings-tags-")
+    unfit = ["title: !!int abc", "title: !!float abc", "title: !!bool maybe",
+             "title: !!timestamp abc", "!!int abc: title", "!!bool maybe: title",
+             "list: [!!int abc]", "title: !!int", "title: !!int _", "title: !!float .",
+             "title: !!int 0x"]
+
+    def refusal(text, load):
+        try:
+            load(text)
+        except yaml.YAMLError as why:
+            return str(why)
+        except Exception as why:    # what a reader doesn't catch
+            return "%s: %s" % (type(why).__name__, why)
+        return "read"
+    said = {text: [refusal(text, load) for load in (
+        oerconfig.safe_load, lambda t: yaml.load(t, Loader=oerconfig.StrictLoader))]
+            for text in unfit}
+    fit = oerconfig.safe_load("a: !!int 7\nb: !!str 7\nc: !!float 1.5\nd: !!bool yes\n"
+                              "e: !!timestamp 2026-12-27\nf: !!null ~\n")
+    os.makedirs(os.path.join(work, "book", "src", "book"))
+    with open(os.path.join(work, "book", "src", "book", "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\nDummy words.\n")
+    settings = os.path.join(work, "book", "conversion.yaml")
+    with open(settings, "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: !!int abc\n")
+    try:
+        oerconfig.load_document(settings)
+        document = "read"
+    except oerconfig.ConfigError as why:
+        document = str(why)
+    done = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "build-epub.py"),
+                           "-d", "book"], cwd=work, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    return [
+        ("a tag its value doesn't fit, on a setting's value, its name, or a list's entry, is "
+         "refused as YAML by both loaders, naming the tag",
+         lambda: all("a value that isn't what its tag, !!" in one and "line 1" in one
+                     for got in said.values() for one in got) or fail(repr(said))),
+        ("a tag that fits its value reads as it did",
+         lambda: (fit["a"], fit["b"], fit["c"], fit["d"], fit["f"]) == (7, "7", 1.5, True, None)
+         and str(fit["e"]) == "2026-12-27" or fail(repr(fit))),
+        ("a settings file with one is not valid YAML, and a builder given it says so in "
+         "lines of its own and ends",
+         lambda: "conversion.yaml is not valid YAML:" in document
+         and "a value that isn't what its tag, !!int, says" in document
+         and done.returncode != 0 and "Traceback" not in done.stderr
+         and "is not valid YAML:" in done.stderr or fail(repr((document, done.stderr[-400:])))),
+    ]
+
+
 def check_groups_listed():
     """Every group of checks a suite defines is one it runs: a function
     named check_ or case_ at a suite's top that nothing in its file names
@@ -38062,6 +38123,7 @@ GROUPS = [
     ("a pipe, a socket, or a device given for a file, said and never opened",
      check_not_a_file),
     ("a limit a program reaches, said in a line that names it", check_limit_reached),
+    ("a settings file's tag that its value doesn't fit, refused as YAML", check_settings_tags),
     ("each suite runs every group of checks it defines", check_groups_listed),
     ("a settings file nested past what the settings need refused in time",
      check_settings_nesting_bounded),
