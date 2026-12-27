@@ -379,6 +379,40 @@ def say_lost(lost):
               + ". unpack-report.csv names each.", file=sys.stderr)
 
 
+# The sources' folder of each part an unpacker has begun to write in this
+# process, each of them empty when it began (Unpacker refuses another).
+BEGUN = []
+
+
+def take_out():
+    """Empty again the sources' folder of each part this process began to
+    unpack, and give a sentence that says so: for an unpacker a limit
+    stopped (limits.held). What's half written there would be taken for
+    the book by the next run, or keep the part from being unpacked again.
+    A link in it is removed, never followed."""
+    emptied = []
+    for sources in BEGUN:
+        try:
+            names = os.listdir(sources)
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(sources, name)
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+            except OSError:
+                pass
+        emptied.append(sources)
+    if not emptied:
+        return "Nothing was unpacked."
+    return (f"{' and '.join(emptied)} {'is' if len(emptied) == 1 else 'are'} emptied again, "
+            "since what was written there was part of a book. Anything else it wrote, a "
+            "report or a copy in upstream/, is left.")
+
+
 def add_part_option(parser):
     import argparse
     import limits
@@ -573,6 +607,7 @@ class Placed:
         # What's written is named from the project's folder: the one a
         # run named, when a run started the unpacker.
         projectpaths.name_from_project(None if from_run else out, stdout=True)
+        BEGUN.append(sources)
 
     def _upstream(self, upstream):
         """Settle where the part's upstream file is in the project,

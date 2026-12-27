@@ -302,6 +302,7 @@ if __name__ == "__main__":
     import limits
     limits.inherit()
     try:
-        sys.exit(main())
+        import unpacking
+        sys.exit(limits.held(main, unpacking.take_out))
     except KeyboardInterrupt:
         sys.exit(130)       # stopped by the person: no traceback

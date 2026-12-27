@@ -6246,6 +6246,18 @@ def check_kinds(base):
                             and not os.path.islink(os.path.join(top, f)))
         paths += [path for path in (os.path.join(top, n) for n in sorted(files)
                                     if not n.startswith(".")) if not filekinds.lock_file(path)]
+    # A pipe or a device among them is opened by no program: Pandoc given
+    # a page that's a pipe nobody writes to waits without end, and uses no
+    # processor time for --max-time to count (measured, 2026-12-27).
+    odd = [f"src/{PART}/{os.path.relpath(path, folder)}: {filekinds.special(path)}"
+           for path in paths if filekinds.special(path)]
+    if odd:
+        for line in odd:
+            say("ERROR: " + line + ".")
+        die(f"Stopping: {len(odd)} of the part's sources can't be read as a file, and a "
+            "program that opened a pipe would wait for whatever writes to it. Take each out "
+            "of the folder, or put the file it was meant to be in its place. Nothing was "
+            "converted.")
     # A picture of another kind is a naming slip where a page names it
     # (portable_media_paths), and nothing opens one no page names.
     stops, _slips = kind_problems(paths, lambda path: f"src/{PART}/"
@@ -7419,7 +7431,7 @@ def split_pages(target, pages, paths, reports, splitting=False):
             if not splitting and os.path.exists(reports[name]):
                 os.remove(reports[name])
         return pages
-    result = run(["python3", SPLIT_TOOL, "--level", str(level),
+    result = run(["python3", SPLIT_TOOL, "--from-run", "--level", str(level),
                   "--sidecar", paths["page_names"], "--sidecar-checked",
                   "--new", reports["page_names_new"],
                   "--report", reports["page_names_report"]] + pages,
@@ -12446,7 +12458,7 @@ def main():
         if prepass:
             env["TABLE_HEADERS_RESOLVED"] = os.path.join(work,
                                                         "table-headers.json")
-            run(["python3", HEADERS_TOOL] + prepass
+            run(["python3", HEADERS_TOOL, "--from-run"] + prepass
                 + ["--sidecar", paths["table_headers"], "--sidecar-checked",
                    "--new", reports["table_headers_new"],
                    "--report", reports["table_headers_report"],

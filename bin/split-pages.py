@@ -88,6 +88,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 from bookcontents import slugify, stem_title, PIECE_SEPARATOR, SAFE_NAME  # noqa: E402
 from bookassembly import formula_texts  # noqa: E402
+import filekinds  # noqa: E402
 import projectpaths  # noqa: E402
 import sidecars  # noqa: E402
 
@@ -597,8 +598,15 @@ def main():
     # convert.py, which runs this, has made the sidecar UTF-8 already, or
     # said why it couldn't, which this would only say again.
     parser.add_argument("--sidecar-checked", action="store_true", help=argparse.SUPPRESS)
+    # convert.py's own way of starting it, which has the run's limits.
+    parser.add_argument("--from-run", action="store_true", help=argparse.SUPPRESS)
+    import limits
+    limits.add_options(parser)
     args = parser.parse_args()
     projectpaths.name_from_project()
+    # Run by hand, the limits a run gives its programs, before a page is
+    # read (lib/limits.py).
+    limits.by_hand(args, by_run=args.from_run, undone="No page was cut.")
 
     said, why = sidecars.rewrite_as_utf8(args.sidecar) \
         if args.sidecar and not args.sidecar_checked else ([], None)
@@ -613,6 +621,16 @@ def main():
     sources = {os.path.basename(p)[:-len(INTERMEDIATE)] for p in args.files
                if p.endswith(INTERMEDIATE)}
     taken = set(sources)
+    # A page that isn't there ended in a traceback, and a pipe is read
+    # without end (filekinds.special): said before a page of an earlier
+    # run's is removed, for a name the loop below doesn't refuse first.
+    for path in args.files:
+        if not path.endswith(INTERMEDIATE) \
+                or PIECE_SEPARATOR in os.path.basename(path)[:-len(INTERMEDIATE)]:
+            continue
+        why = filekinds.special(path) if os.path.exists(path) else "there's no such file"
+        if why:
+            sys.exit(f"{path} can't be read: {why}. No page was cut.")
 
     # Pages the previous run cut are this run's to replace, whatever they
     # were named: a renamed or re-leveled page would otherwise survive.
@@ -738,6 +756,6 @@ if __name__ == "__main__":
     import limits
     limits.inherit()
     try:
-        sys.exit(main())
+        sys.exit(limits.held(main, "The pages aren't all cut."))
     except KeyboardInterrupt:
         sys.exit(130)       # stopped by the person: no traceback

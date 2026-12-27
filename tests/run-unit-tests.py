@@ -21215,7 +21215,8 @@ def check_output_given():
 
 def check_by_hand_limits():
     """The programs a person runs by hand that a run starts too, the five
-    unpackers, the three builders, and the output check: each gives itself
+    unpackers, the three builders, the output check, and the two
+    pre-passes, table-headers.py and split-pages.py: each gives itself
     the limits a run gives its programs where no run started it
     (limits.by_hand), from --max-memory and the rest or their defaults,
     before it reads what it's given, and has only the run's where the
@@ -21286,19 +21287,27 @@ def check_by_hand_limits():
     # it says wasn't done. Each is given what stops it at the first thing
     # it reads, so the limits are given before that: an unpacker a name
     # that isn't there, a builder a project whose settings aren't YAML (the
-    # cartridge's builder reads none, and stops for a project with no
-    # pages, in no sandbox, which a unit check doesn't start), the check a
-    # list of pages that isn't there.
+    # cartridge's builder reads conversion.yaml only after it has stopped
+    # for a project with no pages, in no sandbox, which a unit check
+    # doesn't start; the project has no project.yaml or packaging.yaml,
+    # which it reads before), the check a
+    # list of pages that isn't there, and a pre-pass a Word file or a page
+    # that isn't.
+    unpacked, built = "Nothing was unpacked.", "Nothing was built."
     programs = {
-        "unpack-epub": (["gone.epub", "-o", "out-epub"], "--from-run", "unpacked"),
-        "unpack-cartridge": (["gone.imscc", "-o", "out-cartridge"], "--from-run", "unpacked"),
-        "unpack-jekyll": (["gone-site", "-o", "out-jekyll"], "--from-run", "unpacked"),
-        "unpack-site": (["gone.warc", "-o", "out-site"], "--from-run", "unpacked"),
-        "unpack-cnx": (["gone-repository", "-o", "out-cnx"], "--from-run", "unpacked"),
-        "build-epub": (["-d", "book"], "--beside", "built"),
-        "build-pdf": (["-d", "book", "--if-declared"], "--beside", "built"),
-        "build-cartridge": (["-d", "book", "--no-sandbox"], "--beside", "built"),
-        "check-output": (["--quick", "--pages", "gone.txt"], "--from-run", "checked"),
+        "unpack-epub": (["gone.epub", "-o", "out-epub"], "--from-run", unpacked),
+        "unpack-cartridge": (["gone.imscc", "-o", "out-cartridge"], "--from-run", unpacked),
+        "unpack-jekyll": (["gone-site", "-o", "out-jekyll"], "--from-run", unpacked),
+        "unpack-site": (["gone.warc", "-o", "out-site"], "--from-run", unpacked),
+        "unpack-cnx": (["gone-repository", "-o", "out-cnx"], "--from-run", unpacked),
+        "build-epub": (["-d", "book"], "--beside", built),
+        "build-pdf": (["-d", "book", "--if-declared"], "--beside", built),
+        "build-cartridge": (["-d", "book", "--no-sandbox"], "--beside", built),
+        "check-output": (["--quick", "--pages", "gone.txt"], "--from-run",
+                         "Nothing was checked."),
+        "table-headers": (["gone.docx"], "--from-run", "No table was read."),
+        "split-pages": (["--level", "2", "gone.filtered.json"], "--from-run",
+                        "No page was cut."),
     }
     given = ["--max-memory", "0", "--max-time", "90m", "--max-file-size", "5G",
              "--max-processes", "7"]
@@ -21309,7 +21318,23 @@ def check_by_hand_limits():
     alone = {name: program(name, *programs[name][0])
              for name in ("unpack-epub", "build-epub", "check-output")}
     unread = {name: program(name, *programs[name][0], "--max-memory", "lots")
-              for name in ("unpack-jekyll", "build-pdf", "check-output")}
+              for name in ("unpack-jekyll", "build-pdf", "check-output", "table-headers",
+                           "split-pages")}
+    # A value past what the kernel holds for a limit, which Python's
+    # setrlimit raises on.
+    huge = {name: program(name, *programs[name][0], option, "9999999999999999999999")
+            for name, option in (("unpack-epub", "--max-memory"),
+                                 ("check-output", "--max-file-size"),
+                                 ("table-headers", "--max-time"),
+                                 ("build-epub", "--max-processes"))}
+    past = []
+    for parse, value in ((limits.parse_size, "9999999999999999999999"),
+                         (limits.parse_size, "99999999999T"), (limits.parse_time, "9" * 22),
+                         (limits.parse_time, "9999999999999999h"), (limits.parse_count, "9" * 22)):
+        try:
+            past.append((value, parse(value)))
+        except ValueError as why:
+            past.append((value, str(why)))
     written = sorted(name for name in os.listdir(work) if name.startswith("out-"))
     inside = run(own, "--how", "inside", *given)
     started = run(own, "--how", "run", *given)
@@ -21330,6 +21355,7 @@ def check_by_hand_limits():
     builders = re.findall(r'\["python3", (?:EPUB|PDF|CARTRIDGE)_TOOL\b(.{0,45})', driver)
     checkers = re.findall(r"\[sys\.executable, CHECK_TOOL\b(.{0,14})", driver)
     unpackers = re.findall(r'\+ options \+ \["-o", project, "--part", part(.{0,14})', driver)
+    prepasses = re.findall(r'\["python3", (?:SPLIT|HEADERS)_TOOL\b(.{0,14})', driver)
     sources = {}
     for name in ("build-epub", "build-pdf", "build-cartridge"):
         with open(os.path.join(ROOT, "bin", name + ".py"), encoding="utf-8") as fh:
@@ -21341,8 +21367,8 @@ def check_by_hand_limits():
                    {"file": "upstream/given", "unpacker": unpacker, "options": [option]},
                    "project.parts.book.from"))]
     return [
-        ("run by hand, each unpacker, each builder, and the output check gives itself the "
-         "limits it's given, once, before it says what it can't read",
+        ("run by hand, each unpacker, each builder, the output check, and each pre-pass gives "
+         "itself the limits it's given, once, before it says what it can't read",
          lambda: all(got[1] == [as_given] for got in by_hand.values())
          or fail(repr({name: got[1] or got[3][-300:] for name, got in by_hand.items()
                        if got[1] != [as_given]}))),
@@ -21358,9 +21384,20 @@ def check_by_hand_limits():
         ("a value that doesn't read ends each with 2 and its words, and nothing is written",
          lambda: all(unread[name][0] == 2 and unread[name][1] == []
                      and unread[name][3].rstrip().endswith(
-                         f"lots isn't a size (6G, 6000M). Nothing was {programs[name][2]}.")
+                         f"lots isn't a size (6G, 6000M). {programs[name][2]}")
                      and "Traceback" not in unread[name][3] for name in unread)
          and written == [] or fail(repr((written, {n: g[3][-200:] for n, g in unread.items()})))),
+        ("so does one past what the kernel holds for a limit, 22 digits, for each of the four "
+         "limits, where each program ended in a traceback; one just below it reads",
+         lambda: all(huge[name][0] == 2 and huge[name][1] == []
+                     and huge[name][3].rstrip().endswith(
+                         "9999999999999999999999 is more than a limit can hold (0 is for no "
+                         f"limit). {programs[name][2]}")
+                     and "Traceback" not in huge[name][3] for name in huge)
+         and all(said == f"{value} is more than a limit can hold (0 is for no limit)"
+                 for value, said in past)
+         and limits.parse_size("4000000T") == 4000000 << 40
+         or fail(repr((past, {n: g[3][-200:] for n, g in huge.items()})))),
         ("a builder started again inside its own sandbox is given them again, its "
          "processes not counted again, and a program a run started is given nothing",
          lambda: inside[1] == [as_given.replace(" True ", " False ")] and inside[0] == 0
@@ -21369,13 +21406,360 @@ def check_by_hand_limits():
                  'built.")' in source for source in sources.values())
          or fail(repr((inside[:2], started[:2])))),
         ("convert.py gives each its own way each time it starts one: --beside for a builder, "
-         "--from-run for the output check and an unpacker",
+         "--from-run for the output check, an unpacker, and a pre-pass",
          lambda: len(builders) == 5 and len(checkers) == 2 and len(unpackers) == 2
+         and len(prepasses) == 2
          and all(rest.startswith(', "-d", base, *PART_ARGS, *BESIDE_ARGS') for rest in builders)
-         and all(rest.startswith(', "--from-run"') for rest in checkers + unpackers)
-         or fail(repr((builders, checkers, unpackers)))),
+         and all(rest.startswith(', "--from-run"') for rest in checkers + unpackers + prepasses)
+         or fail(repr((builders, checkers, unpackers, prepasses)))),
         ("a part's from options can give an unpacker neither a limit nor the run's way",
          lambda: not refused or fail(repr(refused))),
+    ]
+
+
+def check_not_a_file():
+    """A named pipe, a socket, or a device given where a program takes a
+    file is said and never opened (filekinds.special): a pipe nobody
+    writes to never ends, so the output check, the EPUB, cartridge, and
+    site unpackers, the table-headers pre-pass, and split-pages.py given
+    one waited without end, as the Jekyll unpacker did on one in a site's
+    folder, and unpack-site.py and split-pages.py given a name that isn't
+    there ended in a traceback (measured, 2026-12-27). Each program here
+    is given two minutes, so that one that waits again fails its check
+    and doesn't hold the suite."""
+    import filekinds
+    import socket
+    import stat
+    work = scratch("not-a-file-")
+    pipe = os.path.join(work, "pipe")
+    try:
+        os.mkfifo(pipe)
+    except (AttributeError, OSError) as why:
+        return [(f"a pipe given for a file  (skipped: no named pipe can be made here: {why})",
+                 lambda: True)]
+    for name in ("pic.png", "p.filtered.json"):
+        os.mkfifo(os.path.join(work, name))
+    os.symlink("pipe", os.path.join(work, "to-pipe"))
+    os.symlink("nowhere", os.path.join(work, "dangling"))
+    page = os.path.join(work, "one.html")
+    with open(page, "w", encoding="utf-8") as fh:
+        fh.write("<!DOCTYPE html><html lang='en'><head><title>A</title></head><body><h1>A</h1>"
+                 "</body></html>\n")
+    kinds = {name: filekinds.special(os.path.join(work, name))
+             for name in ("pipe", "to-pipe", "dangling", "one.html", "gone", "")}
+    kinds["device"] = filekinds.special(os.devnull)
+    # A socket's name is held to some hundred bytes, so a long scratch
+    # folder has none.
+    listener = socket.socket(socket.AF_UNIX)
+    try:
+        listener.bind(os.path.join(work, "socket"))
+        kinds["socket"] = filekinds.special(os.path.join(work, "socket"))
+    except OSError:
+        kinds["socket"] = "it's a socket, not a file"
+    finally:
+        listener.close()
+    not_file = "it's a named pipe, not a file"
+    # A run's own limits aren't these children's to inherit.
+    import limits
+    environment = {name: value for name, value in os.environ.items()
+                   if name not in (limits.TIME_VARIABLE, "GHCRTS")}
+
+    def run(*command):
+        try:
+            done = subprocess.run([sys.executable, *command], cwd=work, env=environment,
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                  timeout=120)
+        except subprocess.TimeoutExpired:
+            return None, "waited two minutes", ""
+        return done.returncode, done.stderr, done.stdout
+
+    def tool(name, *arguments):
+        return run(os.path.join(ROOT, "bin", name + ".py"), *arguments)
+
+    def says(got, code, *words):
+        return got[0] == code and "Traceback" not in got[1] \
+            and all(word in got[1] + got[2] for word in words) or fail(repr(got))
+    # What the libraries make of one, asked in a program of its own, which
+    # is stopped where a pipe is opened after all.
+    asked = os.path.join(work, "asked.py")
+    with open(asked, "w", encoding="utf-8") as fh:
+        fh.write(
+            "import json, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import bags, filekinds, outputcheck\n"
+            "got = {'head': filekinds.read_head('pipe'), 'named': filekinds.mismatch('pic.png'),\n"
+            "       'unopened': outputcheck.unopened('pipe'), 'file': outputcheck.unopened(\n"
+            "           'one.html'), 'read': len(filekinds.read_head('one.html') or b'')}\n"
+            "try:\n"
+            "    with bags.opened_zip('pipe'):\n"
+            "        got['zip'] = 'opened'\n"
+            "except bags.Unread as why:\n"
+            "    got['zip'] = str(why)\n"
+            "print(json.dumps(got))\n")
+    libraries = run(asked, os.path.join(ROOT, "lib"))
+    unpackers = {
+        "epub": tool("unpack-epub", "pipe", "-o", "out-epub"),
+        "cartridge": tool("unpack-cartridge", "pipe", "-o", "out-cartridge"),
+        "site": tool("unpack-site", "pipe", "-o", "out-site"),
+        "linked": tool("unpack-site", "to-pipe", "-o", "out-linked"),
+        "gone": tool("unpack-site", "gone.warc", "-o", "out-gone"),
+        "dangling": tool("unpack-site", "dangling", "-o", "out-dangling"),
+    }
+    written = sorted(name for name in os.listdir(work) if name.startswith("out-"))
+    alone = tool("check-output", "--quick", "pipe")
+    beside = [tool("check-output", "--quick", "one.html", *more)
+              for more in (["pipe"], ["--epub", "pipe"], ["--pdf", "pipe"], ["--pptx", "pipe"])]
+    lists = {option: tool("check-output", "--quick", "one.html", option, "pipe")
+             for option in ("--pages", "--documents")}
+    headers = tool("table-headers", "pipe")
+    cut = tool("split-pages", "--level", "2", "p.filtered.json")
+    uncut = tool("split-pages", "--level", "2", "gone.filtered.json")
+    # A Jekyll site with a pipe under a page's name and another under a
+    # file's.
+    site = os.path.join(work, "site")
+    os.makedirs(os.path.join(site, "assets"))
+    with open(os.path.join(site, "index.md"), "w", encoding="utf-8") as fh:
+        fh.write("---\ntitle: One\n---\n\n# One\n\nDummy words.\n")
+    with open(os.path.join(site, "_config.yml"), "w", encoding="utf-8") as fh:
+        fh.write("title: Dummy\n")
+    os.mkfifo(os.path.join(site, "two.md"))
+    os.mkfifo(os.path.join(site, "assets", "data.bin"))
+    jekyll = tool("unpack-jekyll", "site", "-o", "book")
+    book = os.path.join(work, "book")
+    report = os.path.join(book, "output", "reports", "book", "unpack-report.csv")
+    rows = []
+    if os.path.isfile(report):
+        with open(report, encoding="utf-8-sig", newline="") as fh:
+            rows = [tuple(row) for row in csv.reader(fh)][1:]
+    pipes = [os.path.join(top, name) for top, _dirs, names in os.walk(book) for name in names
+             if stat.S_ISFIFO(os.lstat(os.path.join(top, name)).st_mode)]
+    return [
+        ("a named pipe, a socket, and a device are each said, a link to one followed; a file, "
+         "a folder, a link to nothing, and a name that isn't there are none",
+         lambda: kinds == {"pipe": not_file, "to-pipe": not_file, "dangling": None,
+                           "one.html": None, "gone": None, "": None,
+                           "device": "it's a device, not a file",
+                           "socket": "it's a socket, not a file"} or fail(repr(kinds))),
+        ("a pipe isn't opened for its first bytes, under a picture's name either, as a zip, "
+         "or by the output check's look at what it's given, and a file still is",
+         lambda: libraries[0] == 0 and json.loads(libraries[2]) == {
+             "head": None, "named": None, "unopened": not_file, "file": None,
+             "read": os.path.getsize(page), "zip": not_file} or fail(repr(libraries))),
+        ("the EPUB, cartridge, and site unpackers given a pipe, or a link to one, say so in a "
+         "line and write nothing",
+         lambda: says(unpackers["epub"], 1, f"pipe can't be read as an EPUB: {not_file}. Nothing "
+                      "was unpacked.")
+         and says(unpackers["cartridge"], 1, f"pipe can't be read as a Common Cartridge: "
+                  f"{not_file}. Nothing was unpacked.")
+         and says(unpackers["site"], 1, f"pipe can't be unpacked: {not_file}. Nothing was "
+                  "unpacked.")
+         and says(unpackers["linked"], 1, f"to-pipe can't be unpacked: {not_file}.")
+         and written == [] or fail(repr(written))),
+        ("the site unpacker given a name that isn't there, or a link to nothing, says that",
+         lambda: says(unpackers["gone"], 1, "gone.warc can't be unpacked: there's no such file "
+                      "or folder. Nothing was unpacked.")
+         and says(unpackers["dangling"], 1, "dangling can't be unpacked: it's a link to "
+                  "nothing. Nothing was unpacked.")),
+        ("the output check passes a pipe by with a note where a page, an EPUB, a PDF, or a "
+         "deck is named, checks the rest, and has nothing to check where it's all there is",
+         lambda: says(alone, 1, f"NOTE: pipe isn't checked: {not_file}.", "Nothing to check.")
+         and all(says(got, 0, f"NOTE: pipe isn't checked: {not_file}.",
+                      "Output check: 1 page(s), nothing found.") for got in beside)),
+        ("and stops for a list of pages or a page's documents that's one",
+         lambda: all(says(got, 2, f"ERROR: pipe, the file {option} names, can't be read: "
+                          f"{not_file}. Nothing was checked.") for option, got in lists.items())),
+        ("the table-headers pre-pass passes one by, saying so, and split-pages.py stops for "
+         "one, and for a page that isn't there, before it cuts a page",
+         lambda: says(headers, 0, f"table-headers: pipe isn't read: {not_file}.")
+         and says(cut, 1, f"p.filtered.json can't be read: {not_file}. No page was cut.")
+         and says(uncut, 1, "gone.filtered.json can't be read: there's no such file. No page "
+                  "was cut.")),
+        ("the Jekyll unpacker leaves a pipe in a site's folder out of the part and of the copy "
+         "in upstream/, and its report names each",
+         lambda: says(jekyll, 0) and pipes == []
+         and os.path.isfile(os.path.join(book, "src", "book", "index.md"))
+         and sorted(row for row in rows if row[1] == "not-a-file") == [
+             ("assets/data.bin", "not-a-file", "a named pipe, not a file; left out"),
+             ("two.md", "not-a-file", "a named pipe, not a file; left out")]
+         or fail(repr((jekyll, pipes, rows)))),
+    ]
+
+
+def small_epub(path, picture=b"\x89PNG\r\n\x1a\n" + b"\0" * 64):
+    """A dummy EPUB of two pages and one picture, written to path: the
+    picture a PNG's first bytes and then zeros, as many as a check asks,
+    which a zip packs to almost nothing."""
+    xhtml = ('<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" '
+             'xmlns:epub="http://www.idpf.org/2007/ops" lang="en"><head><title>%s</title></head>'
+             "<body>%s</body></html>")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("mimetype", "application/epub+zip", zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml",
+                   '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:'
+                   'opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" '
+                   'media-type="application/oebps-package+xml"/></rootfiles></container>')
+        z.writestr("book.opf", (
+            '<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" '
+            'version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/'
+            'elements/1.1/"><dc:identifier id="id">https://example.org/books/dummy'
+            "</dc:identifier><dc:title>Dummy</dc:title><dc:language>en</dc:language>"
+            '<meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata><manifest>'
+            '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" '
+            'properties="nav"/><item id="c1" href="one.xhtml" media-type="application/'
+            'xhtml+xml"/><item id="c2" href="two.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="im" href="big.png" media-type="image/png"/></manifest><spine>'
+            '<itemref idref="c1"/><itemref idref="c2"/></spine></package>'))
+        z.writestr("nav.xhtml", xhtml % ("Contents", '<nav epub:type="toc"><ol><li><a href='
+                                         '"one.xhtml">One</a></li><li><a href="two.xhtml">Two'
+                                         "</a></li></ol></nav>"))
+        z.writestr("one.xhtml", xhtml % ("One", "<h1>One</h1><p>Dummy words.</p>"))
+        z.writestr("two.xhtml", xhtml % ("Two", '<h1>Two</h1><p>Dummy words. <img src="big.png" '
+                                         'alt="x"/></p>'))
+        z.writestr("big.png", picture)
+
+
+def check_limit_reached():
+    """A limit that a program held to a run's limits reaches is said in a
+    line naming the limit and the option that raises it (limits.reached,
+    limits.held), where it was Python's own traceback, "OSError: File too
+    large" or "MemoryError", which names neither; any other error is as it
+    was. Each unpacker, each builder, the output check, and the two
+    pre-passes end through limits.held, and an unpacker that's stopped
+    empties the part's folder of sources again (unpacking.take_out), since
+    half a book there would be taken for the book, and would keep the part
+    from being unpacked again."""
+    import errno
+    import limits
+    import unpacking
+    work = scratch("limit-reached-")
+    child = os.path.join(work, "child.py")
+    with open(child, "w", encoding="utf-8") as fh:
+        fh.write(
+            "import os, resource, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import limits\n"
+            "how = sys.argv[2]\n"
+            "def lowered(which, most):\n"
+            "    soft, hard = resource.getrlimit(which)\n"
+            "    if soft == resource.RLIM_INFINITY or soft > most:\n"
+            "        resource.setrlimit(which, (most, hard))\n"
+            "    return resource.getrlimit(which)[0]\n"
+            "def main():\n"
+            "    if how == 'file':\n"
+            "        lowered(resource.RLIMIT_FSIZE, 300 << 10)\n"
+            "        with open('written.bin', 'wb') as fh:\n"
+            "            fh.write(b'x' * (400 << 10))\n"
+            "    if how == 'memory':\n"
+            "        print('MEMORY', lowered(resource.RLIMIT_DATA, 64 << 30), file=sys.stderr)\n"
+            "        raise MemoryError\n"
+            "    if how == 'gone':\n"
+            "        open(os.path.join('gone', 'x'))\n"
+            "    if how == 'stopped':\n"
+            "        raise KeyboardInterrupt\n"
+            "    return 3\n"
+            "def left():\n"
+            "    print('LEFT asked', file=sys.stderr)\n"
+            "    return 'Half is left.'\n"
+            "sys.exit(limits.held(main, 'Nothing is left.' if how == 'memory' else left))\n")
+    environment = {name: value for name, value in os.environ.items()
+                   if name not in (limits.TIME_VARIABLE, "GHCRTS")}
+
+    def run(*command):
+        done = subprocess.run([sys.executable, *command], cwd=work, env=environment,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return done.returncode, done.stderr
+
+    got = {how: run(child, os.path.join(ROOT, "lib"), how)
+           for how in ("file", "memory", "gone", "stopped", "done")}
+    stopped = "ERROR: Stopped: "
+    memory = re.search(r"^MEMORY (\d+)$", got["memory"][1], re.M)
+    within = limits.shown(int(memory.group(1))) if memory else "?"
+    words = {type(error).__name__ + str(getattr(error, "errno", "")): limits.reached(error)
+             for error in (ValueError("x"), OSError(errno.ENOSPC, "x"), OSError(errno.EFBIG, "x"),
+                           MemoryError())}
+    # What an unpacker leaves: the part's folder emptied, and a link in it
+    # removed, not followed.
+    part = os.path.join(work, "taken", "src", "book")
+    outside = os.path.join(work, "outside")
+    os.makedirs(os.path.join(part, "assets"))
+    os.makedirs(outside)
+    for path in (os.path.join(part, "one.md"), os.path.join(part, "assets", "a.png"),
+                 os.path.join(outside, "kept.txt")):
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("dummy\n")
+    os.symlink(outside, os.path.join(part, "link"))
+    begun = list(unpacking.BEGUN)
+    try:
+        unpacking.BEGUN[:] = []
+        none_begun = unpacking.take_out()
+        unpacking.BEGUN[:] = [part]
+        taken = unpacking.take_out()
+    finally:
+        unpacking.BEGUN[:] = begun
+    # A dummy EPUB whose picture is 400 KB of zeros, so that the file is
+    # small: unpacked where a program may write 200 KB.
+    small_epub(os.path.join(work, "big.epub"), b"\x89PNG\r\n\x1a\n" + b"\0" * (400 << 10))
+    unpacker = os.path.join(ROOT, "bin", "unpack-epub.py")
+    small = run(unpacker, "big.epub", "-o", "book", "--max-file-size", "200K")
+    sources = os.path.join(work, "book", "src", "book")
+    emptied = sorted(os.listdir(sources)) if os.path.isdir(sources) else None
+    again = run(unpacker, "big.epub", "-o", "book")
+    whole = sorted(os.listdir(sources)) if os.path.isdir(sources) else None
+    programs = {}
+    for name in ("unpack-epub", "unpack-cartridge", "unpack-jekyll", "unpack-site", "unpack-cnx",
+                 "build-epub", "build-pdf", "build-cartridge", "check-output", "table-headers",
+                 "split-pages"):
+        with open(os.path.join(ROOT, "bin", name + ".py"), encoding="utf-8") as fh:
+            programs[name] = fh.read()
+    return [
+        ("a file written past the largest a program may write ends the program with 1 and "
+         "one line that names the size and --max-file-size, then what's left, asked after "
+         "the stop",
+         lambda: got["file"][0] == 1 and got["file"][1].splitlines() == [
+             "LEFT asked", stopped + "a file it was writing passed the largest a program may "
+             "write, 300 KB (--max-file-size). Half is left."] or fail(repr(got["file"]))),
+        ("memory that runs out ends it with one line that names what a program may use and "
+         "--max-memory",
+         lambda: got["memory"][0] == 1 and got["memory"][1].splitlines()[1:] == [
+             stopped + f"it ran out of memory, within the {within} a program may use "
+             "(--max-memory). Nothing is left."] or fail(repr(got["memory"]))),
+        ("any other error is as it was, a file that isn't there and a stop by the person "
+         "among them, and a program that ends itself ends as it said",
+         lambda: got["gone"][0] == 1 and "FileNotFoundError" in got["gone"][1]
+         and "KeyboardInterrupt" in got["stopped"][1] and got["done"] == (3, "")
+         and not any(stopped in got[how][1] or "LEFT" in got[how][1]
+                     for how in ("gone", "stopped", "done"))
+         or fail(repr({how: got[how] for how in ("gone", "stopped", "done")}))),
+        ("only memory and a file's size are a limit reached: a full disk and a value that "
+         "doesn't read aren't",
+         lambda: words["ValueError"] is None and words["OSError%d" % errno.ENOSPC] is None
+         and words["OSError%d" % errno.EFBIG].startswith(
+             "a file it was writing passed the largest a program may write")
+         and words["MemoryError"].startswith("it ran out of memory")
+         or fail(repr(words))),
+        ("an unpacker that's stopped empties the part's folder of sources, a link in it "
+         "removed and not followed, and says so; one stopped before it began says nothing was "
+         "unpacked",
+         lambda: os.listdir(part) == [] and os.path.isfile(os.path.join(outside, "kept.txt"))
+         and taken.startswith(f"{part} is emptied again, since what was written there was "
+                              "part of a book.")
+         and none_begun == "Nothing was unpacked." or fail(repr((taken, none_begun)))),
+        ("an EPUB unpacked by hand where a program may write 200 KB stops at its picture of "
+         "400 KB with that line, leaves the part's folder empty, and unpacks whole the next "
+         "time",
+         lambda: small[0] == 1 and "Traceback" not in small[1]
+         and stopped + "a file it was writing passed the largest a program may write, 200 KB "
+         "(--max-file-size). " in small[1] and "src/book is emptied again" in small[1]
+         and emptied == [] and again[0] == 0 and "big.png" in (whole or [])
+         or fail(repr((small, emptied, again[0], whole)))),
+        ("each unpacker, each builder, the output check, and the two pre-passes ends through "
+         "limits.held, an unpacker saying what it took out",
+         lambda: all(source.count("sys.exit(limits.held(main, ") == 1
+                     and "sys.exit(main())" not in source for source in programs.values())
+         and all("sys.exit(limits.held(main, unpacking.take_out))" in programs[name]
+                 for name in programs if name.startswith("unpack-"))
+         or fail(repr(sorted(name for name, source in programs.items()
+                             if source.count("sys.exit(limits.held(main, ") != 1)))),
     ]
 
 
@@ -37675,6 +38059,9 @@ GROUPS = [
     ("what each tool for a Word file says of one it can't read", check_unread_by_word_tools),
     ("XML in an encoding Python doesn't know", check_unknown_encoding),
     ("the limits a program run by hand gives itself", check_by_hand_limits),
+    ("a pipe, a socket, or a device given for a file, said and never opened",
+     check_not_a_file),
+    ("a limit a program reaches, said in a line that names it", check_limit_reached),
     ("each suite runs every group of checks it defines", check_groups_listed),
     ("a settings file nested past what the settings need refused in time",
      check_settings_nesting_bounded),

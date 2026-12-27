@@ -49,6 +49,7 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import bags
+    import filekinds
     import limits
     import epubsource
     from unpacking import (SETTINGS_NAME, Placed, add_part_option, contents_tree,
@@ -98,6 +99,10 @@ def main():
     # read: what it's given may be anyone's (lib/limits.py).
     limits.by_hand(args, by_run=args.from_run, undone="Nothing was unpacked.")
     out = args.output or os.path.splitext(os.path.basename(args.epub))[0]
+    # A pipe opens, and never ends where nobody writes to it.
+    why = filekinds.special(args.epub)
+    if why:
+        sys.exit(f"{args.epub} can't be read as an EPUB: {why}. Nothing was unpacked.")
     problem = zip_problem(args.epub)
     if problem:
         sys.exit(f"{problem}, more than an unpacker takes. Nothing was unpacked.")
@@ -218,6 +223,7 @@ if __name__ == "__main__":
     import limits
     limits.inherit()
     try:
-        sys.exit(main())
+        import unpacking
+        sys.exit(limits.held(main, unpacking.take_out))
     except KeyboardInterrupt:
         sys.exit(130)       # stopped by the person: no traceback

@@ -11,7 +11,7 @@ textbookimprover-table-headers - decide each table's headers, from the sidecar o
 # SYNOPSIS
 
 <!-- generated: synopsis -->
-**bin/table-headers.py** \[**--sidecar** _SIDECAR_\] \[**--new** _NEW\_PATH_\] \[**--report** _REPORT_\] \[**--resolved-html** _RESOLVED\_HTML_\] \[**--resolved** _RESOLVED_\] \[**--verbose**\] _FILES_...
+**bin/table-headers.py** \[_options_\] _FILES_...
 <!-- /generated -->
 
 # DESCRIPTION
@@ -54,6 +54,22 @@ It reads and writes three files. `table-headers.csv` is the sidecar, which a per
 - **--verbose**
 
   Taken, and changes nothing: nothing reads it.
+
+- **--max-memory** _SIZE_
+
+  The memory this program and each program it starts may use (6G, 6000M; 0 for no limit); by default three quarters of the machine's.
+
+- **--max-time** _TIME_
+
+  The processor time each program it starts may use (7200, 90m, 2h; 0 for no limit); by default 2h.
+
+- **--max-file-size** _SIZE_
+
+  The largest file each program it starts may write (8G, 500M; 0 for no limit); by default 8G.
+
+- **--max-processes** _N_
+
+  How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
 <!-- /generated -->
 
 # EXIT STATUS

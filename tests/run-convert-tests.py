@@ -6953,7 +6953,8 @@ def case_kinds(work):
     extension with it. A book open in Word and PowerPoint, their lock files
     beside it, is built, and an empty Word file stops it, saying why it
     may be; a page or a finished page named as a lock file is no lock
-    file, and stops the run where its bytes are of no kind."""
+    file, and stops the run where its bytes are of no kind. A named pipe
+    among the sources stops the run too, before any program opens it."""
     def fail(message):
         raise AssertionError(message)
 
@@ -7036,8 +7037,41 @@ def case_kinds(work):
     fixed_page = os.path.join(fixed, "output", "html", "one.html")
     fixed_html = open(fixed_page, encoding="utf-8").read() if os.path.exists(fixed_page) \
         else ""
+    # A named pipe among the sources, under a page's name and under a name
+    # nothing reads: no program opens one, where Pandoc waited on the page
+    # without end. The run is given two minutes, so that one that waits
+    # again fails the check and doesn't hold the suite.
+    piped = os.path.join(work, "piped")
+    os.makedirs(os.path.join(piped, "src", "book", "assets"))
+    for name, text in (("project.yaml", "project:\n  identifier: org.example.piped\n"
+                        "  title: Piped\n"),
+                       ("conversion.yaml", "targets:\n  html:\n    format: html\n"),
+                       ("src/book/one.md", "# One\n\nWords.\n")):
+        with open(os.path.join(piped, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    try:
+        os.mkfifo(os.path.join(piped, "src", "book", "two.md"))
+        os.mkfifo(os.path.join(piped, "src", "book", "assets", "data.bin"))
+        piped_run = subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"],
+            cwd=piped, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+        piped_code, piped_said = piped_run.returncode, piped_run.stdout + piped_run.stderr
+    except subprocess.TimeoutExpired:
+        piped_code, piped_said = None, "the run waited two minutes"
+    except (AttributeError, OSError) as why:
+        piped_code, piped_said = "no pipe", str(why)
     stopped = "aren't what their names say"
     return [
+        ("a named pipe among the sources, a page's name or another, stops the run before any "
+         "program opens it, naming each, and nothing is built"
+         + ("  (skipped: no named pipe can be made here)" if piped_code == "no pipe" else ""),
+         lambda: piped_code == "no pipe" or piped_code not in (0, None)
+         and "ERROR: src/book/two.md: it's a named pipe, not a file." in piped_said
+         and "ERROR: src/book/assets/data.bin: it's a named pipe, not a file." in piped_said
+         and "Stopping: 2 of the part's sources can't be read as a file" in piped_said
+         and "Nothing was converted." in piped_said and "Traceback" not in piped_said
+         and not os.path.exists(os.path.join(piped, "output", "html"))
+         or fail(piped_said[-600:])),
         ("a web page under a picture's name a page names stops the run, naming it, and "
          "nothing is built",
          lambda: page_run.returncode != 0 and "ERROR: src/book/assets/signin.png is named as "

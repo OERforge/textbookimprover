@@ -89,6 +89,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import acecheck  # noqa: E402
 import axecheck  # noqa: E402
+import filekinds  # noqa: E402
 import outputcheck  # noqa: E402
 import pdfcheck  # noqa: E402
 import playwrightenv  # noqa: E402
@@ -111,6 +112,9 @@ def read_named(option, path, read):
     """What read makes of the file an option names, a list or a page's
     document, as text. One that isn't there, or that isn't what the option
     takes, stops the check."""
+    if filekinds.special(path):
+        # A pipe opens, and never ends where nobody writes to it.
+        stop(f"{path}, the file {option} names, can't be read: {filekinds.special(path)}.")
     try:
         with open(path, encoding="utf-8") as fh:
             return read(fh)
@@ -425,6 +429,6 @@ if __name__ == "__main__":
     import limits
     limits.inherit()
     try:
-        sys.exit(main())
+        sys.exit(limits.held(main, "The check isn't finished."))
     except KeyboardInterrupt:
         sys.exit(130)       # stopped by the person: no traceback

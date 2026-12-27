@@ -11,7 +11,7 @@ textbookimprover-split-pages - cut filtered intermediates into one page for each
 # SYNOPSIS
 
 <!-- generated: synopsis -->
-**bin/split-pages.py** **--level** _LEVEL_ \[**--sidecar** _SIDECAR_\] \[**--new** _NEW_\] \[**--report** _REPORT_\] _FILES_...
+**bin/split-pages.py** **--level** _LEVEL_ \[**--sidecar** _SIDECAR_\] \[**--new** _NEW_\] \[**--report** _REPORT_\] \[**--max-memory** _SIZE_\] \[**--max-time** _TIME_\] \[**--max-file-size** _SIZE_\] \[**--max-processes** _N_\] _FILES_...
 <!-- /generated -->
 
 # DESCRIPTION
@@ -46,6 +46,22 @@ A piece is everything from a top-level heading of the chosen level, or a shallow
 - **--report** _REPORT_
 
   Every piece written, with its source and part.
+
+- **--max-memory** _SIZE_
+
+  The memory this program and each program it starts may use (6G, 6000M; 0 for no limit); by default three quarters of the machine's.
+
+- **--max-time** _TIME_
+
+  The processor time each program it starts may use (7200, 90m, 2h; 0 for no limit); by default 2h.
+
+- **--max-file-size** _SIZE_
+
+  The largest file each program it starts may write (8G, 500M; 0 for no limit); by default 8G.
+
+- **--max-processes** _N_
+
+  How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
 <!-- /generated -->
 
 # EXAMPLES

@@ -37,6 +37,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import os
 import re
+import stat
 
 # How much of a file is read: enough for an SVG's root element after its
 # declaration and comments, and for a PDF's header, which may follow up
@@ -178,7 +179,10 @@ def sniff(head):
 
 
 def read_head(path):
-    """A file's first HEAD bytes, or None where it can't be read."""
+    """A file's first HEAD bytes, or None where it can't be read, or is a
+    pipe or a device (special), which is never opened."""
+    if special(path):
+        return None
     try:
         with open(path, "rb") as fh:
             return fh.read(HEAD)
@@ -298,3 +302,21 @@ def media_type(head):
     """The media type of a picture a page can show, by head, or None:
     PNG, JPEG, GIF, WebP, and SVG (epubsource.sniff's answer)."""
     return MEDIA_TYPES.get(sniff(head))
+
+
+def special(path):
+    """Why path, a name a person gave a program for a file, is none it can
+    read, or None for a file, a folder, or a name that isn't there: a
+    named pipe, a socket, or a device. Each can be opened, and a pipe
+    nobody writes to never ends, so a program given one waited forever:
+    the output check, the EPUB, cartridge, and site unpackers, and the
+    table-headers pre-pass (measured, 2026-12-27). A link is followed."""
+    try:
+        mode = os.stat(path).st_mode
+    except (OSError, ValueError):
+        return None
+    if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+        return None
+    kind = ("a named pipe" if stat.S_ISFIFO(mode) else "a socket" if stat.S_ISSOCK(mode)
+            else "a device" if stat.S_ISCHR(mode) or stat.S_ISBLK(mode) else "no file")
+    return f"it's {kind}, not a file"

@@ -1835,6 +1835,6 @@ if __name__ == "__main__":
     import limits
     limits.inherit()
     try:
-        sys.exit(main())
+        sys.exit(limits.held(main, "The build isn't finished."))
     except KeyboardInterrupt:
         sys.exit(130)       # stopped by the person: no traceback

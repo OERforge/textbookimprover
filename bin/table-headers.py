@@ -82,6 +82,8 @@ import sys
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import bags  # noqa: E402
+import filekinds  # noqa: E402
+import limits  # noqa: E402
 import projectpaths  # noqa: E402
 import sidecars  # noqa: E402
 import tablecensus as tc  # noqa: E402
@@ -492,8 +494,14 @@ def main():
     # convert.py, which runs this, has made the sidecar UTF-8 already, or
     # said why it couldn't, which this would only say again.
     ap.add_argument("--sidecar-checked", action="store_true", help=argparse.SUPPRESS)
+    # convert.py's own way of starting it, which has the run's limits.
+    ap.add_argument("--from-run", action="store_true", help=argparse.SUPPRESS)
+    limits.add_options(ap)
     args = ap.parse_args()
     projectpaths.name_from_project()
+    # Run by hand, the limits a run gives its programs, before a Word file
+    # is read: it may be anyone's (lib/limits.py).
+    limits.by_hand(args, by_run=args.from_run, undone="No table was read.")
 
     def warn(message):
         print("table-headers: " + message, file=sys.stderr)
@@ -508,6 +516,10 @@ def main():
     sidecar = read_sidecar(args.sidecar, warn)
     tables = []
     for path in args.files:
+        if filekinds.special(path):
+            # A pipe opens, and never ends where nobody writes to it.
+            warn(f"{path} isn't read: {filekinds.special(path)}.")
+            continue
         try:
             tables.extend(tables_in_json(path) if path.endswith(".json")
                           else tables_in(path))
@@ -705,6 +717,6 @@ if __name__ == "__main__":
     import limits
     limits.inherit()
     try:
-        sys.exit(main())
+        sys.exit(limits.held(main, "The pre-pass isn't finished."))
     except KeyboardInterrupt:
         sys.exit(130)       # stopped by the person: no traceback

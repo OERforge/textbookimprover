@@ -98,6 +98,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import errno
 import os
 import re
 import signal
@@ -140,13 +141,28 @@ UNITS = {"": 1, "b": 1, "k": 1 << 10, "kb": 1 << 10, "m": 1 << 20, "mb": 1 << 20
 TIME_UNITS = {"": 1, "s": 1, "m": 60, "min": 60, "h": 3600}
 
 
+# The most a limit's value may be: the kernel holds one in 64 bits, and
+# Python's setrlimit raises an OverflowError past that, which no program
+# caught, so a size of 22 digits ended each in a traceback (measured,
+# 2026-12-27). A quarter of that range is more than any machine has.
+MOST = 1 << 62
+
+
+def _within(value, text):
+    """value, a limit's as read, or ValueError where the kernel can't hold
+    it (MOST)."""
+    if value >= MOST:
+        raise ValueError(f"{text} is more than a limit can hold (0 is for no limit)")
+    return value
+
+
 def parse_size(text):
     """Bytes for a size as given (6G, 6000M, 6.5GB, 0 for none), or None
-    for none; ValueError for one that isn't a size."""
+    for none; ValueError for one that isn't a size, or is past MOST."""
     found = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([a-zA-Z]*)\s*", str(text))
     if not found or found.group(2).lower() not in UNITS:
         raise ValueError(f"{text} isn't a size (6G, 6000M)")
-    value = int(float(found.group(1)) * UNITS[found.group(2).lower()])
+    value = _within(int(float(found.group(1)) * UNITS[found.group(2).lower()]), text)
     return value or None
 
 
@@ -273,7 +289,7 @@ def parse_time(text):
     found = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([a-zA-Z]*)\s*", str(text))
     if not found or found.group(2).lower() not in TIME_UNITS:
         raise ValueError(f"{text} isn't a time (7200, 90m, 2h)")
-    value = int(float(found.group(1)) * TIME_UNITS[found.group(2).lower()])
+    value = _within(int(float(found.group(1)) * TIME_UNITS[found.group(2).lower()]), text)
     return value or None
 
 
@@ -282,7 +298,7 @@ def parse_count(text):
     none; ValueError for one that isn't."""
     if not re.fullmatch(r"\s*\d+\s*", str(text)):
         raise ValueError(f"{text} isn't a whole number (2048)")
-    return int(text) or None
+    return _within(int(text), text) or None
 
 
 def tasks_now(uid=None):
@@ -529,6 +545,49 @@ def by_hand(args, by_run=False, inside=False, undone="Nothing was done."):
     except ValueError as error:
         print(f"{error}. {undone}", file=sys.stderr)
         raise SystemExit(2) from None
+
+
+def reached(error):
+    """What error has to do with a limit this process is held to, as words
+    to follow "Stopped: ", or None where it's some other error: memory
+    (MemoryError, which the limit on a program's memory raises, and a
+    machine that has none left), or the largest file a program may write
+    (EFBIG)."""
+    if isinstance(error, MemoryError):
+        return f"it ran out of memory{memory_said()}"
+    if isinstance(error, OSError) and error.errno == errno.EFBIG:
+        within = ""
+        try:
+            import resource
+            soft = resource.getrlimit(resource.RLIMIT_FSIZE)[0]
+            if soft != resource.RLIM_INFINITY:
+                size = (shown(soft) if soft >= 1 << 20 else f"{soft >> 10} KB"
+                        if soft >= 1 << 10 else f"{soft} bytes")
+                within = f", {size} (--max-file-size)"
+        except (ImportError, AttributeError, OSError, ValueError):
+            pass
+        return f"a file it was writing passed the largest a program may write{within}"
+    return None
+
+
+def held(main, left="It isn't finished."):
+    """main() and what it returns, for a program that's held to limits, a
+    run's or its own (by_hand). Where it stops for one (reached), a line
+    says which, with the option that raises it, then left, a sentence on
+    what the program leaves or a function that gives one, and the program
+    ends with 1: such a stop was Python's own traceback (OSError: File too
+    large; MemoryError; measured by hand, 2026-12-26), which names no
+    limit. Any other error is as it was."""
+    try:
+        return main()
+    except (MemoryError, OSError) as error:
+        why = reached(error)
+        if why is None:
+            raise
+    # Past the clause, so that what the stopped program held is let go.
+    closing = left() if callable(left) else left
+    print(f"ERROR: Stopped: {why}. {closing}", file=sys.stderr)
+    return 1
 
 
 def inherit(environ=None):

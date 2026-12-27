@@ -46,6 +46,7 @@ from html.parser import HTMLParser
 from urllib.parse import parse_qsl, unquote
 
 import bags
+import filekinds
 import alttext
 import limits
 import projectpaths
@@ -675,6 +676,10 @@ def unopened(path):
     checked, or None: it isn't there, or can't be opened."""
     if not os.path.exists(path):
         return "it's a link to nothing" if os.path.islink(path) else "there's no such file"
+    # A pipe opens, and never ends where nobody writes to it.
+    special = filekinds.special(path)
+    if special:
+        return special
     if os.path.isfile(path):
         try:
             with open(path, "rb"):

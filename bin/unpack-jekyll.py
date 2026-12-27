@@ -66,6 +66,7 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import yaml
+    import filekinds
     import limits
     from names import cut_stem, safe_stem, told_apart
     from oerconfig import safe_load
@@ -312,11 +313,19 @@ def main():
                               "left out"))
         dirs[:] = [d for d in dirs
                    if not os.path.islink(os.path.join(directory, d))]
+        # Nor is a pipe or a device, a page's name or any other: a pipe
+        # nobody writes to is read without end, and a copy of one stops
+        # the copying (filekinds.special).
+        for name in sorted(files):
+            path = os.path.join(directory, name)
+            if not os.path.islink(path) and filekinds.special(path):
+                notes.append((os.path.relpath(path, src).replace(os.sep, "/"), "not-a-file",
+                              filekinds.special(path).removeprefix("it's ") + "; left out"))
         for name in sorted(files):
             if not name.endswith((".md", ".markdown")) or name in SKIP_FILES:
                 continue
             path = os.path.join(directory, name)
-            if os.path.islink(path):
+            if os.path.islink(path) or filekinds.special(path):
                 continue
             relative = os.path.relpath(path, src).replace(os.sep, "/")
             # A page of a name a coding assistant reads (CLAUDE.md) isn't
@@ -427,7 +436,7 @@ def main():
                      ".lock")) or name in ("Gemfile", "CNAME"):
                 continue
             path = os.path.join(directory, name)
-            if os.path.islink(path):
+            if os.path.islink(path) or filekinds.special(path):
                 continue    # reported above, with the pages
             # A Jekyll page written in HTML (404.html) is the site's, not
             # the book's: it begins with front matter.
@@ -480,6 +489,7 @@ if __name__ == "__main__":
     import limits
     limits.inherit()
     try:
-        sys.exit(main())
+        import unpacking
+        sys.exit(limits.held(main, unpacking.take_out))
     except KeyboardInterrupt:
         sys.exit(130)       # stopped by the person: no traceback

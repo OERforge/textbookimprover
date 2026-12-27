@@ -52,6 +52,7 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import bags
+    import filekinds
     import limits
     import htmlparse as hp
     import mathjaxtex
@@ -209,6 +210,13 @@ def main():
     backend = hp.require()
 
     for given in args.inputs:
+        # A name that isn't there ended in a traceback, and a pipe is read
+        # without end.
+        why = filekinds.special(given) if os.path.exists(given) else (
+            "it's a link to nothing" if os.path.islink(given)
+            else "there's no such file or folder")
+        if why:
+            sys.exit(f"{given} can't be unpacked: {why}. Nothing was unpacked.")
         # A WACZ is a zip, whose entries are checked before a member is read.
         problem = zip_problem(given) if os.path.isfile(given) else None
         if problem:
@@ -560,7 +568,8 @@ if __name__ == "__main__":
     import limits
     limits.inherit()
     try:
-        sys.exit(main())
+        import unpacking
+        sys.exit(limits.held(main, unpacking.take_out))
     except KeyboardInterrupt:
         sys.exit(130)       # stopped by the person: no traceback
     finally:

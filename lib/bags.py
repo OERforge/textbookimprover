@@ -89,6 +89,7 @@ except ImportError:     # a Python built without it, whose zipfile doesn't unpac
     lzma = None
 
 import archivedates
+import filekinds
 
 BAGIT_VERSION = "1.0"
 # The algorithms a bag is written with, SHA-512 being BagIt's default and
@@ -652,6 +653,10 @@ def opened_zip(path):
     """A stranger's zip, a path or an open file, opened to be read (with),
     raising Unread where it can't be: its directory is read, and none of
     its members, which member() reads."""
+    # A pipe opens, and never ends where nobody writes to it.
+    why = filekinds.special(path) if isinstance(path, (str, bytes, os.PathLike)) else None
+    if why:
+        raise Unread(why)
     try:
         archive = zipfile.ZipFile(path)
     except UNREAD_ZIP as error:
