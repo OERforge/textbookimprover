@@ -867,7 +867,7 @@ def browser_problem():
     if browserwhy.left():
         return browserwhy.left()
     try:
-        with sync_playwright() as play:
+        with browserwhy.closed(), sync_playwright() as play:
             play.chromium.launch().close()
     except Exception as exc:
         lines = str(exc).strip().splitlines()
@@ -1308,6 +1308,39 @@ def axe_cases(work):
                  "def async_playwright():\n    raise RuntimeError('never reached')\n")
     aged = run("--wcag", pages[0], PYTHONPATH=old, PLAYWRIGHT_BROWSERS_PATH=nowhere)
     quick = run("--wcag", "--quick", *pages)
+    # A Playwright whose driver, a program it starts, writes a file beside
+    # the browsers when it's started, as the real one does the first time it
+    # starts one, and whose Chromium then doesn't start: a stand-in package.
+    # The run's umask is 002, and the folder is vouched for, so only what the
+    # worker does about the umask decides how the file is written.
+    marking = os.path.join(work, "marking")
+    os.makedirs(os.path.join(marking, "playwright"))
+    with open(os.path.join(marking, "playwright", "__init__.py"), "w") as fh:
+        fh.write("")
+    with open(os.path.join(marking, "playwright", "async_api.py"), "w") as fh:
+        fh.write(
+            "import subprocess\n\n\n"
+            "class BrowserContext:\n    def route_web_socket(self):\n        pass\n\n\n"
+            "class _Chromium:\n    async def launch(self, **options):\n"
+            "        raise RuntimeError('a stand-in with no browser')\n\n\n"
+            "class _Play:\n    chromium = _Chromium()\n\n"
+            "    async def __aenter__(self):\n"
+            "        subprocess.run(['sh', '-c', ': > \"$PLAYWRIGHT_BROWSERS_PATH\"/"
+            "DEPENDENCIES_VALIDATED'], check=True)\n"
+            "        return self\n\n"
+            "    async def __aexit__(self, *error):\n        return False\n\n\n"
+            "def async_playwright():\n    return _Play()\n")
+    marked_folder = os.path.join(work, "marked-browsers")
+    os.makedirs(marked_folder)
+    os.chmod(marked_folder, 0o755)
+    marker = os.path.join(marked_folder, "DEPENDENCIES_VALIDATED")
+    environ = dict(os.environ, PYTHONPATH=marking, PLAYWRIGHT_BROWSERS_PATH=marked_folder,
+                   TEXTBOOKIMPROVER_BROWSERS=marked_folder)
+    environ.pop("VERAPDF", None)
+    marked = subprocess.run(
+        ["sh", "-c", 'umask 002 && exec "$@"', "sh", sys.executable, tool, "--wcag", pages[0]],
+        capture_output=True, text=True, env=environ, cwd=work, stdin=subprocess.DEVNULL).stderr
+    marked_mode = os.stat(marker).st_mode & 0o777 if os.path.exists(marker) else None
     only = os.path.join(work, "only.pdf")
     with open(only, "wb") as fh:
         fh.write(b"%PDF-1.4\n%%EOF\n")
@@ -1325,6 +1358,10 @@ def axe_cases(work):
          lambda: "is older than 1.48, the first that lets the check take a page's "
                  "WebSockets; update it, and its Chromium (docs/installation.md, Optional: "
                  "Playwright and its Chromium)." in aged or fail("got: " + aged)),
+        ("what Playwright's driver writes beside a browser when a run starts it is closed to "
+         "a group and to others, though the run's umask is 002",
+         lambda: marked_mode == 0o644 and "Chromium doesn't start" in marked
+         or fail(f"got: {marked_mode and oct(marked_mode)} | {marked}")),
     ]
     problem = browser_problem()
     if problem:
@@ -1699,17 +1736,18 @@ def route_cases(work):
     seen = {"url": "", "refused": [], "served": {}, "canceled": [], "blocked": []}
 
     async def go():
-        async with async_playwright() as play:
-            browser = await play.chromium.launch(args=lockedbrowser.ARGUMENTS)
-            context, page, visit = await lockedbrowser.open_page(
-                browser, lockedbrowser.Folder(served), "scripted-out.html",
-                scripts="'unsafe-inline'")
-            await page.wait_for_timeout(600)
-            seen.update(url=page.url, refused=list(visit.refused), served=dict(visit.served),
-                        canceled=list(visit.canceled),
-                        blocked=await lockedbrowser.blocked(page.main_frame))
-            await context.close()
-            await browser.close()
+        with browserwhy.closed():
+            async with async_playwright() as play:
+                browser = await play.chromium.launch(args=lockedbrowser.ARGUMENTS)
+                context, page, visit = await lockedbrowser.open_page(
+                    browser, lockedbrowser.Folder(served), "scripted-out.html",
+                    scripts="'unsafe-inline'")
+                await page.wait_for_timeout(600)
+                seen.update(url=page.url, refused=list(visit.refused),
+                            served=dict(visit.served), canceled=list(visit.canceled),
+                            blocked=await lockedbrowser.blocked(page.main_frame))
+                await context.close()
+                await browser.close()
     try:
         asyncio.run(go())
     except Exception as exc:            # Playwright's Error: the checks below say so

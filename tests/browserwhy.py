@@ -29,6 +29,17 @@ import os
 import sys
 
 
+def closed():
+    """What a suite starts Playwright inside, with sync_playwright() or
+    async_playwright() in the same statement or under it: the umask has
+    others' leave to write taken away while it's open, so the file
+    Playwright's driver writes beside a browser it starts for the first
+    time doesn't open the browsers' folder to a group
+    (playwrightenv.kept_closed)."""
+    import playwrightenv
+    return playwrightenv.kept_closed()
+
+
 def left():
     """Why a suite doesn't start Playwright's Chromium, or None: a run
     wouldn't either, someone else being able to change it

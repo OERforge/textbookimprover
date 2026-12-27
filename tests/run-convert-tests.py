@@ -62,6 +62,7 @@ import parallel  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import pandocversion  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import browserwhy  # noqa: E402
 import laidout  # noqa: E402
 import pdftext  # noqa: E402
 
@@ -17749,7 +17750,7 @@ def case_own_colors(work):
         sync_playwright = None
     if sync_playwright and run.returncode == 0:
         try:
-            with sync_playwright() as play:
+            with browserwhy.closed(), sync_playwright() as play:
                 browser = play.chromium.launch()
                 for scheme in ("light", "dark"):
                     view = browser.new_page(color_scheme=scheme)
@@ -17833,7 +17834,7 @@ def case_side_by_side(work):
     page = place(work, "html", "pair.html")
     if result.returncode == 0 and os.path.exists(page):
         try:
-            with sync_playwright() as play:
+            with browserwhy.closed(), sync_playwright() as play:
                 browser = play.chromium.launch()
                 for width in (1000, 360):
                     view = browser.new_page(viewport={"width": width, "height": 800})
@@ -17892,7 +17893,8 @@ def case_definition_lists(work):
     if run.returncode == 0:
         play = None
         try:
-            play = sync_playwright().start()
+            with browserwhy.closed():
+                play = sync_playwright().start()
             browser = play.chromium.launch()
         except Exception as exc:
             if play:
@@ -17993,7 +17995,8 @@ def case_formula_steps_reflow(work):
     if result.returncode == 0 and os.path.exists(page):
         play = None
         try:
-            play = sync_playwright().start()
+            with browserwhy.closed():
+                play = sync_playwright().start()
             browser = play.chromium.launch()
         except Exception as exc:
             if play:

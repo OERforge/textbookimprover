@@ -6109,7 +6109,7 @@ def browser_problem():
     if browserwhy.left():
         return browserwhy.left()
     try:
-        with sync_playwright() as play:
+        with browserwhy.closed(), sync_playwright() as play:
             play.chromium.launch().close()
     except Exception as exc:
         lines = str(exc).strip().splitlines()
@@ -6160,7 +6160,7 @@ def in_browser(path, steps, width=1280, height=720, touch=False, broken=False, l
         else:
             route.continue_()
     try:
-        with sync_playwright() as play:
+        with browserwhy.closed(), sync_playwright() as play:
             browser = play.chromium.launch()
             try:
                 context = browser.new_context(viewport={"width": width, "height": height},

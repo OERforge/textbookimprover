@@ -76,6 +76,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import contextlib
 import errno
 import glob
 import importlib.util
@@ -367,6 +368,32 @@ def unasked(folder, error):
     path = named(error.filename or folder)
     return ("who can write in it can't be asked "
             f"({path if path.isprintable() else ascii(path)}: {error.strerror or error})")
+
+
+def keep_closed():
+    """Have what this process writes from now on, and what each program it
+    starts writes, closed to a group and to others, and give the umask as
+    it was. For a process about to start Playwright, whose driver writes
+    a file beside a browser the first time it starts it
+    (DEPENDENCIES_VALIDATED), by the umask it was started with: with a
+    umask of 002, the first run that started a browser left its folder
+    one the person's group could write in, and the next run passed the
+    browsers over, naming that file (measured, 2026-12-26)."""
+    was = os.umask(0o022)
+    os.umask(was | 0o022)
+    return was
+
+
+@contextlib.contextmanager
+def kept_closed():
+    """keep_closed for as long as this is open, and the umask as it was
+    after: for a suite that starts Playwright itself and goes on to other
+    checks. The driver keeps the umask it was started with."""
+    was = keep_closed()
+    try:
+        yield
+    finally:
+        os.umask(was)
 
 
 def browsers_open_to_others(folder, written=None):

@@ -5877,7 +5877,7 @@ def check_browsers_folder():
         with open(os.path.join(HERE, name), encoding="utf-8") as fh:
             gated[name] = fh.read().count(
                 "    if browserwhy.left():\n        return browserwhy.left()\n    try:\n"
-                "        with sync_playwright() as play:\n"
+                "        with browserwhy.closed(), sync_playwright() as play:\n"
                 "            play.chromium.launch().close()\n")
     worded_in, worded_shown = environment(open_home, **{
         playwrightenv.BROWSERS: worded, sandbox.ACE_BROWSER: its_program})
@@ -36946,6 +36946,129 @@ def check_pikepdf_missing():
     ]
 
 
+def check_playwright_started_closed():
+    """Playwright is started, by axe-core's worker and by each suite, with
+    others' leave to write taken out of the umask (playwrightenv's
+    keep_closed and kept_closed, and browserwhy.closed for a suite): its
+    driver writes a file beside a browser the first time it starts it, by
+    the umask it was started with, so under umask 002 the first run of a
+    browser left the folder one the person's group could write in, and the
+    next run passed the browsers over for that file (measured,
+    2026-12-26). What a program started inside writes is closed, the umask
+    is as it was after, and every start in lib/ and in the suites is made
+    so."""
+    import ast
+    work = scratch("started-closed-")
+    code = (
+        "import os, subprocess, sys\n"
+        "sys.path[:0] = [sys.argv[1], sys.argv[4]]\n"
+        "import browserwhy, playwrightenv\n"
+        "os.umask(int(sys.argv[2], 8))\n"
+        "os.chdir(sys.argv[3])\n"
+        "def made(name):\n"
+        "    subprocess.run(['sh', '-c', ': > \"$1\" && mkdir \"$1.d\"', 'sh', name],\n"
+        "                   check=True)\n"
+        "    return ' '.join(format(os.stat(n).st_mode & 0o777, 'o')\n"
+        "                    for n in (name, name + '.d'))\n"
+        "before = made('before')\n"
+        "with playwrightenv.kept_closed():\n"
+        "    inside = made('inside')\n"
+        "after = made('after')\n"
+        "with browserwhy.closed():\n"
+        "    suite = made('suite')\n"
+        "was = playwrightenv.keep_closed()\n"
+        "print(before, inside, after, suite, format(was, 'o'), made('kept'), sep=', ')\n")
+
+    def under(umask):
+        folder = os.path.join(work, umask)
+        os.makedirs(folder)
+        done = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "lib"), umask,
+                               folder, HERE], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        return done.stdout.strip() or done.stderr[-300:]
+    said = {umask: under(umask) for umask in ("002", "000", "022", "077")}
+
+    def starts(source):
+        """(How many times source starts Playwright, how many of them
+        outside browserwhy.closed())."""
+        found = bare = 0
+        # Each node with whether it's inside, kept in a list: a long sum is
+        # a tree deeper than Python calls itself.
+        left = [(ast.parse(source), False)]
+        while left:
+            node, inside = left.pop()
+            if isinstance(node, (ast.With, ast.AsyncWith)):
+                # An item counts for the items after it and for the body.
+                for item in node.items:
+                    left.append((item.context_expr, inside))
+                    call = item.context_expr
+                    inside = inside or (isinstance(call, ast.Call)
+                                        and isinstance(call.func, ast.Attribute)
+                                        and call.func.attr == "closed")
+                left.extend((child, inside) for child in node.body)
+                continue
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                    and node.func.id in ("sync_playwright", "async_playwright"):
+                found += 1
+                bare += not inside
+            left.extend((child, inside) for child in ast.iter_child_nodes(node))
+        return found, bare
+    sample = ("with browserwhy.closed(), sync_playwright() as play:\n    pass\n"
+              "with browserwhy.closed():\n    play = sync_playwright().start()\n"
+              "    async def go():\n        async with async_playwright() as play:\n"
+              "            pass\n"
+              "with sync_playwright() as play, browserwhy.closed():\n    pass\n"
+              "play = sync_playwright().start()\n"
+              "with browserwhy.left():\n    play = sync_playwright().start()\n")
+    suites, starting = {}, []
+    for name in sorted(os.listdir(HERE)):
+        if name.endswith(".py"):
+            with open(os.path.join(HERE, name), encoding="utf-8") as fh:
+                source = fh.read()
+            suites[name] = starts(source)
+    for folder in ("lib", "bin", "util"):
+        for name in sorted(os.listdir(os.path.join(ROOT, folder))):
+            if name.endswith(".py"):
+                with open(os.path.join(ROOT, folder, name), encoding="utf-8") as fh:
+                    if re.search(r"\b(?:a?sync)_playwright\b", fh.read()):
+                        starting.append(f"{folder}/{name}")
+    with open(os.path.join(ROOT, "lib", "axecheck.py"), encoding="utf-8") as fh:
+        worker = next(node for node in ast.parse(fh.read()).body
+                      if isinstance(node, ast.FunctionDef) and node.name == "worker_main")
+    lines = {}
+    for node in ast.walk(worker):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr in ("keep_closed", "run"):
+            lines[node.func.attr] = min(node.lineno, lines.get(node.func.attr, node.lineno))
+    return [
+        ("under umask 002, or none, what a program started inside writes is closed to a group "
+         "and to others, a file and a folder, by the suites' own way in too, and the umask is "
+         "as it was after",
+         lambda: said["002"] == "664 775, 644 755, 664 775, 644 755, 2, 644 755"
+         and said["000"] == "666 777, 644 755, 666 777, 644 755, 0, 644 755"
+         or fail(repr(said))),
+        ("a umask that's closed already, or closer, is left as it is",
+         lambda: said["022"] == "644 755, 644 755, 644 755, 644 755, 22, 644 755"
+         and said["077"] == "600 700, 600 700, 600 700, 600 700, 77, 600 700"
+         or fail(repr(said))),
+        ("a start in the same statement after it, or under it, is found to be inside, and one "
+         "before it in the statement, alone, or under something else isn't",
+         lambda: starts(sample) == (6, 3) or fail(repr(starts(sample)))),
+        ("each suite that starts Playwright starts it inside, the check, decks, audit, and "
+         "convert suites among them",
+         lambda: all(bare == 0 for _found, bare in suites.values())
+         and all(suites.get(name, (0, 0))[0] for name in (
+             "run-check-tests.py", "run-decks-tests.py", "run-audit-tests.py",
+             "run-convert-tests.py"))
+         or fail(repr({name: got for name, got in suites.items() if got[0]}))),
+        ("and in lib/, bin/, and util/ only axe-core's worker starts it, which closes its "
+         "umask before it does",
+         lambda: starting == ["lib/axecheck.py"]
+         and lines.get("keep_closed", 1 << 30) < lines.get("run", 0)
+         or fail(repr((starting, lines)))),
+    ]
+
+
 def check_commands_named():
     """A message that gives a command names TextbookImprover's own program
     by its path from TextbookImprover's folder (python3 bin/convert.py),
@@ -37239,6 +37362,8 @@ GROUPS = [
     ("lib/fetching.py, what's run apart ended with it", check_run_apart_ends),
     ("Playwright's Chromium, a folder someone else could put a program in",
      check_browsers_folder),
+    ("Playwright started with others' leave to write taken away",
+     check_playwright_started_closed),
     ("lib/fetchnet.py, where a fetch may go, and git held to it", check_fetch_addresses),
     ("lib/renaming.py, pages given new names and the files written for them",
      check_renaming),

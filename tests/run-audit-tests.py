@@ -1202,7 +1202,7 @@ def browser_problem():
     if browserwhy.left():
         return browserwhy.left()
     try:
-        with sync_playwright() as play:
+        with browserwhy.closed(), sync_playwright() as play:
             play.chromium.launch().close()
     except Exception as exc:
         return f"Playwright's Chromium doesn't start ({str(exc).strip()[:200]})"

@@ -1182,6 +1182,9 @@ def worker_main():
     """The worker: a job as JSON on stdin, results as JSON lines on
     stdout. Anything else written to stdout goes to stderr."""
     parent = os.getppid()
+    # Before Playwright is started: what its driver writes beside a browser
+    # is closed to others, whatever the person's umask (playwrightenv).
+    playwrightenv.keep_closed()
     out = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)
 
