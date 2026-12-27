@@ -485,6 +485,13 @@ class Document:
 
 
 def load_document(path, schema=None):
+    # A pipe or a device is never opened: a pipe nobody writes to is read
+    # without end. A run and a builder ask before they come here
+    # (projectpaths.settings_not_files); this is for every other caller.
+    import filekinds
+    odd = filekinds.special(path)
+    if odd:
+        raise ConfigError(f"{path} can't be read as a settings file: {odd}")
     with open(path, encoding="utf-8") as handle:
         try:
             data = yaml.load(handle, Loader=StrictLoader)

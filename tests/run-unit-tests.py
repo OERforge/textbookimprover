@@ -21585,6 +21585,129 @@ def check_not_a_file():
     ]
 
 
+def check_settings_not_files():
+    """A project's project.yaml, conversion.yaml, or packaging.yaml that is
+    a named pipe is said, by name, before a run or a builder run by hand
+    opens it (projectpaths.settings_not_files), and by the settings'
+    loader wherever else one is asked for (oerconfig.load_document): a
+    run and each of the three builders waited on one without end, many
+    places reading a settings file (measured, 2026-12-27). Each program
+    here is given two minutes, as in check_not_a_file."""
+    import limits
+    import projectpaths
+    work = scratch("settings-pipe-")
+    try:
+        os.mkfifo(os.path.join(work, "probe"))
+    except (AttributeError, OSError) as why:
+        return [("a settings file that's a pipe  (skipped: no named pipe can be made here: "
+                 f"{why})", lambda: True)]
+    texts = {"project.yaml": "project:\n  title: A dummy book\n  identifier: dummy-pipe-book\n"
+                             "  language: en\n  parts:\n    book:\n      kind: book\n",
+             "conversion.yaml": "targets:\n  pages:\n    format: html\n",
+             "packaging.yaml": "targets:\n  course:\n    format: common-cartridge\n"}
+
+    def project(name, piped=None, linked=False):
+        base = os.path.join(work, name)
+        os.makedirs(os.path.join(base, "src", "book"))
+        with open(os.path.join(base, "src", "book", "one.md"), "w", encoding="utf-8") as fh:
+            fh.write("# One\n\nDummy words.\n")
+        for file, words in texts.items():
+            there = os.path.join(base, file)
+            if file != piped:
+                with open(there, "w", encoding="utf-8") as fh:
+                    fh.write(words)
+            elif linked:
+                os.mkfifo(os.path.join(base, "elsewhere"))
+                os.symlink("elsewhere", there)
+            else:
+                os.mkfifo(there)
+        return base
+    # A run's own limits aren't these children's to inherit.
+    environment = {name: value for name, value in os.environ.items()
+                   if name not in (limits.TIME_VARIABLE, "GHCRTS")}
+
+    def run(base, *command):
+        try:
+            done = subprocess.run([sys.executable, *command], cwd=base, env=environment,
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                  timeout=120)
+        except subprocess.TimeoutExpired:
+            return None, "waited two minutes"
+        return done.returncode, done.stderr + done.stdout
+
+    def tool(base, name, *arguments):
+        return run(base, os.path.join(ROOT, "bin", name + ".py"), "-d", ".", *arguments)
+    not_file = "it's a named pipe, not a file"
+
+    def line(file, undone):
+        return f"{file} can't be read as a settings file: {not_file}. {undone}"
+
+    def says(got, words):
+        return got[0] == 1 and words in got[1] and "Traceback" not in got[1] \
+            and work not in got[1] or fail(repr(got))
+    asked = {file: projectpaths.settings_not_files(project("asked-" + file[:4], file))
+             for file in texts}
+    asked["linked"] = projectpaths.settings_not_files(
+        project("asked-linked", "conversion.yaml", linked=True))
+    asked["files"] = projectpaths.settings_not_files(project("asked-files"))
+    asked["none"] = projectpaths.settings_not_files(os.path.join(work, "no-such-folder"))
+    runs = {file: tool(project("run-" + file[:4], file), "convert", "--no-sandbox", "--quick")
+            for file in texts}
+    built = {
+        "build-epub": tool(project("epub", "project.yaml"), "build-epub", "--no-sandbox"),
+        "build-pdf": tool(project("pdf", "conversion.yaml"), "build-pdf", "--no-sandbox"),
+        "build-cartridge": tool(project("cartridge", "packaging.yaml"), "build-cartridge",
+                                "--no-sandbox"),
+    }
+    # The loader, asked in a program of its own, which is stopped where a
+    # pipe is opened after all.
+    loading = os.path.join(work, "loading.py")
+    with open(loading, "w", encoding="utf-8") as fh:
+        fh.write(
+            "import json, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import oerconfig\n"
+            "got = {}\n"
+            "for name in ('conversion.yaml', 'project.yaml'):\n"
+            "    try:\n"
+            "        got[name] = sorted(oerconfig.load_document(name).data)\n"
+            "    except oerconfig.ConfigError as why:\n"
+            "        got[name] = str(why)\n"
+            "print(json.dumps(got))\n")
+    loaded = run(project("loaded", "conversion.yaml"), loading, os.path.join(ROOT, "lib"))
+    with open(os.path.join(ROOT, "lib", "projectpaths.py"), encoding="utf-8") as fh:
+        by_hand = fh.read().split("\ndef by_hand(", 1)[1].split("\ndef ", 1)[0]
+    with open(os.path.join(ROOT, "bin", "convert.py"), encoding="utf-8") as fh:
+        driver = fh.read()
+    return [
+        ("each of a project's three settings files that's a named pipe is named, a link to "
+         "one followed, and a project of files, or a folder that isn't there, has none",
+         lambda: asked == {
+             "project.yaml": f"project.yaml can't be read as a settings file: {not_file}",
+             "conversion.yaml": f"conversion.yaml can't be read as a settings file: {not_file}",
+             "packaging.yaml": f"packaging.yaml can't be read as a settings file: {not_file}",
+             "linked": f"conversion.yaml can't be read as a settings file: {not_file}",
+             "files": None, "none": None} or fail(repr(asked))),
+        ("a run on a project whose project.yaml, conversion.yaml, or packaging.yaml is a pipe "
+         "stops in time with a line that names it, and no whole path",
+         lambda: all(says(runs[file], line(file, "Nothing was converted.")) for file in texts)),
+        ("so does each of the three builders run by hand",
+         lambda: says(built["build-epub"], line("project.yaml", "Nothing was built."))
+         and says(built["build-pdf"], line("conversion.yaml", "Nothing was built."))
+         and says(built["build-cartridge"], line("packaging.yaml", "Nothing was built."))),
+        ("the settings' loader refuses one in a line, and reads the file beside it",
+         lambda: loaded[0] == 0 and json.loads(loaded[1]) == {
+             "conversion.yaml": f"conversion.yaml can't be read as a settings file: {not_file}",
+             "project.yaml": ["project"]} or fail(repr(loaded))),
+        ("a builder run by hand asks with the other things a run asks of a project's folder, "
+         "and a run asks before it reads the project's parts",
+         lambda: "settings_not_files(root)" in by_hand
+         and 0 < driver.index("projectpaths.settings_not_files(base)")
+         < driver.index("parts, DEFAULT_PART = project_parts(base)")
+         or fail("the question isn't asked where it should be")),
+    ]
+
+
 def small_epub(path, picture=b"\x89PNG\r\n\x1a\n" + b"\0" * 64):
     """A dummy EPUB of two pages and one picture, written to path: the
     picture a PNG's first bytes and then zeros, as many as a check asks,
@@ -38122,6 +38245,8 @@ GROUPS = [
     ("the limits a program run by hand gives itself", check_by_hand_limits),
     ("a pipe, a socket, or a device given for a file, said and never opened",
      check_not_a_file),
+    ("a project's settings file that's a pipe, said before a run or a builder opens it",
+     check_settings_not_files),
     ("a limit a program reaches, said in a line that names it", check_limit_reached),
     ("a settings file's tag that its value doesn't fit, refused as YAML", check_settings_tags),
     ("each suite runs every group of checks it defines", check_groups_listed),

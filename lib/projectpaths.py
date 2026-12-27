@@ -1297,12 +1297,30 @@ _KNOWN = {}
 _PART = [None, None]
 
 
+def settings_not_files(folder):
+    """Why one of a project's settings files can't be read as one, as a
+    message, or None: project.yaml, conversion.yaml, or packaging.yaml at
+    the project's top that is a named pipe, a socket, or a device
+    (filekinds.special). A run and a builder each open them several
+    times before a page is read, and a pipe nobody writes to never ends:
+    each waited for as long as it was left, using no processor time for
+    --max-time to count (measured, 2026-12-27). A link to one is
+    followed, as opening it would."""
+    import filekinds
+    for name in (PROJECT_NAME, CONFIG_NAME, PACKAGING_NAME):
+        why = filekinds.special(os.path.join(folder, name))
+        if why:
+            return f"{name} can't be read as a settings file: {why}"
+    return None
+
+
 def by_hand(folder, nothing="Nothing was built."):
     """For a tool that builds, run by hand in a project and not started
     by a run: what a run does before it writes anything, done here. The
     folder is one a project may be (refused_root), none of its own
     folders is a link (refused_link), no link in output/ leads out of the
-    project (outward_link), output/ is one a run made
+    project (outward_link), each settings file is one that can be read
+    (settings_not_files), output/ is one a run made
     (claim_output), no other run is going (lock), what a stopped run left
     of its builds is put right (settle), and this process's temporary
     files are kept in the project (use_tmp). Stops with the reason,
@@ -1316,7 +1334,7 @@ def by_hand(folder, nothing="Nothing was built."):
         parts = sorted(entry.name for entry in os.scandir(os.path.join(root, "src")))
     except OSError:
         parts = []
-    why = refused_link(root, parts) or outward_link(root)
+    why = refused_link(root, parts) or outward_link(root) or settings_not_files(root)
     if why:
         raise Refused(f"{why}. {nothing}")
     claim_output(root, nothing)

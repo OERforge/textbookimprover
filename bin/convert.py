@@ -11877,7 +11877,10 @@ def main():
         laid = sorted(e.name for e in os.scandir(P(base).top("src")))
     except OSError:
         laid = []
-    why = projectpaths.refused_link(base, laid) or projectpaths.outward_link(base)
+    # And a settings file that's a pipe is opened by nothing: many places
+    # read one, the first of them a few lines on.
+    why = (projectpaths.refused_link(base, laid) or projectpaths.outward_link(base)
+           or projectpaths.settings_not_files(base))
     if why:
         die(f"{why}. Nothing was converted.")
     why = outline_problem(base, passthrough)
