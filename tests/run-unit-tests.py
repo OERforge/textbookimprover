@@ -21141,6 +21141,8 @@ def check_output_given():
         ("--documents", "list.json", "isn't a JSON object of each page's document"))]
     gone = tool("check-output.py", "gone.html", "--report", "old.csv")
     some = tool("check-output.py", one, "gone.html", "--epub", "gone.epub")
+    os.symlink("nowhere.html", os.path.join(work, "link.html"))
+    linked = tool("check-output.py", one, "link.html")
     run_list = tool("check-output.py", "--pages", "pages.txt", "--documents", "good.json")
     write("none.txt", "gone.html\n")
     none_left = tool("check-output.py", "--pages", "none.txt")
@@ -21169,6 +21171,9 @@ def check_output_given():
                       "Nothing to check.") and kept == "an earlier report\n"
          and says(some, 0, "NOTE: gone.html isn't checked", "NOTE: gone.epub isn't checked",
                   "Output check: 1 page(s), 1 finding(s)")),
+        ("a link to nothing is said to be one, and the rest are checked",
+         lambda: says(linked, 0, "NOTE: link.html isn't checked: it's a link to nothing.",
+                      "Output check: 1 page(s), 1 finding(s)")),
         ("one a list names, as a run's may, is passed by without a word",
          lambda: says(run_list, 0, "Output check: 1 page(s), 1 finding(s)")
          and says(none_left, 0, "Output check: 0 page(s), nothing found.")
@@ -21205,6 +21210,42 @@ def check_output_given():
                       "written (Permission denied).") and "Written to" not in unwritten[1]
          and says(closed, 1, "The folder closed can't be written in: -o names")
          and says(kept_from, 1, "audited/audit.csv can't be written: -o names")),
+    ]
+
+
+def check_groups_listed():
+    """Every group of checks a suite defines is one it runs: a function
+    named check_ or case_ at a suite's top that nothing in its file names
+    is in no list, so its checks pass by never being made. Three were so
+    on 2026-12-26: this suite's check_output_given, and the convert
+    suite's case_orphan_variants and case_variant_remediation, the last
+    two since 2026-11-28, each described in docs/testing.md as run."""
+    import ast
+    folder = os.path.join(ROOT, "tests")
+
+    def unnamed(source):
+        tree = ast.parse(source)
+        named = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        return [node.name for node in tree.body if isinstance(node, ast.FunctionDef)
+                and node.name.startswith(("check_", "case_")) and node.name not in named]
+    lone, read = {}, []
+    for name in sorted(os.listdir(folder)):
+        if name.startswith("run-") and name.endswith(".py"):
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                found = unnamed(fh.read())
+            read.append(name)
+            if found:
+                lone[name] = found
+    sample = ("def check_a():\n    return []\n\n\ndef case_b(work):\n    return []\n\n\n"
+              "def helper():\n    return []\n\n\n# case_b is described here, and listed nowhere\n"
+              "GROUPS = [(\"a\", check_a)]\n")
+    return [
+        ("no suite, the convert suite and this one among those read, defines a group of "
+         "checks, or a case, that nothing in it names",
+         lambda: not lone and {"run-convert-tests.py", "run-unit-tests.py"} <= set(read)
+         or fail(repr((lone, read)))),
+        ("one named only in a comment is found, and neither a listed one nor a helper is",
+         lambda: unnamed(sample) == ["case_b"] or fail(repr(unnamed(sample)))),
     ]
 
 
@@ -37160,8 +37201,10 @@ GROUPS = [
     ("contents of a shape nothing can walk, and titles that are numbers", check_contents_settled),
     ("pages of one name told apart, and a name too long cut", check_names_told_apart),
     ("what the tools on their own say of a file they can't read", check_unread_by_tools),
+    ("what the output check and the audit say of what they can't take", check_output_given),
     ("what each tool for a Word file says of one it can't read", check_unread_by_word_tools),
     ("XML in an encoding Python doesn't know", check_unknown_encoding),
+    ("each suite runs every group of checks it defines", check_groups_listed),
     ("a settings file nested past what the settings need refused in time",
      check_settings_nesting_bounded),
     ("a stranger's page read only as deep as both parsers and the walks can",

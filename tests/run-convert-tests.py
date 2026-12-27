@@ -21304,6 +21304,8 @@ CASES = [
     ("pages for an audience in a cartridge", case_page_audience),
     ("editions for an audience", case_audience_editions),
     ("variant files for an audience", case_audience_variants),
+    ("a variant of a target no one declared", case_orphan_variants),
+    ("a variant's findings its own", case_variant_remediation),
     ("the book's facts in the PDF's XMP", case_xmp_pdf),
     ("a target built again only when what it's built from changed", case_stamps),
     ("a page whose source is deleted or renamed is built no more, without --clean",
