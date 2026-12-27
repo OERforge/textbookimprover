@@ -430,6 +430,29 @@ def python_links():
     return found
 
 
+def links_made(shown, links=None):
+    """bubblewrap's arguments that make again, inside, each link this
+    Python's names go through (python_links, or links) that isn't there
+    as it stands. One under /usr, under a system folder at the top (/bin),
+    under an entry of /etc that's shown, or under a folder that's shown
+    (shown) is there. Any other is in a folder the sandbox makes itself
+    and leaves empty, and so it's made, wherever it is: in the home
+    folder or /tmp, and as much in a folder that's inside only as the way
+    to something shown. Made only in the home folder, /tmp, and /run, as
+    it was, a virtual environment that's a link to a folder beside it
+    was found where the home folder was the link's own, and not where
+    HOME named another folder, or where the link was in /opt: the name
+    the sandbox starts Python by led nowhere inside, and bubblewrap
+    started nothing (measured, 2026-12-27)."""
+    there = ["/usr", "/proc", "/dev"] + [os.path.join(os.sep, name) for name in TOP_SYSTEM] \
+        + etc_shown() + list(shown)
+    args = []
+    for link, said in (python_links() if links is None else links):
+        if not any(_under(link, top) for top in there):
+            args += ["--symlink", said, link]
+    return args
+
+
 def named_folders(environment):
     """The files and folders the kept environment's variables name, a
     file's folder for a file (a jar finds its libraries beside it)."""
@@ -753,12 +776,10 @@ def bwrap_command(base, command, paths, home=None):
         args += ["--tmpfs", home]
     for path in sorted(paths, key=lambda p: p.count(os.sep)):
         args += ["--ro-bind", path, path]
-    # A link of Python's in a folder the sandbox makes empty (the home
-    # folder, /tmp), made again there; one in a folder it shows is there.
-    for link, said in python_links():
-        if any(_under(link, top) for top in ("/tmp", "/run", home)) \
-                and not any(_under(link, shown) for shown in paths):
-            args += ["--symlink", said, link]
+    # A link of Python's that isn't inside as it stands, made again
+    # where it is; one in a folder that's shown, the project's among
+    # them, is there.
+    args += links_made(list(paths) + [root])
     args += ["--ro-bind", root, root, "--bind", output, output, "--chdir", root]
     return args + list(command)
 
@@ -1437,10 +1458,7 @@ def unpack_inside(kind, command, out, paths, named=()):
                 args += ["--dir", cwd]
             for path in sorted(paths, key=lambda p: p.count(os.sep)):
                 args += ["--ro-bind", path, path]
-            for link, said in python_links():
-                if any(_under(link, top) for top in ("/tmp", "/run", home)) \
-                        and not any(_under(link, shown) for shown in paths):
-                    args += ["--symlink", said, link]
+            args += links_made(list(paths) + ([out] if out else []))
             if out:
                 args += ["--bind", out, out]
             for name, real in named:

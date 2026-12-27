@@ -22230,6 +22230,170 @@ def check_unpackers_confined():
     ]
 
 
+def check_python_links_inside():
+    """The links this Python's names go through are made again inside
+    bubblewrap wherever the sandbox hasn't got them (sandbox.links_made):
+    a run's sandbox and an unpacker's start Python by the name this one
+    was started by. Made only in the home folder, /tmp, and /run, a
+    virtual environment that's a link to another folder led nowhere
+    inside where HOME named another folder than the link's, and so did a
+    Python reached by a link in /opt: bubblewrap said the file wasn't
+    there, and nothing started."""
+    import limits
+    import sandbox
+    work = scratch("python-links-")
+    project = os.path.join(work, "project")
+    os.makedirs(os.path.join(project, "src", "book"))
+    out = os.path.join(work, "out")
+    os.makedirs(out)
+    root, real_out = os.path.realpath(project), os.path.realpath(out)
+    home = os.path.realpath(os.path.expanduser("~"))
+    shown_etc = sandbox.etc_shown()
+    elsewhere = [(os.path.join(home, ".local", "opt", "environment"), os.path.join(home, "venv")),
+                 ("/opt/python/current", "python-3.12"),
+                 ("/srv/people/another/environment", "/srv/environments/one"),
+                 ("/etc/ti-not-shown/python3", "/usr/bin/python3.12"),
+                 ("/tmp/ti-check/python", "/usr/bin"), ("/run/ti-check/python", "/usr/bin")]
+    there = [("/usr/bin/python3", "python3.12"), ("/usr/local/bin/python3", "/opt/p/bin/python3"),
+             ("/bin", "usr/bin"), ("/lib64/python", "/usr/lib/python"),
+             ("/data/shown/environment/bin/python3", "/usr/bin/python3"),
+             ("/data/shown", "/data/real"), ("/proc/self/exe", "python3"),
+             ("/dev/fd/python", "python3")] \
+        + [(os.path.join(entry, "python3"), "/usr/bin/python3.12") for entry in shown_etc[:1]]
+    mixed = [pair for pairs in zip(elsewhere, there) for pair in pairs] + there[len(elsewhere):]
+    made = sandbox.links_made(["/data/shown"], mixed)
+    # A run's command and an unpacker's, with links that stand for this
+    # Python's: in /opt, in a project, in a folder an unpacker writes, and
+    # in a folder shown. The project is no folder of the unpacker's, and
+    # the folder to write none of the run's, so each makes the other's.
+    stood = [("/opt/ti-check/current", "release-2"), (os.path.join(root, "environment"), "/usr"),
+             (os.path.join(real_out, "environment"), "/usr"),
+             ("/data/shown/environment", "/usr")]
+    started = []
+
+    class Started:
+        """Stands for subprocess in lib/sandbox.py while an unpacker's
+        command is put together: it records the command and starts
+        nothing."""
+        def __init__(self, args, **_keywords):
+            started.append(list(args))
+
+        def wait(self):
+            return 0
+    kept_links, kept_subprocess = sandbox.python_links, sandbox.subprocess
+    sandbox.python_links = lambda: list(stood)
+    try:
+        run_command = sandbox.bwrap_command(project, ["true"], ["/data/shown"])
+        sandbox.subprocess = type("Recorded", (), {"Popen": Started})
+        try:
+            sandbox.unpack_inside("bwrap", ["true"], out, ["/data/shown"])
+        finally:
+            sandbox.subprocess = kept_subprocess
+    finally:
+        sandbox.python_links = kept_links
+    unpack_command = started[0] if started else []
+
+    def links_of(command):
+        """Where each of the links that stand for this Python's is made
+        by the command, and its place there."""
+        return {command[at + 2]: at for at, word in enumerate(command)
+                if word == "--symlink" and (command[at + 2], command[at + 1]) in stood}
+
+    def place_of(command, *words):
+        return next((at for at in range(len(command))
+                     if tuple(command[at:at + len(words)]) == words), -1)
+    # This Python by a link to its prefix, in a folder that's neither the
+    # home folder nor one the sandbox makes empty; and whether it starts
+    # with its packages at all by such a link, with no sandbox.
+    kind, _why = sandbox.available()
+    executable, prefix = os.path.abspath(sys.executable), os.path.abspath(sys.prefix)
+    environment = {name: value for name, value in os.environ.items()
+                   if name not in (limits.TIME_VARIABLE, "GHCRTS", sandbox.INSIDE)}
+    skipped, by_hand, as_run = "", None, None
+    if kind != "bwrap":
+        skipped = "bubblewrap isn't the sandbox here, and no other makes a link"
+    elif executable == prefix or not sandbox._under(executable, prefix):
+        skipped = "this Python's own file isn't under its prefix"
+    elif not (os.path.isdir("/var/tmp") and os.access("/var/tmp", os.W_OK | os.X_OK)):
+        skipped = "/var/tmp can't be written in"
+    else:
+        folder = tempfile.mkdtemp(prefix="ti-python-link-", dir="/var/tmp")
+        atexit.register(shutil.rmtree, folder, ignore_errors=True)
+        os.symlink(prefix, os.path.join(folder, "python"))
+        linked = os.path.join(folder, "python", os.path.relpath(executable, prefix))
+        small_epub(os.path.join(work, "book.epub"))
+
+        def unpack(folder_out, *more):
+            return subprocess.run([linked, os.path.join(ROOT, "bin", "unpack-epub.py"),
+                                   "book.epub", "-o", folder_out, *more], cwd=work,
+                                  env=environment, capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL)
+        if unpack("plain", "--no-sandbox").returncode != 0:
+            skipped = "this Python doesn't start with its packages by a link to its prefix"
+        else:
+            by_hand = unpack("by-hand")
+            launcher = os.path.join(work, "launch.py")
+            with open(launcher, "w", encoding="utf-8") as fh:
+                fh.write(textwrap.dedent("""\
+                    import sys
+                    sys.path.insert(0, sys.argv[1])
+                    import sandbox
+                    base = sys.argv[2]
+                    inside = sandbox.environment(base, "bwrap")
+                    paths, _ = sandbox.shown(base, inside)
+                    sys.exit(sandbox.run("bwrap", [sys.executable, "-c",
+                                                   "print('started inside')"],
+                                         base, inside, paths))
+                    """))
+            as_run = subprocess.run([linked, launcher, os.path.join(ROOT, "lib"), project],
+                                    env=environment, capture_output=True, text=True,
+                                    stdin=subprocess.DEVNULL)
+
+    def fail(message):
+        raise AssertionError(message)
+    checks = [
+        ("a link this Python's name goes through is made inside wherever it is, in the home "
+         "folder, in /opt, in another person's folder, in /etc beside what's shown, and in "
+         "/tmp and /run, each once, in the order they're met",
+         lambda: made == [word for link, said in elsewhere for word in ("--symlink", said, link)]
+         or fail(repr(made))),
+        ("and one that's inside as it stands isn't made again: under /usr, a system folder "
+         "at the top or under one, under a folder that's shown or that folder itself, under "
+         "/proc and /dev, and under an entry of /etc that's shown",
+         lambda: not any(link in made for link, _ in there) and len(there) >= 8
+         or fail(repr(made))),
+        ("a run's sandbox makes one in /opt before it shows the project, and none in the "
+         "project or in a folder it shows",
+         lambda: sorted(links_of(run_command))
+         == sorted(["/opt/ti-check/current", os.path.join(real_out, "environment")])
+         and 0 < links_of(run_command)["/opt/ti-check/current"]
+         < place_of(run_command, "--ro-bind", root, root)
+         or fail(repr(run_command))),
+        ("an unpacker's sandbox makes it too, before it shows the folder to write, and none "
+         "in that folder or in a folder it shows",
+         lambda: sorted(links_of(unpack_command))
+         == sorted(["/opt/ti-check/current", os.path.join(root, "environment")])
+         and 0 < links_of(unpack_command)["/opt/ti-check/current"]
+         < place_of(unpack_command, "--bind", real_out, real_out)
+         or fail(repr(unpack_command))),
+    ]
+    if skipped:
+        return checks + [("this Python by a link in /var/tmp, in a run's sandbox and an "
+                          f"unpacker's  (skipped: {skipped})", lambda: True)]
+    return checks + [
+        ("an unpacker run by hand by a Python whose name goes through a link in /var/tmp, "
+         "which is neither the home folder nor a folder the sandbox makes empty, unpacks in "
+         "its sandbox",
+         lambda: by_hand.returncode == 0 and "Unpacking in a sandbox (bubblewrap)" in by_hand.stderr
+         and "execvp" not in by_hand.stderr
+         and "one.html" in os.listdir(os.path.join(work, "by-hand", "src", "book"))
+         or fail(by_hand.stderr[-600:])),
+        ("and a run's sandbox starts that Python by the same name",
+         lambda: as_run.returncode == 0 and "started inside" in as_run.stdout
+         and "execvp" not in as_run.stderr or fail(as_run.stdout[-200:] + as_run.stderr[-600:])),
+    ]
+
+
 def check_groups_listed():
     """Every group of checks a suite defines is one it runs: a function
     named check_ or case_ at a suite's top that nothing in its file names
@@ -38533,6 +38697,8 @@ GROUPS = [
     ("a limit a program reaches, said in a line that names it", check_limit_reached),
     ("an unpacker does its work in a sandbox, by hand and as a run starts it",
      check_unpackers_confined),
+    ("a link this Python's name goes through is made inside the sandbox wherever it is",
+     check_python_links_inside),
     ("a settings file's tag that its value doesn't fit, refused as YAML", check_settings_tags),
     ("each suite runs every group of checks it defines", check_groups_listed),
     ("a settings file nested past what the settings need refused in time",
