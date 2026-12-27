@@ -9875,6 +9875,9 @@ import os, signal, sys, threading, time
 sys.path.insert(0, sys.argv[1])
 import fetching
 work, how = sys.argv[2:4]
+# A suite started in the background can have interrupts ignored, and what
+# it starts then ignores them too.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 held = os.path.join(work, "pid")
 def interrupt():
     while not os.path.exists(held):

@@ -1686,7 +1686,6 @@ class Cuts:
             and not any(self.named(pattern, stem) for stem in self.made)
 
 
-# A heading's tags, in HTML written as itself in a page.
 def _headings(node, inside=None):
     """(level, text) of each heading of a document's that has words, in
     order: a run cuts at no other, nor names a piece for one. inside: the
