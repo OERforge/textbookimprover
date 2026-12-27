@@ -82,6 +82,7 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import lxml  # noqa: F401
+    import limits
 except ImportError:
     sys.exit("unpack-cnx.py needs lxml: sudo apt install python3-lxml "
              "(or pip install lxml).")
@@ -170,6 +171,9 @@ def main():
                         "which every format draws with a border or rules")
     add_part_option(parser)
     args = parser.parse_args()
+    # Run by hand, the limits a run gives its programs, before anything is
+    # read: what it's given may be anyone's (lib/limits.py).
+    limits.by_hand(args, by_run=args.from_run, undone="Nothing was unpacked.")
     if args.offline and args.update_exercises:
         parser.error("--update-exercises asks the bank, which --offline "
                      "doesn't: give one or the other")

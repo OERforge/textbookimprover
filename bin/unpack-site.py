@@ -52,6 +52,7 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import bags
+    import limits
     import htmlparse as hp
     import mathjaxtex
     import pagestyles
@@ -198,6 +199,9 @@ def main():
                              "comes first in the archive")
     add_part_option(parser)
     args = parser.parse_args()
+    # Run by hand, the limits a run gives its programs, before anything is
+    # read: what it's given may be anyone's (lib/limits.py).
+    limits.by_hand(args, by_run=args.from_run, undone="Nothing was unpacked.")
     out = args.output
     options = ((["--whole-pages"] if args.whole_pages else [])
                + ([f"--profile={args.profile}"] if args.profile else [])

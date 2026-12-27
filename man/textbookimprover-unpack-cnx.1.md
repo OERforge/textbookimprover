@@ -11,7 +11,7 @@ textbookimprover-unpack-cnx - unpack a book written in CNXML into a project's so
 # SYNOPSIS
 
 <!-- generated: synopsis -->
-**bin/unpack-cnx.py** \[**--book** _BOOK_\] \[**--list**\] \[**-o** _OUTPUT_\] \[**--exercises-cache** _DIR_\] \[**--offline**\] \[**--update-exercises**\] \[**--no-boxes**\] \[**--part** _NAME_\] _REPOSITORY_
+**bin/unpack-cnx.py** \[_options_\] _REPOSITORY_
 <!-- /generated -->
 
 # DESCRIPTION
@@ -23,6 +23,8 @@ It writes one HTML page for each page of the book as OpenStax publishes it (its 
 Exercises a book takes from OpenStax's exercise bank are fetched from `exercises.openstax.org` and kept in a cache; `--offline` reads the cache alone.
 
 The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) builds. What the unpacking noticed and did not decide is listed in `unpack-report.csv`.
+
+Run by itself, the program holds itself and the programs it starts to the limits a run gives its programs, since a file it reads may come from anyone: `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processes` set them. Started by a run, it has the run's.
 
 # OPTIONS
 
@@ -62,6 +64,22 @@ The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-
 - **--no-boxes**
 
   Don't make the book's notes boxes (class box), which every format draws with a border or rules.
+
+- **--max-memory** _SIZE_
+
+  The memory this program and each program it starts may use (6G, 6000M; 0 for no limit); by default three quarters of the machine's.
+
+- **--max-time** _TIME_
+
+  The processor time each program it starts may use (7200, 90m, 2h; 0 for no limit); by default 2h.
+
+- **--max-file-size** _SIZE_
+
+  The largest file each program it starts may write (8G, 500M; 0 for no limit); by default 8G.
+
+- **--max-processes** _N_
+
+  How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
 
 - **--part** _NAME_
 

@@ -24,6 +24,8 @@ Its own checks need only Python: a link or a fragment that resolves to nothing, 
 
 `--wcag` adds checks against WCAG's machine-testable criteria, WCAG 2.1 AA unless `--wcag-version` and `--wcag-level` choose otherwise: axe-core on each page, presentation, and EPUB content document, in Playwright's Chromium, off the network and sandboxed; veraPDF's WCAG profile on each PDF; and DAISY's Ace on each EPUB, where it is installed. What they find is a note, never an error. With `--wcag` and nothing to check, the program runs each tool on a probe of its own and reports whether the setup works.
 
+Run by itself, the program holds itself and the programs it starts to the limits a run gives its programs, since a file it reads may come from anyone: `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processes` set them. Started by a run, it has the run's.
+
 # OPTIONS
 
 <!-- generated: options -->
@@ -90,6 +92,22 @@ Its own checks need only Python: a link or a fragment that resolves to nothing, 
 - **--ace-no-sandbox**
 
   With --wcag, run DAISY's Ace without the sandbox it's otherwise run in (bubblewrap), so that an EPUB's scripts run in a browser with the network and your files; for an EPUB you trust, where bubblewrap doesn't work.
+
+- **--max-memory** _SIZE_
+
+  The memory this program and each program it starts may use (6G, 6000M; 0 for no limit); by default three quarters of the machine's.
+
+- **--max-time** _TIME_
+
+  The processor time each program it starts may use (7200, 90m, 2h; 0 for no limit); by default 2h.
+
+- **--max-file-size** _SIZE_
+
+  The largest file each program it starts may write (8G, 500M; 0 for no limit); by default 8G.
+
+- **--max-processes** _N_
+
+  How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
 
 - **--verbose**
 

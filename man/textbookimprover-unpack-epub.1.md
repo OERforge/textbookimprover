@@ -11,7 +11,7 @@ textbookimprover-unpack-epub - unpack an EPUB into a project's sources
 # SYNOPSIS
 
 <!-- generated: synopsis -->
-**bin/unpack-epub.py** \[**-o** _OUTPUT_\] \[**--part** _NAME_\] _EPUB_
+**bin/unpack-epub.py** \[**-o** _OUTPUT_\] \[**--max-memory** _SIZE_\] \[**--max-time** _TIME_\] \[**--max-file-size** _SIZE_\] \[**--max-processes** _N_\] \[**--part** _NAME_\] _EPUB_
 <!-- /generated -->
 
 # DESCRIPTION
@@ -21,6 +21,8 @@ textbookimprover-unpack-epub - unpack an EPUB into a project's sources
 `unpack-report.csv` lists, among other things, a file in the spine that the navigation never names, a page that appears to be the book's own table of contents, and a navigation entry that points inside a page.
 
 The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) builds. What the unpacking noticed and did not decide is listed in `unpack-report.csv`.
+
+Run by itself, the program holds itself and the programs it starts to the limits a run gives its programs, since a file it reads may come from anyone: `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processes` set them. Started by a run, it has the run's.
 
 # OPTIONS
 
@@ -36,6 +38,22 @@ The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-
 - **-o** _OUTPUT_, **--output** _OUTPUT_
 
   Directory to write (default: the EPUB's name).
+
+- **--max-memory** _SIZE_
+
+  The memory this program and each program it starts may use (6G, 6000M; 0 for no limit); by default three quarters of the machine's.
+
+- **--max-time** _TIME_
+
+  The processor time each program it starts may use (7200, 90m, 2h; 0 for no limit); by default 2h.
+
+- **--max-file-size** _SIZE_
+
+  The largest file each program it starts may write (8G, 500M; 0 for no limit); by default 8G.
+
+- **--max-processes** _N_
+
+  How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
 
 - **--part** _NAME_
 

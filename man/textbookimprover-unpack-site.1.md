@@ -11,7 +11,7 @@ textbookimprover-unpack-site - unpack a book saved from the web into a project's
 # SYNOPSIS
 
 <!-- generated: synopsis -->
-**bin/unpack-site.py** **-o** _OUTPUT_ \[**--whole-pages**\] \[**--third-party** _HOST_\] \[**--profile** **just-the-docs**|**scribble**|**oercommons**|**asciidoctor**|**wordpress**|**libretexts**|**generic**\] \[**--whole-archive**\] \[**--blank-cookies**\] \[**--part** _NAME_\] _INPUTS_...
+**bin/unpack-site.py** **-o** _OUTPUT_ \[_options_\] _INPUTS_...
 <!-- /generated -->
 
 # DESCRIPTION
@@ -25,6 +25,8 @@ In both, every reference points to what the project holds: a link between pages 
 A web archive given from outside the project is copied into the project's `upstream/` as a WARC of its own, holding its responses and revisits alone, without the requests its browser sent, the cookies its responses set or carried, or a record that holds a token, and the part is unpacked from that copy. A cookie's value that a page's, a script's, or data's own content repeats is counted and kept, or with `--blank-cookies` overwritten with x's. With `--whole-archive` the archive is copied whole.
 
 The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) builds. What the unpacking noticed and did not decide is listed in `unpack-report.csv`.
+
+Run by itself, the program holds itself and the programs it starts to the limits a run gives its programs, since a file it reads may come from anyone: `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processes` set them. Started by a run, it has the run's.
 
 # OPTIONS
 
@@ -60,6 +62,22 @@ The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-
 - **--blank-cookies**
 
   In the copy of a web archive the project's upstream/ is given, overwrite with x's the value of any of the archive's cookies found in a page's, a script's, or data's own content, as a site's script can repeat a session's id, rather than count it and keep it; that content is written as decoded, and a revisit of it is given its new digest unless the revisit comes first in the archive.
+
+- **--max-memory** _SIZE_
+
+  The memory this program and each program it starts may use (6G, 6000M; 0 for no limit); by default three quarters of the machine's.
+
+- **--max-time** _TIME_
+
+  The processor time each program it starts may use (7200, 90m, 2h; 0 for no limit); by default 2h.
+
+- **--max-file-size** _SIZE_
+
+  The largest file each program it starts may write (8G, 500M; 0 for no limit); by default 8G.
+
+- **--max-processes** _N_
+
+  How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
 
 - **--part** _NAME_
 

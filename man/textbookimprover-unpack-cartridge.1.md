@@ -11,7 +11,7 @@ textbookimprover-unpack-cartridge - unpack a Common Cartridge into a project's s
 # SYNOPSIS
 
 <!-- generated: synopsis -->
-**bin/unpack-cartridge.py** **-o** _OUTPUT_ \[**--linked-documents**\] \[**--part** _NAME_\] _CARTRIDGE_
+**bin/unpack-cartridge.py** **-o** _OUTPUT_ \[**--linked-documents**\] \[**--max-memory** _SIZE_\] \[**--max-time** _TIME_\] \[**--max-file-size** _SIZE_\] \[**--max-processes** _N_\] \[**--part** _NAME_\] _CARTRIDGE_
 <!-- /generated -->
 
 # DESCRIPTION
@@ -21,6 +21,8 @@ textbookimprover-unpack-cartridge - unpack a Common Cartridge into a project's s
 What a course holds and a book does not (discussions, assignments, web links, quizzes and test banks, tool links) is listed in `unpack-report.csv`, with files the outline names that are not pages, entries that name a resource twice, and pages that only link to another site.
 
 The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) builds. What the unpacking noticed and did not decide is listed in `unpack-report.csv`.
+
+Run by itself, the program holds itself and the programs it starts to the limits a run gives its programs, since a file it reads may come from anyone: `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processes` set them. Started by a run, it has the run's.
 
 # OPTIONS
 
@@ -40,6 +42,22 @@ The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-
 - **--linked-documents**
 
   Make each document a page links to, when the pipeline can convert it, a page of the book.
+
+- **--max-memory** _SIZE_
+
+  The memory this program and each program it starts may use (6G, 6000M; 0 for no limit); by default three quarters of the machine's.
+
+- **--max-time** _TIME_
+
+  The processor time each program it starts may use (7200, 90m, 2h; 0 for no limit); by default 2h.
+
+- **--max-file-size** _SIZE_
+
+  The largest file each program it starts may write (8G, 500M; 0 for no limit); by default 8G.
+
+- **--max-processes** _N_
+
+  How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
 
 - **--part** _NAME_
 

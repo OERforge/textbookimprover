@@ -50,6 +50,10 @@ memory, which .wslconfig's memory= sets).
   reads of it alone, its pictures, PDFs, and properties
   (read_too_large).
 
+A program a person runs by hand that a run starts too, an unpacker, a
+builder, or the output check, gives itself the first four where no run
+started it (by_hand), as audit.py and the archives' programs do.
+
 Memory is limited for the run itself, so every program it starts, inside
 the sandbox or not, inherits it; processor time only for the programs it
 starts, not for TextbookImprover's own Python (convert.py, build-pdf.py,
@@ -480,6 +484,51 @@ class Limits:
             return (f" It wrote a file larger than the {shown(self.file_size)} a file may "
                     "be (--max-file-size).")
         return ""
+
+
+def add_options(parser):
+    """--max-memory, --max-time, --max-file-size, and --max-processes for a
+    program a person runs by hand that a run starts too (by_hand), each
+    None where it isn't given, in the words audit.py and the archives'
+    programs give theirs."""
+    parser.add_argument("--max-memory", metavar="SIZE",
+                        help="the memory this program and each program it starts may use "
+                             "(6G, 6000M; 0 for no limit); by default three quarters of the "
+                             "machine's")
+    parser.add_argument("--max-time", metavar="TIME",
+                        help="the processor time each program it starts may use (7200, 90m, "
+                             "2h; 0 for no limit); by default 2h")
+    parser.add_argument("--max-file-size", metavar="SIZE",
+                        help="the largest file each program it starts may write (8G, 500M; "
+                             "0 for no limit); by default 8G")
+    parser.add_argument("--max-processes", metavar="N",
+                        help="how many more processes and threads than you have now its "
+                             "programs may start (0 for no limit); by default 2048")
+
+
+def by_hand(args, by_run=False, inside=False, undone="Nothing was done."):
+    """For a program a person runs by hand that a run starts too (an
+    unpacker, a builder, the output check): where no run started it, the
+    limits a run gives its programs, from its --max-memory and the rest
+    (add_options), before it reads anything, since what it's given may
+    be anyone's. by_run: the run's own way of starting it was given
+    (--from-run, --beside), and it has the run's limits already
+    (inherit); it's asked, not found out from the environment, so that a
+    program started some new way is held to the defaults rather than to
+    nothing. The defaults aren't given beside a run's, since apply only
+    lowers a limit, and they'd lower one the run was told to go without
+    (--max-memory 0). inside: in the sandbox a builder run by hand starts
+    itself in again, where the limits are given again, Pandoc's heap
+    among them, and the processes aren't counted again. A value that
+    doesn't read is said, with undone, and ends the program with 2."""
+    if by_run:
+        return
+    try:
+        Limits.given(args.max_memory, args.max_time, None, args.max_file_size,
+                     args.max_processes).apply(count_processes=not inside)
+    except ValueError as error:
+        print(f"{error}. {undone}", file=sys.stderr)
+        raise SystemExit(2) from None
 
 
 def inherit(environ=None):

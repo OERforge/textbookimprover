@@ -381,6 +381,9 @@ def say_lost(lost):
 
 def add_part_option(parser):
     import argparse
+    import limits
+    # Run by hand, an unpacker gives itself a run's limits (limits.by_hand).
+    limits.add_options(parser)
     # convert.py's own way of starting an unpacker, in a project it holds
     # the lock of, or in a folder of its own for making the record again.
     parser.add_argument("--from-run", action="store_true", help=argparse.SUPPRESS)

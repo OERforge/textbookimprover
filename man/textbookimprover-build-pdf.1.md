@@ -20,6 +20,8 @@ textbookimprover-build-pdf - assemble a book's pages into a tagged PDF
 
 Pandoc's LaTeX writer and LuaLaTeX write the PDF, with LaTeX's tagging switched on by the PDF/UA standard the target declares. LaTeX numbers the book; a page's role becomes the division command it stands for (`\frontmatter`, `\mainmatter`, `\appendix`, `\backmatter`); and a contents page that `project.contents` generates is `\tableofcontents`.
 
+Run by itself, the program holds itself and the programs it starts to the limits a run gives its programs, since a file it reads may come from anyone: `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processes` set them. Started by a run, it has the run's.
+
 # OPTIONS
 
 <!-- generated: options -->
@@ -98,6 +100,22 @@ Pandoc's LaTeX writer and LuaLaTeX write the PDF, with LaTeX's tagging switched 
 - **--sandbox-read** _PATH_
 
   Show the file or folder PATH inside the sandbox, read-only, for a program that needs it; may be given again.
+
+- **--max-memory** _SIZE_
+
+  The memory this program and each program it starts may use (6G, 6000M; 0 for no limit); by default three quarters of the machine's.
+
+- **--max-time** _TIME_
+
+  The processor time each program it starts may use (7200, 90m, 2h; 0 for no limit); by default 2h.
+
+- **--max-file-size** _SIZE_
+
+  The largest file each program it starts may write (8G, 500M; 0 for no limit); by default 8G.
+
+- **--max-processes** _N_
+
+  How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
 <!-- /generated -->
 
 # EXAMPLES

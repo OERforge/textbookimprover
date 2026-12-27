@@ -21213,6 +21213,172 @@ def check_output_given():
     ]
 
 
+def check_by_hand_limits():
+    """The programs a person runs by hand that a run starts too, the five
+    unpackers, the three builders, and the output check: each gives itself
+    the limits a run gives its programs where no run started it
+    (limits.by_hand), from --max-memory and the rest or their defaults,
+    before it reads what it's given, and has only the run's where the
+    run's own way of starting it is given (--from-run, --beside), which
+    convert.py gives each of them each time; a value that doesn't read
+    ends it with 2 and its words, nothing written; a builder started
+    again inside its own sandbox is given them again, its processes not
+    counted again; and a part's from options can give an unpacker neither
+    a limit nor the run's way. Each is run under a few lines that say when
+    limits.Limits.apply and limits.inherit are called, with what, and
+    what the largest file it may write is after."""
+    import limits
+    import oerconfig
+    import resource
+    work = scratch("by-hand-limits-")
+    said = os.path.join(work, "said.py")
+    with open(said, "w", encoding="utf-8") as fh:
+        fh.write(
+            "import os, resource, runpy, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import limits\n"
+            "apply, inherit = limits.Limits.apply, limits.inherit\n"
+            "def applied(self, environ=None, count_processes=True):\n"
+            "    apply(self, environ, count_processes)\n"
+            "    print('LIMITS given', self.memory, self.seconds, self.file_size,\n"
+            "          self.processes, count_processes,\n"
+            "          resource.getrlimit(resource.RLIMIT_FSIZE)[0],\n"
+            "          os.environ.get(limits.TIME_VARIABLE), file=sys.__stderr__, flush=True)\n"
+            "def inherited(environ=None):\n"
+            "    inherit(environ)\n"
+            "    print('LIMITS inherited', file=sys.__stderr__, flush=True)\n"
+            "limits.Limits.apply, limits.inherit = applied, inherited\n"
+            "sys.argv = sys.argv[2:]\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+    # What by_hand does asked apart from any program: inside a builder's
+    # own sandbox, and where a run started it.
+    own = os.path.join(work, "own.py")
+    with open(own, "w", encoding="utf-8") as fh:
+        fh.write(
+            "import argparse, sys\n"
+            "import limits\n"
+            "parser = argparse.ArgumentParser()\n"
+            "limits.add_options(parser)\n"
+            "parser.add_argument('--how')\n"
+            "args = parser.parse_args()\n"
+            "limits.by_hand(args, by_run=args.how == 'run', inside=args.how == 'inside')\n"
+            "print('LIMITS went on', file=sys.__stderr__)\n")
+    os.makedirs(os.path.join(work, "book", "src", "book"))
+    with open(os.path.join(work, "book", "src", "book", "one.md"), "w", encoding="utf-8") as fh:
+        fh.write("# One\n\nDummy words.\n")
+    # Settings that aren't YAML: the first of a project that a builder reads.
+    with open(os.path.join(work, "book", "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets: [\n")
+    # A run's own limits aren't these children's to inherit.
+    environment = {name: value for name, value in os.environ.items()
+                   if name not in (limits.TIME_VARIABLE, "GHCRTS")}
+
+    def run(script, *arguments):
+        done = subprocess.run([sys.executable, said, os.path.join(ROOT, "lib"), script,
+                               *arguments], cwd=work, env=environment, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+        return (done.returncode, re.findall(r"^LIMITS given (.*)$", done.stderr, re.M),
+                "LIMITS inherited" in done.stderr, done.stderr)
+
+    def program(name, *arguments):
+        return run(os.path.join(ROOT, "bin", name + ".py"), *arguments)
+    # Each program's arguments, the run's own way of starting it, and what
+    # it says wasn't done. Each is given what stops it at the first thing
+    # it reads, so the limits are given before that: an unpacker a name
+    # that isn't there, a builder a project whose settings aren't YAML (the
+    # cartridge's builder reads none, and stops for a project with no
+    # pages, in no sandbox, which a unit check doesn't start), the check a
+    # list of pages that isn't there.
+    programs = {
+        "unpack-epub": (["gone.epub", "-o", "out-epub"], "--from-run", "unpacked"),
+        "unpack-cartridge": (["gone.imscc", "-o", "out-cartridge"], "--from-run", "unpacked"),
+        "unpack-jekyll": (["gone-site", "-o", "out-jekyll"], "--from-run", "unpacked"),
+        "unpack-site": (["gone.warc", "-o", "out-site"], "--from-run", "unpacked"),
+        "unpack-cnx": (["gone-repository", "-o", "out-cnx"], "--from-run", "unpacked"),
+        "build-epub": (["-d", "book"], "--beside", "built"),
+        "build-pdf": (["-d", "book", "--if-declared"], "--beside", "built"),
+        "build-cartridge": (["-d", "book", "--no-sandbox"], "--beside", "built"),
+        "check-output": (["--quick", "--pages", "gone.txt"], "--from-run", "checked"),
+    }
+    given = ["--max-memory", "0", "--max-time", "90m", "--max-file-size", "5G",
+             "--max-processes", "7"]
+    by_hand = {name: program(name, *arguments, *given)
+               for name, (arguments, _way, _undone) in programs.items()}
+    by_run = {name: program(name, *arguments, way, *given)
+              for name, (arguments, way, _undone) in programs.items()}
+    alone = {name: program(name, *programs[name][0])
+             for name in ("unpack-epub", "build-epub", "check-output")}
+    unread = {name: program(name, *programs[name][0], "--max-memory", "lots")
+              for name in ("unpack-jekyll", "build-pdf", "check-output")}
+    written = sorted(name for name in os.listdir(work) if name.startswith("out-"))
+    inside = run(own, "--how", "inside", *given)
+    started = run(own, "--how", "run", *given)
+    # What a child may write is no more than this suite may.
+    own_file, _hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+
+    def file_size(most):
+        return most if own_file == resource.RLIM_INFINITY else min(most, own_file)
+    # The processor time is told to what a program starts through the
+    # environment where Linux has prlimit, and set on the program elsewhere.
+    told = hasattr(resource, "prlimit") and sys.platform.startswith("linux")
+    machine = limits.machine_memory()
+    as_given = f"None 5400 {5 << 30} 7 True {file_size(5 << 30)} {5400 if told else None}"
+    defaults = (f"{machine * 3 // 4 if machine else None} 7200 {8 << 30} 2048 True "
+                f"{file_size(8 << 30)} {7200 if told else None}")
+    with open(os.path.join(ROOT, "bin", "convert.py"), encoding="utf-8") as fh:
+        driver = fh.read()
+    builders = re.findall(r'\["python3", (?:EPUB|PDF|CARTRIDGE)_TOOL\b(.{0,45})', driver)
+    checkers = re.findall(r"\[sys\.executable, CHECK_TOOL\b(.{0,14})", driver)
+    unpackers = re.findall(r'\+ options \+ \["-o", project, "--part", part(.{0,14})', driver)
+    sources = {}
+    for name in ("build-epub", "build-pdf", "build-cartridge"):
+        with open(os.path.join(ROOT, "bin", name + ".py"), encoding="utf-8") as fh:
+            sources[name] = fh.read()
+    refused = [(unpacker, option) for unpacker in oerconfig.UNPACKERS
+               for option in ("--max-memory=0", "--max-time=0", "--max-file-size=0",
+                              "--max-processes=0", "--from-run")
+               if not any("doesn't take here" in problem for problem in oerconfig.from_problems(
+                   {"file": "upstream/given", "unpacker": unpacker, "options": [option]},
+                   "project.parts.book.from"))]
+    return [
+        ("run by hand, each unpacker, each builder, and the output check gives itself the "
+         "limits it's given, once, before it says what it can't read",
+         lambda: all(got[1] == [as_given] for got in by_hand.values())
+         or fail(repr({name: got[1] or got[3][-300:] for name, got in by_hand.items()
+                       if got[1] != [as_given]}))),
+        ("and a run's defaults where it's given none: three quarters of the memory, two "
+         "hours, 8 GB, and 2,048 processes more",
+         lambda: all(got[1] == [defaults] for got in alone.values())
+         or fail(repr({name: got[1] or got[3][-300:] for name, got in alone.items()}))),
+        ("started as a run starts it, each gives itself none and has the run's, whatever "
+         "it's given",
+         lambda: all(got[1] == [] and got[2] for got in by_run.values())
+         or fail(repr({name: (got[1], got[2]) for name, got in by_run.items()
+                       if got[1] or not got[2]}))),
+        ("a value that doesn't read ends each with 2 and its words, and nothing is written",
+         lambda: all(unread[name][0] == 2 and unread[name][1] == []
+                     and unread[name][3].rstrip().endswith(
+                         f"lots isn't a size (6G, 6000M). Nothing was {programs[name][2]}.")
+                     and "Traceback" not in unread[name][3] for name in unread)
+         and written == [] or fail(repr((written, {n: g[3][-200:] for n, g in unread.items()})))),
+        ("a builder started again inside its own sandbox is given them again, its "
+         "processes not counted again, and a program a run started is given nothing",
+         lambda: inside[1] == [as_given.replace(" True ", " False ")] and inside[0] == 0
+         and started[1] == [] and "LIMITS went on" in started[3]
+         and all('limits.by_hand(args, by_run=args.beside, inside=again, undone="Nothing was '
+                 'built.")' in source for source in sources.values())
+         or fail(repr((inside[:2], started[:2])))),
+        ("convert.py gives each its own way each time it starts one: --beside for a builder, "
+         "--from-run for the output check and an unpacker",
+         lambda: len(builders) == 5 and len(checkers) == 2 and len(unpackers) == 2
+         and all(rest.startswith(', "-d", base, *PART_ARGS, *BESIDE_ARGS') for rest in builders)
+         and all(rest.startswith(', "--from-run"') for rest in checkers + unpackers)
+         or fail(repr((builders, checkers, unpackers)))),
+        ("a part's from options can give an unpacker neither a limit nor the run's way",
+         lambda: not refused or fail(repr(refused))),
+    ]
+
+
 def check_groups_listed():
     """Every group of checks a suite defines is one it runs: a function
     named check_ or case_ at a suite's top that nothing in its file names
@@ -37204,6 +37370,7 @@ GROUPS = [
     ("what the output check and the audit say of what they can't take", check_output_given),
     ("what each tool for a Word file says of one it can't read", check_unread_by_word_tools),
     ("XML in an encoding Python doesn't know", check_unknown_encoding),
+    ("the limits a program run by hand gives itself", check_by_hand_limits),
     ("each suite runs every group of checks it defines", check_groups_listed),
     ("a settings file nested past what the settings need refused in time",
      check_settings_nesting_bounded),

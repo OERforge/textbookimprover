@@ -1202,7 +1202,7 @@ def recheck_outputs(base, targets, args, slides=False):
     found = {fmt: [p for t in targets if t.format == fmt for p in kept_outputs(t)]
              for fmt in ("html", "epub3", "pdf")}
     report = P(base).report(targets[0]["reports.output_check"])
-    command = [sys.executable, CHECK_TOOL, "--report", report] \
+    command = [sys.executable, CHECK_TOOL, "--from-run", "--report", report] \
         + output_check_flags(args, any(found.values())) + found["html"]
     for epub in found["epub3"]:
         command += ["--epub", epub]
@@ -12816,7 +12816,8 @@ def main():
                 checked += kept
             elif kept:
                 {"epub3": epubs, "pdf": pdfs, "pptx": pptxs}[target.format].extend(kept)
-        command = [sys.executable, CHECK_TOOL, "--report", reports["output_check"]] \
+        command = [sys.executable, CHECK_TOOL, "--from-run", "--report",
+                   reports["output_check"]] \
             + output_check_flags(args, bool(checked or epubs or pdfs))
         # A PowerPoint deck's copies were checked before it was converted,
         # into the same report, which keeps their findings.

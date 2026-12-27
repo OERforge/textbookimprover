@@ -96,6 +96,7 @@ import projectpaths  # noqa: E402
 import pptxcheck  # noqa: E402
 import pptxparse  # noqa: E402
 import findings as findings_lib  # noqa: E402
+import limits  # noqa: E402
 import wcag  # noqa: E402
 
 
@@ -200,6 +201,9 @@ def main():
                              "nothing else to check, check the setup")
     wcag.add_choices(parser)
     acecheck.add_option(parser)
+    # convert.py's own way of starting the check, which has the run's limits.
+    parser.add_argument("--from-run", action="store_true", help=argparse.SUPPRESS)
+    limits.add_options(parser)
     parser.add_argument("--verbose", action="store_true",
                         help="with --wcag, a note for each element axe-core names and each "
                              "check veraPDF failed, listed in the summary too, with what the "
@@ -207,6 +211,10 @@ def main():
                              "address), where each rule's are otherwise counted in one")
     args = parser.parse_args()
     projectpaths.name_from_project()
+    # Run by hand, the limits a run gives its programs, before anything is
+    # read, for the validators and the browser it starts too: what it's
+    # given may be anyone's (lib/limits.py).
+    limits.by_hand(args, by_run=args.from_run, undone="Nothing was checked.")
 
     listed = []
     if args.pages_file:

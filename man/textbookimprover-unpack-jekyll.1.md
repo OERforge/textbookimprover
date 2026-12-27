@@ -11,7 +11,7 @@ textbookimprover-unpack-jekyll - unpack a Jekyll site's Markdown sources into a 
 # SYNOPSIS
 
 <!-- generated: synopsis -->
-**bin/unpack-jekyll.py** **-o** _OUTPUT_ \[**--part** _NAME_\] _SOURCE_
+**bin/unpack-jekyll.py** **-o** _OUTPUT_ \[**--max-memory** _SIZE_\] \[**--max-time** _TIME_\] \[**--max-file-size** _SIZE_\] \[**--max-processes** _N_\] \[**--part** _NAME_\] _SOURCE_
 <!-- /generated -->
 
 # DESCRIPTION
@@ -21,6 +21,8 @@ textbookimprover-unpack-jekyll - unpack a Jekyll site's Markdown sources into a 
 It writes one Markdown page for each page of the site, named from its path as [**textbookimprover-unpack-site**(1)](textbookimprover-unpack-site.1.md) names the saved page of the same address (`end-to-end/dhcp.md` becomes `end-to-end-dhcp.md`), so that the two routes to one book can be compared page by page. In each page the front matter is reduced to its title, and the body is read with Pandoc and written back as Pandoc's Markdown. `project.yaml` holds the order the front matter gives.
 
 The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) builds. What the unpacking noticed and did not decide is listed in `unpack-report.csv`.
+
+Run by itself, the program holds itself and the programs it starts to the limits a run gives its programs, since a file it reads may come from anyone: `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processes` set them. Started by a run, it has the run's.
 
 # OPTIONS
 
@@ -36,6 +38,22 @@ The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-
 - **-o** _OUTPUT_, **--output** _OUTPUT_
 
   The folder to write the project in.
+
+- **--max-memory** _SIZE_
+
+  The memory this program and each program it starts may use (6G, 6000M; 0 for no limit); by default three quarters of the machine's.
+
+- **--max-time** _TIME_
+
+  The processor time each program it starts may use (7200, 90m, 2h; 0 for no limit); by default 2h.
+
+- **--max-file-size** _SIZE_
+
+  The largest file each program it starts may write (8G, 500M; 0 for no limit); by default 8G.
+
+- **--max-processes** _N_
+
+  How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
 
 - **--part** _NAME_
 

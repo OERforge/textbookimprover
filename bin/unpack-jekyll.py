@@ -66,6 +66,7 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import yaml
+    import limits
     from names import cut_stem, safe_stem, told_apart
     from oerconfig import safe_load
     import bags
@@ -270,6 +271,9 @@ def main():
                         help="the folder to write the project in")
     add_part_option(parser)
     args = parser.parse_args()
+    # Run by hand, the limits a run gives its programs, before anything is
+    # read: what it's given may be anyone's (lib/limits.py).
+    limits.by_hand(args, by_run=args.from_run, undone="Nothing was unpacked.")
     src, out = os.path.abspath(args.source), args.output
     if not os.path.isdir(src):
         sys.exit(f"{args.source} isn't a folder: a Jekyll site's sources are one.")

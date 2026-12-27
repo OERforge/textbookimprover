@@ -39,6 +39,7 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import bags
+    import limits
     import cartridgesource as cs
     import epubsource
     from unpacking import (SETTINGS_NAME, Placed, add_part_option, contents_tree,
@@ -73,6 +74,9 @@ def main():
                         "pipeline can convert it, a page of the book")
     add_part_option(parser)
     args = parser.parse_args()
+    # Run by hand, the limits a run gives its programs, before anything is
+    # read: what it's given may be anyone's (lib/limits.py).
+    limits.by_hand(args, by_run=args.from_run, undone="Nothing was unpacked.")
     out = args.output
     problem = zip_problem(args.cartridge)
     if problem:

@@ -49,6 +49,7 @@ import projectpaths  # noqa: E402
 P = projectpaths.of
 try:
     import bags
+    import limits
     import epubsource
     from unpacking import (SETTINGS_NAME, Placed, add_part_option, contents_tree,
                            lost_pages, note_unread, outside_part, project_yaml, say_lost,
@@ -93,6 +94,9 @@ def main():
                         help="directory to write (default: the EPUB's name)")
     add_part_option(parser)
     args = parser.parse_args()
+    # Run by hand, the limits a run gives its programs, before anything is
+    # read: what it's given may be anyone's (lib/limits.py).
+    limits.by_hand(args, by_run=args.from_run, undone="Nothing was unpacked.")
     out = args.output or os.path.splitext(os.path.basename(args.epub))[0]
     problem = zip_problem(args.epub)
     if problem:

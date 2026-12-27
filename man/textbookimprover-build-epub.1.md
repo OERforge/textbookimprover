@@ -20,6 +20,8 @@ textbookimprover-build-epub - assemble a book's pages into an EPUB 3
 
 The book's structure is `project.contents`, the tree the cartridge's organization is built from, or the packager's guess from the files' names where there is none. A group becomes a heading, a page a heading at its depth, and the page's own headings continue below it. The accessibility metadata in the package document is computed from what the run found: the EPUB says its images have alternative text only when every one does.
 
+Run by itself, the program holds itself and the programs it starts to the limits a run gives its programs, since a file it reads may come from anyone: `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processes` set them. Started by a run, it has the run's.
+
 # OPTIONS
 
 <!-- generated: options -->
@@ -78,6 +80,22 @@ The book's structure is `project.contents`, the tree the cartridge's organizatio
 - **--sandbox-read** _PATH_
 
   Show the file or folder PATH inside the sandbox, read-only, for a program that needs it; may be given again.
+
+- **--max-memory** _SIZE_
+
+  The memory this program and each program it starts may use (6G, 6000M; 0 for no limit); by default three quarters of the machine's.
+
+- **--max-time** _TIME_
+
+  The processor time each program it starts may use (7200, 90m, 2h; 0 for no limit); by default 2h.
+
+- **--max-file-size** _SIZE_
+
+  The largest file each program it starts may write (8G, 500M; 0 for no limit); by default 8G.
+
+- **--max-processes** _N_
+
+  How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
 <!-- /generated -->
 
 # EXAMPLES

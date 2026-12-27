@@ -1548,8 +1548,10 @@ def main():
     parser.add_argument("--beside", action="store_true", help=argparse.SUPPRESS)
     # From convert.py's --rebuild: build the package whatever its stamp.
     parser.add_argument("--rebuild", action="store_true", help=argparse.SUPPRESS)
+    import limits
     import sandbox
     sandbox.add_options(parser)
+    limits.add_options(parser)
     args = parser.parse_args()
     # The presets, and the options they set (lib/presets.py).
     import presets
@@ -1562,6 +1564,11 @@ def main():
         again = sandbox.started_inside(args)
     except sandbox.Unavailable as exc:
         sys.exit(f"{exc}. Nothing was built.")
+    # Run by hand, the limits a run gives its programs, before the project
+    # is read, and again inside the sandbox it builds in, where Pandoc is
+    # given its heap's (lib/limits.py); --beside is a run's, which has its
+    # own.
+    limits.by_hand(args, by_run=args.beside, inside=again, undone="Nothing was built.")
     if not args.beside and not again:
         for line in settled.lines():
             print(line, file=sys.stderr)

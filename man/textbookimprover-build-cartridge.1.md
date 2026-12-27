@@ -20,6 +20,8 @@ textbookimprover-build-cartridge - write a Common Cartridge manifest, and option
 
 It never changes a page, an image, or any other content: it writes only the manifest, the list of files, the sample settings, and the archive. Its settings are in `packaging.yaml`, with the book's own details in `project.yaml`. What can be derived is derived: a page's title is read from its `<title>`, and the files a page needs from the `src` and `href` attributes it uses. The manifest it writes is checked as [**textbookimprover-validate-manifest**(1)](textbookimprover-validate-manifest.1.md) checks one.
 
+Run by itself, the program holds itself and the programs it starts to the limits a run gives its programs, since a file it reads may come from anyone: `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processes` set them. Started by a run, it has the run's.
+
 # OPTIONS
 
 <!-- generated: options -->
@@ -102,6 +104,22 @@ It never changes a page, an image, or any other content: it writes only the mani
 - **--sandbox-read** _PATH_
 
   Show the file or folder PATH inside the sandbox, read-only, for a program that needs it; may be given again.
+
+- **--max-memory** _SIZE_
+
+  The memory this program and each program it starts may use (6G, 6000M; 0 for no limit); by default three quarters of the machine's.
+
+- **--max-time** _TIME_
+
+  The processor time each program it starts may use (7200, 90m, 2h; 0 for no limit); by default 2h.
+
+- **--max-file-size** _SIZE_
+
+  The largest file each program it starts may write (8G, 500M; 0 for no limit); by default 8G.
+
+- **--max-processes** _N_
+
+  How many more processes and threads than you have now its programs may start (0 for no limit); by default 2048.
 <!-- /generated -->
 
 # EXAMPLES
