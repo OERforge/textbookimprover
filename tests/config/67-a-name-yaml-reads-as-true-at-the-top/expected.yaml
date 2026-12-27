@@ -1,0 +1,3 @@
+# Two kinds beside each other, which don't sort.
+target: html
+error: "unexpected top-level key(s): 2026-01-01, yes."

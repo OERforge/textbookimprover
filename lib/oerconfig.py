@@ -298,11 +298,22 @@ class StrictLoader(SafeLoader):
 
 
 def _no_duplicates(loader, node, deep=False):
+    """A mapping, refused where a key is in it twice, each key text: one
+    YAML reads as a number, a day, true, or nothing (a target named 3, a
+    2026-01-01 at the top) is what the file has there, since a setting's
+    name is looked up, joined, and printed as text, and one that wasn't
+    ended the run in a traceback (measured, 2026-12-26). A list or a
+    mapping for a key is no setting's name, and is refused."""
     mapping = {}
     for key_node, value_node in node.value:
+        mark = key_node.start_mark
+        if not isinstance(key_node, yaml.ScalarNode):
+            raise ConfigError(f"{mark.name}, line {mark.line + 1}: a setting's name is a "
+                              "word, not a list or a mapping.")
         key = loader.construct_object(key_node, deep=deep)
+        if not isinstance(key, str):
+            key = key_node.value
         if key in mapping:
-            mark = key_node.start_mark
             raise ConfigError(
                 f"{mark.name}, line {mark.line + 1}: {key!r} is set twice in "
                 "the same block. YAML keeps only the last one, so the "

@@ -1,0 +1,6 @@
+defaults:
+  ? [a, b]
+  : c
+targets:
+  html:
+    format: html

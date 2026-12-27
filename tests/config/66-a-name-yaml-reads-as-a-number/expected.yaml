@@ -1,0 +1,3 @@
+# YAML reads 3 as a number, and the name is what the file has there.
+target: html
+error: "conversion.yaml: unknown setting '3' in defaults"

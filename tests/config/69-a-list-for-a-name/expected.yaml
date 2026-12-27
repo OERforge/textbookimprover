@@ -1,0 +1,3 @@
+# No setting's name is a list, which can't be looked up at all.
+target: html
+error: "line 2: a setting's name is a word, not a list or a mapping"

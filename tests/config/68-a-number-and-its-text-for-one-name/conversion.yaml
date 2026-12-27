@@ -1,0 +1,7 @@
+targets:
+  html:
+    format: html
+  3:
+    format: html
+  "3":
+    format: html

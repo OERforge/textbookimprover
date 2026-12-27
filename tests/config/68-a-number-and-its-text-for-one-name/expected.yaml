@@ -1,0 +1,3 @@
+# The same name, so it's set twice.
+target: html
+error: "line 6: '3' is set twice"

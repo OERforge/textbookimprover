@@ -1,0 +1,5 @@
+defaults:
+  3: a
+targets:
+  html:
+    format: html
