@@ -2297,6 +2297,97 @@ url="#ost/api/ex/test-p2"/></para></problem></exercise></section>""")
     ]
 
 
+def tiny_repository(repo, slug="tiny-hand", codes=(), more=()):
+    """A repository of one short book that embeds codes from the bank, and
+    of a book more for each slug in more, of the same collection."""
+    write(os.path.join(repo, "META-INF", "books.xml"),
+          '<container xmlns="https://openstax.org/namespaces/book-container" version="1">'
+          + "".join(f'<book slug="{one}" style="marketing" '
+                    'href="../collections/tiny.collection.xml"/>' for one in (slug, *more))
+          + "</container>")
+    write(os.path.join(repo, "collections", "tiny.collection.xml"),
+          COLLECTION.format(title="Tiny Hand", slug=slug,
+                            uuid="55555555-2222-4333-8444-888888888888", content="""
+<col:subcollection><md:title>Selling Basics</md:title><col:content>
+<col:module document="m35001"/><col:module document="m35002"/>
+</col:content></col:subcollection>"""))
+    module(repo, "m35001", "In Focus", """
+<para id="p1">A shop opens.</para>""", cls="introduction")
+    module(repo, "m35002", "What Selling Is", """
+<para id="p1">Selling is offering.</para>
+<section id="kc" class="knowledge-check"><title>Knowledge Check</title>"""
+           + "".join(f"""
+<exercise id="x{n}"><problem id="pr{n}"><para id="pp{n}"><link class="os-embed"
+url="#exercise/{code}"/></para></problem></exercise>""" for n, code in enumerate(codes, 1))
+           + "</section>")
+
+
+def case_not_a_file(work):
+    """A named pipe where the unpacker reads a file, which a repository
+    that isn't a clone, or a cache, can hold, is said and never waited on;
+    and a books.xml that leads out of the repository isn't read."""
+    repo = os.path.join(work, "osbooks-pipes")
+    tiny_repository(repo, codes=("TEST_Q1", "TEST_Q2"))
+    cache = os.path.join(work, "cache")
+    os.makedirs(os.path.join(cache, "public", "nickname"))
+    os.makedirs(os.path.join(cache, "images"))
+    os.mkfifo(os.path.join(cache, "public", "nickname", "TEST_Q1.json"))
+    picture = "https://example.org/a-pipe"
+    os.mkfifo(os.path.join(cache, "images", hashlib.sha1(
+        picture.encode("utf-8")).hexdigest()[:16] + ".png"))
+    write(os.path.join(cache, "public", "nickname", "TEST_Q2.json"),
+          json.dumps(bank_item("TEST_Q2", f'Which? <img src="{picture}" alt="A pipe">',
+                               ["This", "That"], 0, "This.")))
+
+    def tried(name, below=None, put=os.mkfifo):
+        """The repository with put's in below's place, unpacked: the
+        process, or None past a minute; the report; and its folder."""
+        copy, out = os.path.join(work, name), os.path.join(work, name + "-out")
+        shutil.copytree(repo, copy)
+        if below:
+            path = os.path.join(copy, *below)
+            os.remove(path)
+            put(path)
+        try:
+            done = sandboxsaid.without(subprocess.run(
+                ["python3", os.path.join(BIN, "unpack-cnx.py"), copy, "-o", out, "--offline",
+                 "--exercises-cache", cache], capture_output=True, text=True,
+                stdin=subprocess.DEVNULL, timeout=60))
+        except subprocess.TimeoutExpired:
+            return None, [], out
+        return done, report_of(out) if done.returncode == 0 else [], out
+    elsewhere = os.path.join(work, "elsewhere.xml")
+    shutil.copy(os.path.join(repo, "META-INF", "books.xml"), elsewhere)
+    books = tried("books", ("META-INF", "books.xml"))
+    collection = tried("collection", ("collections", "tiny.collection.xml"))
+    a_module = tried("module", ("modules", "m35001", "index.cnxml"))
+    led_out = tried("led-out", ("META-INF", "books.xml"), lambda path: os.symlink(elsewhere, path))
+    whole = tried("whole")
+    return [
+        ("books.xml or a collection that's a pipe stops the unpacking in a line that says so, "
+         "nothing written",
+         lambda: all(done is not None and done.returncode == 1 and done.stderr.strip()
+                     == f"{name} can't be read (it's a named pipe, not a file): not unpacked"
+                     and not os.path.exists(out)
+                     for (done, _, out), name in (
+                         (books, "META-INF/books.xml"),
+                         (collection, "collections/tiny.collection.xml")))
+         or print(books, collection)),
+        ("a module that's one is reported as not read, and the rest unpacked",
+         lambda: a_module[0] is not None and a_module[0].returncode == 0
+         and [r["Detail"] for r in a_module[1] if r["Check"] == "module-unreadable"]
+         == ["it's a named pipe, not a file"] or print(a_module)),
+        ("a books.xml that's a link out of the repository isn't read",
+         lambda: led_out[0] is not None and led_out[0].returncode == 1
+         and "META-INF/books.xml leads out of the repository" in led_out[0].stderr
+         or print(led_out)),
+        ("an answer or a picture in the cache that's a pipe is one the cache lacks",
+         lambda: whole[0] is not None and whole[0].returncode == 0
+         and sorted(r["Check"] for r in whole[1] if r["Check"].startswith("exercise-"))
+         == ["exercise-image-missing", "exercise-missing"] or print(whole)),
+    ]
+
+
 # The bank's TeX, in LaTeX's forms ----------------------------------------
 
 def case_texforms(work):
@@ -5308,6 +5399,7 @@ CASES = [
     ("exercises whose names no file can have, and what a fetch of them keeps",
      case_exercise_names),
     ("bin/fetch-project.py, on a book that keeps exercises in the bank", case_fetch_project),
+    ("a named pipe where a file is read", case_not_a_file),
     ("the bank's TeX, in LaTeX's forms", case_texforms),
     ("the bank's decorative pictures, as the pages show them",
      case_decorative),

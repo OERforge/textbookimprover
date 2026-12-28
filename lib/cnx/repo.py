@@ -37,6 +37,8 @@ import re
 
 from lxml import etree
 
+import filekinds
+
 CNXML = "http://cnx.rice.edu/cnxml"
 COLLXML = "http://cnx.rice.edu/collxml"
 MDML = "http://cnx.rice.edu/mdml"
@@ -75,6 +77,12 @@ PARSER = etree.XMLParser(remove_blank_text=False, resolve_entities=False,
 
 
 def parse(path):
+    """The tree of one of a repository's XML files. Raises OSError for a
+    named pipe, a socket, or a device, which a repository that isn't a
+    clone can hold, and which opened as a file may never end."""
+    why = filekinds.special(path)
+    if why:
+        raise OSError(why)
     return etree.parse(path, PARSER)
 
 
@@ -82,7 +90,11 @@ def named(root, path):
     """The root element of a file that says what a repository holds, its
     books.xml or a collection. Raises ValueError, saying which file and
     why, where it isn't there or isn't XML that can be read: nothing of
-    the book is known without it."""
+    the book is known without it. Nor is one read that a link leads out
+    of the repository to."""
+    if os.path.lexists(path) and not inside(root, path):
+        raise ValueError(f"{os.path.relpath(path, root)} leads out of the repository: "
+                         "not unpacked")
     try:
         return parse(path).getroot()
     except (OSError, etree.XMLSyntaxError) as error:
@@ -210,7 +222,7 @@ class Repo:
     def _books(self):
         container = os.path.join(self.root, "META-INF", "books.xml")
         books = []
-        if os.path.isfile(container):
+        if os.path.lexists(container):
             for el in named(self.root, container).iter(f"{{{CONTAINER}}}book"):
                 # A book with no slug is named for its collection's file.
                 slug = el.get("slug") or os.path.basename(

@@ -101,6 +101,7 @@ from lxml import html as lxml_html
 from addresses import urlsplit
 from epubsource import sniff
 import fetchnet
+import filekinds
 import pandocversion
 import pandocrun
 
@@ -262,6 +263,8 @@ class Bank:
         one may have a name longer than a file's can be, which the cache
         has none of."""
         try:
+            if filekinds.special(self.path(kind, code)):
+                raise ValueError("a pipe, a socket, or a device")   # opened, may never end
             with open(self.path(kind, code), "rb") as fh:
                 return answer(fh.read())
         except FileNotFoundError:
@@ -364,7 +367,7 @@ class Bank:
             ext = ".png"
         name = hashlib.sha1(url.encode("utf-8")).hexdigest()[:16] + ext
         path = os.path.join(self.cache, "images", name)
-        if os.path.exists(path):
+        if os.path.isfile(path):
             return path
         if self.offline:
             self.pictures_lacking.add(url)
