@@ -1371,23 +1371,31 @@ def build_by_hand(base, script, arguments, args, paths=(), also=(), say=None, pa
 PR_SET_PDEATHSIG = 1
 
 
-def _end_with_parent():
+def _end_with_parent(starter):
     """In a child, before its program starts (a preexec_fn): have the
-    kernel kill it when the process that started it ends, however that
-    ends, as bubblewrap's --die-with-parent has it. Under Landlock the
-    unpacker inside is this process's own child in a session of its own,
-    and one whose starter was killed outright went on writing the part's
-    sources with nothing waiting for it."""
+    kernel kill it when the thread that started it ends, however that
+    ends. The signal reaches this one process and nothing it has started,
+    so it's for a program whose own children end with it, as an unpacker's
+    do: bubblewrap by --die-with-parent, and under Landlock by the keeper
+    (keep). starter is the starting process's number: where that one is
+    gone already, before the kernel was asked, there's nobody left to end
+    this with, and it ends here."""
     ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+    if os.getppid() != starter:
+        os.kill(os.getpid(), signal.SIGKILL)
 
 
 def ends_with_this():
     """For subprocess.run, what has a program this process starts killed
     where this one is killed outright: an unpacker went on writing a
     part's folder after its run was gone, with the lock let go for the
-    next run (measured, 2026-12-28). Nothing where the kernel isn't
-    Linux's."""
-    return {"preexec_fn": _end_with_parent} if sys.platform == "linux" else {}
+    next run (measured, 2026-12-28). For a program started from the
+    process's first thread, which lasts as long as the process: the kernel
+    goes by the thread. Nothing where the kernel isn't Linux's."""
+    if sys.platform != "linux":
+        return {}
+    starter = os.getpid()
+    return {"preexec_fn": lambda: _end_with_parent(starter)}
 
 
 def unpacker_shown(given, also=(), home=None):

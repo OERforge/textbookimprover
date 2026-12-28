@@ -1633,6 +1633,11 @@ def case_stopped(work):
     marked = os.listdir(source)
     hand_again = tool("unpack-epub.py", os.path.join(top, "upstream", "b.epub"), "-o", top)
     hand_whole = stop.part() == whole["epub"][1]
+    # A folder of the mark's name, which no unpacker makes, is no mark.
+    shutil.rmtree(source)
+    os.makedirs(os.path.join(source, ".unpacking"))
+    not_mark = tool("unpack-epub.py", os.path.join(top, "upstream", "b.epub"), "-o", top)
+    folder_kept = os.listdir(source)
     # The order the folder is emptied in, the mark last.
     import unpacking
     stop.partway(2)
@@ -1720,6 +1725,11 @@ def case_stopped(work):
          lambda: marked == [".unpacking"] and hand_again.returncode == 0 and hand_whole
          and len(removed) > 2 and removed[-1] == ".unpacking" and emptied == []
          or fail(repr((marked, removed)) + hand_again.stderr[-400:])),
+        ("a folder of the mark's name is no mark: an unpacker by hand refuses the part in a "
+         "line, where it ended in Python's words, and leaves the folder",
+         lambda: not_mark.returncode != 0 and "exists and is not empty" in not_mark.stderr
+         and "Traceback" not in not_mark.stderr and folder_kept == [".unpacking"]
+         or fail(not_mark.stderr[-400:])),
         ("a run killed outright takes its unpacker with it"
          + ("" if sys.platform == "linux" else "  (skipped: not Linux)"), lambda: ends),
     ]

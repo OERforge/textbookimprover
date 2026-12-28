@@ -22860,6 +22860,63 @@ def check_settings_tags():
     ]
 
 
+def check_ends_with_starter():
+    """sandbox.ends_with_this, for the unpacker a run starts: the program
+    is killed when the process that started it is, and one whose starter
+    was gone before the kernel was asked ends there."""
+    import sandbox
+    if sys.platform != "linux":
+        return [("a program a run starts ends with it  (skipped: not Linux)", lambda: True)]
+    work = scratch("ends-with-starter-")
+    ticks = os.path.join(work, "ticks.txt")
+    # A starter that starts a program writing a line ten times a second,
+    # says so, and waits to be killed.
+    starter = subprocess.Popen(
+        [sys.executable, "-c", "import subprocess, sys, time\n"
+         "sys.path.insert(0, sys.argv[1])\nimport sandbox\n"
+         "ticker = subprocess.Popen(['sh', '-c', 'i=0; while [ $i -lt 600 ]; do echo $i >> "
+         "\"$0\"; i=$((i+1)); sleep 0.1; done', sys.argv[2]], **sandbox.ends_with_this())\n"
+         "print(ticker.pid, flush=True)\ntime.sleep(60)\n", os.path.join(ROOT, "lib"), ticks],
+        stdout=subprocess.PIPE, text=True)
+
+    def size():
+        return os.path.getsize(ticks) if os.path.exists(ticks) else 0
+    ticker = starter.stdout.readline().strip()
+    end = time.time() + 20
+    while not size() and time.time() < end:
+        time.sleep(0.05)
+    wrote = size()
+    starter.kill()
+    starter.wait()
+    time.sleep(0.5)
+    then = size()
+    time.sleep(1.5)
+    after = size()
+    if after != then and ticker.isdigit():
+        # Still writing: ended here, so that nothing waits on it.
+        try:
+            os.kill(int(ticker), signal.SIGKILL)
+        except OSError:
+            pass
+    # The same asked of the kernel by a child whose starter isn't the one
+    # it's told: gone, as far as it can tell.
+    told = subprocess.run(
+        [sys.executable, "-c", "import os, sys\nsys.path.insert(0, sys.argv[1])\n"
+         "import sandbox\nends = []\nfor starter in (os.getpid(), 1):\n"
+         "    child = os.fork()\n    if child == 0:\n"
+         "        sandbox._end_with_parent(starter)\n        os._exit(7)\n"
+         "    ends.append(os.waitpid(child, 0)[1])\n"
+         "print(os.WEXITSTATUS(ends[0]), os.WIFSIGNALED(ends[1]) and os.WTERMSIG(ends[1]))\n",
+         os.path.join(ROOT, "lib")], capture_output=True, text=True)
+    return [
+        ("a program started so stops writing when its starter is killed outright",
+         lambda: wrote > 0 and after == then or fail(repr((wrote, then, after)))),
+        ("one whose starter is still there goes on, and one whose starter is gone already "
+         "ends as the signal would have ended it",
+         lambda: told.stdout.split() == ["7", "9"] or fail(told.stdout + told.stderr[-300:])),
+    ]
+
+
 def check_unpackers_confined():
     """An unpacker does its work in a sandbox, by hand and as a run starts
     it (unpacking.confined, sandbox.unpack_inside): it starts itself again
@@ -40541,6 +40598,7 @@ GROUPS = [
     ("a project's settings file that's a pipe, said before a run or a builder opens it",
      check_settings_not_files),
     ("a limit a program reaches, said in a line that names it", check_limit_reached),
+    ("a program a run starts outside a sandbox ending with the run", check_ends_with_starter),
     ("an unpacker does its work in a sandbox, by hand and as a run starts it",
      check_unpackers_confined),
     ("an unpacker, held to the processor time a program may use",

@@ -659,7 +659,9 @@ def start_inside(kind, script, given, out, also=(), more=(), variables=None):
 def refuse_occupied(out, part):
     """Stop where the part's folder of the project out holds something:
     part of a book, an unpacker having been stopped while it wrote it
-    (UNFINISHED), or anything else. Its mark alone is an empty folder."""
+    (UNFINISHED), or anything else. Its mark alone is an empty folder; a
+    folder of the mark's name is no mark, and an unpacker that took it for
+    one ended in Python's words when it went to take it out."""
     sources = os.path.join(out, "src", part)
     there = os.listdir(sources) if os.path.isdir(sources) else []
     if UNFINISHED in there and len(there) > 1:
@@ -667,7 +669,7 @@ def refuse_occupied(out, part):
                  "it. Empty the folder, the hidden file "
                  f"{UNFINISHED} in it too, and unpack again, or name another part with "
                  "--part. Nothing was unpacked.")
-    if there and there != [UNFINISHED]:
+    if there and (there != [UNFINISHED] or os.path.isdir(os.path.join(sources, UNFINISHED))):
         sys.exit(f"{sources} exists and is not empty; unpacking would mix two sets of "
                  "sources. Move or empty the folder to unpack again, or name another "
                  "part with --part. Nothing was unpacked.")
