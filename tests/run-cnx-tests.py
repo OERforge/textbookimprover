@@ -74,6 +74,7 @@ PLEX_SERIF = {"mainfont": "IBMPlexSerif",
 PLEX_FILES = ",".join(PLEX_SERIF["mainfontoptions"])
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
+from checkprint import print  # noqa: A004,E402
 import laidout  # noqa: E402
 import sandboxsaid  # noqa: E402
 

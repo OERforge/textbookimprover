@@ -52,6 +52,8 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 
 import oerconfig as oc                               # noqa: E402
 
+from checkprint import print  # noqa: A004,E402
+
 PROJECT_SCHEMA = os.path.join(ROOT, "lib", "schema-project.yaml")
 TOOL_SCHEMAS = [os.path.join(ROOT, "bin", "schema-conversion.yaml"),
                 os.path.join(ROOT, "bin", "schema-packaging.yaml")]

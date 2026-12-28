@@ -56,6 +56,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import yaml                                          # noqa: E402
 import oerconfig as oc                               # noqa: E402
 
+from checkprint import print  # noqa: A004,E402
+
 SCHEMAS = {
     "conversion.yaml": os.path.join(os.path.dirname(HERE), "bin",
                                     "schema-conversion.yaml"),

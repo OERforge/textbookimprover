@@ -38,6 +38,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
 
+from checkprint import print  # noqa: A004,E402
 import laidout  # noqa: E402
 
 # Where a project's files are is lib/projectpaths.py's to say.

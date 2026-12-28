@@ -48,6 +48,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
+from checkprint import print  # noqa: A004,E402
 import browserwhy  # noqa: E402
 import pdftext  # noqa: E402
 import fakeverapdf  # noqa: E402

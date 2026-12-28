@@ -331,14 +331,15 @@ account () {
   local script="$1" status="$2" output="$3"
   # A check skipped for want of a tool or a library passes, and a summary
   # that says only "passed" hides it, so the skips are listed at the end.
-  grep -E '^ *skip\b|\bskip: ' "$output" \
+  # A line more than two spaces in is what a check said, not a check's.
+  grep -E '^ {0,2}(skip\b|ok\b.*\bskip: )' "$output" \
     | sed -E "s/^ *(ok +)?//; s|^|  $script: |" >> "$skips"
   if [ "$status" -ne 0 ]; then
     failures=$((failures + 1))
     failed="$failed $script"
     # Its FAIL and ERROR lines, for a summary at the end, where they are
     # findable after twenty suites have scrolled past.
-    grep -E '^ *(FAIL|ERROR)\b' "$output" \
+    grep -E '^ {0,2}(FAIL|ERROR)\b' "$output" \
       | sed "s|^ *|  $script: |" >> "$summary"
   fi
 }

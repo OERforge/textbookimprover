@@ -57,6 +57,8 @@ import bags  # noqa: E402
 import buildrecord  # noqa: E402
 import crate  # noqa: E402
 
+from checkprint import print  # noqa: A004,E402
+
 EPOCH = "1764000000"          # 2025-11-24, a moment the suite's packing is dated by
 SKIPS = []
 
@@ -140,7 +142,7 @@ def members(path):
 def fail(shown):
     """False, with what a check found shown under it, so that a failure
     says why."""
-    print("        " + str(shown).replace("\n", "\n        "))
+    print("        " + str(shown))
     return False
 
 
@@ -4856,7 +4858,7 @@ def main():
                 checks = case(os.path.join(work, label.replace(" ", "-")))
             except Exception as exc:
                 import traceback
-                traceback.print_exc()
+                print("  " + traceback.format_exc().rstrip())
                 print(f"  ERROR {label}: {exc}")
                 failed += 1
                 continue

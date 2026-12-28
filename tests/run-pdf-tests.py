@@ -83,6 +83,7 @@ import outputcheck  # noqa: E402
 import pdfcheck  # noqa: E402
 import pdfparagraphs  # noqa: E402
 sys.path.insert(0, HERE)
+from checkprint import print  # noqa: A004,E402
 import parallel  # noqa: E402
 import laidout  # noqa: E402
 import pdftext  # noqa: E402

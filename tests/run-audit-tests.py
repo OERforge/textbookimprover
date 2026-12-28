@@ -42,6 +42,7 @@ BIN = os.path.join(ROOT, "bin")
 FIXTURES = os.path.join(HERE, "fixtures")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
+from checkprint import print  # noqa: A004,E402
 import browserwhy  # noqa: E402
 import findings as fl  # noqa: E402
 import laidout  # noqa: E402

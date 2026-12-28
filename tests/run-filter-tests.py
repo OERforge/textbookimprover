@@ -71,6 +71,8 @@ FIXTURES = os.path.join(HERE, "fixtures")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import pandocversion  # noqa: E402
 
+from checkprint import print  # noqa: A004,E402
+
 NEEDED = ("metadata", "tables", "tables-b", "math", "media-a", "media-b")
 
 

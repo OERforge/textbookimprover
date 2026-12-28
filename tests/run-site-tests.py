@@ -53,6 +53,7 @@ ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
+from checkprint import print  # noqa: A004,E402
 import laidout  # noqa: E402
 import sandboxsaid  # noqa: E402
 

@@ -62,6 +62,7 @@ BIN = os.path.join(ROOT, "bin")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
 import bookcontents  # noqa: E402
+from checkprint import print  # noqa: A004,E402
 import laidout  # noqa: E402
 
 

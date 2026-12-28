@@ -73,6 +73,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 import bookcontents  # noqa: E402
 # The suites' own modules, beside this file, however the suite was started.
 sys.path.insert(0, HERE)
+from checkprint import print  # noqa: A004,E402
 import browserwhy  # noqa: E402
 import pdftext  # noqa: E402
 from pdftext import skip_pikepdf  # noqa: E402
@@ -37233,6 +37234,63 @@ def check_agents_file():
     ]
 
 
+def check_failed_lines():
+    """What a failed check says, whole, in what a person sees
+    (tests/checkprint.py): on a suite whose check fails with what two
+    programs said, lines at the margin, an empty one, and one that begins
+    as a failed check's own line does."""
+    import checkprint
+    import progress
+    work = scratch()
+    suite = os.path.join(work, "suite.py")
+    with open(suite, "w", encoding="utf-8") as fh:
+        fh.write("import sys\n"
+                 f"sys.path.insert(0, {HERE!r})\n"
+                 "from checkprint import print\n"
+                 "said = 'unpacking a book\\nERROR: a line of a program\\'s\\n\\n  its own\\n' \\\n"
+                 "       'skip: a tool\\nbwrap: execvp python3: No such file or directory'\n"
+                 "print('\\na case')\n"
+                 "print('  ok    one')\n"
+                 "print('  FAIL  ' + f'two  ({said})')\n"
+                 "print('\\nanother case')\n"
+                 "print('  ok    three', end='\\n', flush=True)\n"
+                 "print('\\n1 check(s) failed')\n")
+    whole = subprocess.run([sys.executable, suite], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL).stdout
+    out = io.StringIO()
+    progress.show(io.StringIO(whole), out)
+    deep = " " * 8
+    cause = ("  FAIL  two  (unpacking a book\n" + deep + "ERROR: a line of a program's\n"
+             + deep + "  its own\n" + deep + "skip: a tool\n"
+             + deep + "bwrap: execvp python3: No such file or directory)\n")
+    # run-all.sh's own two patterns, on the same lines.
+    with open(os.path.join(HERE, "run-all.sh"), encoding="utf-8") as fh:
+        patterns = re.findall(r"grep -E '([^']+)' \"\$output\"", fh.read())
+    found = [[line for line in whole.split("\n") if re.search(p, line)] for p in patterns]
+    named = re.compile(r"^from checkprint import print\b", re.M)
+    without = []
+    for name in sorted(os.listdir(HERE)):
+        if re.match(r"run-.*\.py$", name):
+            with open(os.path.join(HERE, name), encoding="utf-8") as fh:
+                if not named.search(fh.read()):
+                    without.append(name)
+    return [
+        ("a failed check's lines are shown whole, the ones at the margin in what a program "
+         "said too, the next case's heading isn't, and a line of a program's that begins with "
+         "ERROR or skip is no check",
+         lambda: out.getvalue() == "PFP\n" + cause + "2 passed, 1 failed, 0 skipped\n"
+         or fail(repr(out.getvalue()))),
+        ("run-all.sh's list at the end has the failed check's line alone",
+         lambda: found == [[], ["  FAIL  two  (unpacking a book"]] or fail(repr(found))),
+        ("a message's later lines go under its first, a line break before a heading and an "
+         "empty line as they were",
+         lambda: [checkprint.under(text) for text in ("", "\n", "\na\nb", "a\n\n b\n", "a")]
+         == ["", "\n", f"\na\n{deep}b", f"a\n\n{deep} b\n", "a"]
+         or fail("a line isn't where it should be")),
+        ("every suite prints with it", lambda: not without or fail(", ".join(without))),
+    ]
+
+
 def check_playwright_env():
     """The virtual environment Playwright is in, found where the Python a
     program runs under has none (lib/playwrightenv.py): by run-all.sh, for
@@ -38909,6 +38967,7 @@ GROUPS = [
     ("the manual pages' sources and the pages built from them", check_man_pages),
     ("the filled-in samples of project.yaml and conversion.yaml", check_filled_in_samples),
     ("run-all.sh, on stand-ins for its suites", check_run_all),
+    ("what a failed check says, shown whole", check_failed_lines),
     ("Playwright's virtual environment, for run-all.sh and --wcag", check_playwright_env),
     ("lib/playwrightenv.py, an environment someone else could put a program in",
      check_playwright_env_others),

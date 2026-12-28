@@ -70,6 +70,7 @@ os.environ["TEXTBOOKIMPROVER_ISBN_RANGES"] = os.path.join(HERE, "fixtures", "isb
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import downsample  # noqa: E402
+from checkprint import print  # noqa: A004,E402
 import laidout  # noqa: E402
 import parallel  # noqa: E402
 import projectpaths  # noqa: E402

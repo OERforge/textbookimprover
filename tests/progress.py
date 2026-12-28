@@ -47,11 +47,12 @@ import sys
 # How many letters to a line.
 WIDTH = 72
 
-# A check's line, as every suite prints one, and the skips run-all.sh
+# A check's line, as every suite prints one, at most two spaces in, since
+# deeper is what a check said (checkprint.py), and the skips run-all.sh
 # counts: a line that begins with skip, and a passed check named
 # "skip: ...".
-CHECK = re.compile(r"\s*(ok|skip|FAIL|ERROR)\b")
-SKIP = re.compile(r"\s*skip\b|.*\bskip: ")
+CHECK = re.compile(r" {0,2}(ok|skip|FAIL|ERROR)\b")
+SKIP = re.compile(r" {0,2}skip\b|.*\bskip: ")
 SEVERAL = re.compile(r"\s*skip +([0-9]+) checks ")
 
 # A suite's own last line, in the forms the suites have: all passed, or
