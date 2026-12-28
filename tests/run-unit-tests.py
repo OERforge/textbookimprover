@@ -12403,6 +12403,190 @@ def check_warm_tex():
     ]
 
 
+def check_warm_tex_closed():
+    """lib/texwarm.py where the folder of warm copies can't be written, as
+    a service keeps one built into its image: a copy for this TeX and
+    these fonts is read with no lock, where nobody but this person and
+    root could have changed it, and nothing is built, touched, or taken
+    out there. It was passed over before, the lock file not to be made,
+    and every run built luaotfload's list for itself. A copy that others
+    could have written in, or reached by a folder they could, isn't read;
+    nor is one where the lock fails for another reason. luaotfload-tool is
+    a stand-in that writes a list of its own."""
+    import stat
+    import texwarm
+    work = scratch("warm-closed-")
+    names = os.path.join(texwarm.NAMES, "luaotfload-names.luc.gz")
+    table = os.path.join("luatex-cache", "generic", "fonts", "table.luc")
+    tools = os.path.join(work, "tools")
+    os.makedirs(tools)
+    with open(os.path.join(tools, "luaotfload-tool"), "w", encoding="utf-8") as fh:
+        fh.write("#!" + sys.executable + "\nimport os\n"
+                 "d = os.path.join(os.environ['TEXMFCACHE'], " + repr(texwarm.NAMES) + ")\n"
+                 "os.makedirs(d, exist_ok=True)\n"
+                 "open(os.path.join(d, 'luaotfload-names.luc.gz'), 'wb').write(b'built')\n")
+    os.chmod(os.path.join(tools, "luaotfload-tool"), 0o755)
+    kpse = shutil.which("kpsewhich")
+    path = tools + os.pathsep + (os.path.dirname(kpse) if kpse else "")
+
+    def cache(name, key="k1", listed=True):
+        """A cache of its own with one copy, made closed to others whatever
+        the umask: (environ, where, copy)."""
+        environ = dict(os.environ, XDG_CACHE_HOME=os.path.join(work, name), PATH=path)
+        where = texwarm.root(environ)
+        copy = os.path.join(where, key)
+        before = os.umask(0o022)
+        try:
+            os.makedirs(os.path.dirname(os.path.join(copy, names)))
+            os.makedirs(os.path.dirname(os.path.join(copy, table)))
+            if listed:
+                with open(os.path.join(copy, names), "wb") as fh:
+                    fh.write(b"names")
+            with open(os.path.join(copy, table), "wb") as fh:
+                fh.write(b"table")
+            os.chmod(os.path.join(copy, table), 0o444)
+        finally:
+            os.umask(before)
+        return environ, where, copy
+
+    def refused(where, shared=False):
+        raise PermissionError(13, "Permission denied", os.path.join(where, ".lock"))
+    kept = (texwarm.fingerprint, texwarm._lock, texwarm._writable, texwarm.copy_into)
+
+    def filled(name, environ):
+        """How a run's two folders are filled from the cache, and what the
+        first then holds of the list and the table."""
+        run = os.path.join(work, "run-" + name)
+        folders = [os.path.join(run, "texmf-var"), os.path.join(run, "font-lookups")]
+        how = texwarm.seed(folders, environ)
+
+        def read(relative):
+            try:
+                with open(os.path.join(folders[0], relative), "rb") as fh:
+                    return fh.read()
+            except OSError:
+                return None
+        return how, read(names), read(table), folders
+    got = {}
+    try:
+        texwarm.fingerprint = lambda environ=None: "k1"
+        texwarm._lock, texwarm._writable = refused, lambda where: False
+        # One that may be read, with older copies beside it past the number kept.
+        environ, where, copy = cache("closed")
+        for n in range(texwarm.MOST_KEPT + 2):
+            os.makedirs(os.path.join(where, f"old{n}", texwarm.NAMES))
+            open(os.path.join(where, f"old{n}", names), "wb").close()
+        os.utime(copy, (1000, 1000))
+        found = texwarm.warm_folder(environ)
+        how = filled("closed", environ)
+        got["closed"] = (found == copy, texwarm.closed(where, copy), how[:3],
+                         sorted(os.listdir(where)), int(os.stat(copy).st_mtime),
+                         bool(os.stat(os.path.join(how[3][0], table)).st_mode & stat.S_IWUSR))
+        # A file in the copy that anyone can write; a folder above that
+        # anyone can, with no sticky bit; a list that isn't there; a copy
+        # that's a link; none for this TeX.
+        environ, where, copy = cache("open-file")
+        os.chmod(os.path.join(copy, table), 0o666)
+        got["open file"] = (texwarm.warm_folder(environ), texwarm.closed(where, copy),
+                            filled("open-file", environ)[:2])
+        environ, where, copy = cache("open-above")
+        os.chmod(os.path.join(work, "open-above"), 0o777)
+        got["open above"] = (texwarm.warm_folder(environ), texwarm.closed(where, copy))
+        environ, where, copy = cache("unlisted", listed=False)
+        got["unlisted"] = (texwarm.warm_folder(environ), texwarm.closed(where, copy))
+        environ, where, copy = cache("linked", key="real")
+        os.symlink(copy, os.path.join(where, "k1"))
+        got["linked"] = (texwarm.warm_folder(environ),
+                         texwarm.closed(where, os.path.join(where, "k1")))
+        environ, where, copy = cache("other", key="another")
+        got["other"] = (texwarm.warm_folder(environ), filled("other", environ)[:2],
+                        sorted(os.listdir(where)))
+        if os.geteuid() == 0:
+            environ, where, copy = cache("someone")
+            os.chown(os.path.join(copy, names), 12345, 12345)
+            got["someone"] = (texwarm.warm_folder(environ), texwarm.closed(where, copy))
+            # And the copy's own folder someone else's, its files not.
+            environ, where, copy = cache("someones-folder")
+            os.chown(copy, 12345, 12345)
+            got["someone's folder"] = (texwarm.warm_folder(environ),
+                                       texwarm.closed(where, copy))
+        # The lock failing where the folder could be written: as before.
+        environ, where, copy = cache("writable")
+        texwarm._writable = lambda where: True
+        got["writable"] = (texwarm.warm_folder(environ), texwarm.closed(where, copy))
+        # And the copying itself, asked for the copy outright: no lock, no copy.
+        into = os.path.join(work, "run-writable", "texmf-var")
+        try:
+            got["copied"] = texwarm._copied(copy, [into])
+        except OSError as error:
+            got["copied"] = type(error).__name__
+        got["copied"] = (got["copied"], os.path.exists(into))
+        texwarm._writable = lambda where: False
+        # A copy that can't be read to its end gives way to the list built
+        # in the run's own folder, with no error.
+        environ, where, copy = cache("cut")
+
+        def cut(source, folder):
+            if source.startswith(where):
+                raise OSError(5, "Input/output error", source)
+            kept[3](source, folder)
+        texwarm.copy_into = cut
+        got["cut"] = filled("cut", environ)[:2]
+        texwarm.copy_into = kept[3]
+        # The real thing, for a person who isn't root: a folder with no
+        # leave to write, and the lock as it is.
+        texwarm._lock, texwarm._writable = kept[1], kept[2]
+        if os.geteuid() != 0:
+            environ, where, copy = cache("real")
+            os.chmod(where, 0o555)
+            try:
+                got["real"] = (texwarm.warm_folder(environ) == copy,
+                               filled("real", environ)[:2], sorted(os.listdir(where)))
+            finally:
+                os.chmod(where, 0o755)
+    finally:
+        texwarm.fingerprint, texwarm._lock, texwarm._writable, texwarm.copy_into = kept
+
+    def fail(message):
+        raise AssertionError(message)
+    olds = [f"old{n}" for n in range(texwarm.MOST_KEPT + 2)]
+    return [
+        ("a warm copy in a folder that can't be written is read with no lock, where "
+         "nobody else could have changed it: the run's folders get its list and its "
+         "tables, a read-only file of it theirs to write",
+         lambda: got["closed"][:3] == (True, True, ("warm", b"names", b"table"))
+         and got["closed"][5] or fail(repr(got["closed"]))),
+        ("nothing is made, touched, or taken out there: no lock file, the copy's time "
+         "as it was, and every older copy still beside it",
+         lambda: got["closed"][3] == sorted(["k1"] + olds) and got["closed"][4] == 1000
+         or fail(repr(got["closed"][3:5]))),
+        ("a copy with a file anyone can write isn't read, and the run builds its own "
+         "list; nor one reached by a folder anyone can write in, one with no list, or "
+         "one that's a link" + ("" if "someone" in got else "; someone else's file in "
+                                "it isn't tried, for want of root"),
+         lambda: got["open file"] == (None, False, ("names", b"built"))
+         and got["open above"] == (None, False) and got["unlisted"] == (None, False)
+         and got["linked"] == (None, False)
+         and got.get("someone", (None, False)) == (None, False)
+         and got.get("someone's folder", (None, False)) == (None, False) or fail(repr(got))),
+        ("where it holds no copy for this TeX and these fonts, none is built there and "
+         "the run builds its own list",
+         lambda: got["other"] == (None, ("names", b"built"), ["another"])
+         or fail(repr(got["other"]))),
+        ("a lock that fails where the folder could be written is no leave to read "
+         "without one, and a copy that can't be read to its end gives way to the run's "
+         "own list",
+         lambda: got["writable"] == (None, False)
+         and got["copied"] == ("PermissionError", False)
+         and got["cut"] == ("names", b"built")
+         or fail(repr((got["writable"], got["copied"], got["cut"])))),
+        ("the same of a folder this person really can't write in, the lock as it is"
+         + ("" if "real" in got else "  (skipped: root can write in any folder)"),
+         lambda: "real" not in got
+         or got["real"] == (True, ("warm", b"names"), ["k1"]) or fail(repr(got["real"]))),
+    ]
+
+
 def check_texrecord():
     """lib/texrecord.py: TeX Live's package database read, a relocated
     file's path among it; what a build read put into packages, and what's
@@ -39261,6 +39445,8 @@ GROUPS = [
      check_own_tex),
     ("lib/texwarm.py, a run's own TeX folders filled from a warm copy before anything "
      "reads them", check_warm_tex),
+    ("lib/texwarm.py, a warm copy in a folder that can't be written read with no lock",
+     check_warm_tex_closed),
     ("lib/sandbox.py, a builder run by hand started again inside the sandbox",
      check_sandbox_by_hand),
     ("lib/sandbox.py, the browser --wcag starts found in the person's cache",

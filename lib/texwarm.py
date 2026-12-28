@@ -41,6 +41,17 @@ own cache folder is, as TEXMFHOME's files are, which every run reads too.
 Only a copy's regular files are taken: a link or anything else in it is
 passed over, so LaTeX's folder holds no link a page's Lua could write
 through.
+
+A folder of warm copies that can't be written, as a service keeps one
+it built into its image, root's and read-only, is read all the same
+(closed): no lock file can be made there, and none is wanted, the lock
+being against a copy taken out as it's read, which nobody who can't
+write the folder can do. It's read only where nobody but this person
+and root could have changed the copy, anything in it, or a folder that
+leads to it, since what's in a copy is Lua that LaTeX loads. Nothing is
+built there and no copy is taken out: where it has none for this TeX
+and these fonts, the run's own folder is given luaotfload's list, as
+where no copy can be had at all.
 """
 
 import hashlib
@@ -301,6 +312,37 @@ def _prune(where, keep):
             shutil.rmtree(path, ignore_errors=True)
 
 
+def _writable(where):
+    """Whether this process could write in where."""
+    return os.access(where, os.W_OK)
+
+
+def closed(where, copy):
+    """Whether copy, a warm copy in where, may be read with no lock held:
+    it's a folder with luaotfload's list in it, this process can't write
+    in where, and nobody but this person and root could have changed the
+    copy, anything in it, where, or a folder above (what
+    playwrightenv asks of a virtual environment: whose each file and
+    folder is, who can write in it, and the folders above as far as the
+    home folder). A cache built into a service's image is so, and a
+    person's own made read-only. One that someone else could have written
+    in isn't read at all: a run without a sandbox would load its Lua."""
+    import playwrightenv
+    try:
+        if _writable(where) or os.path.islink(copy) or not os.path.isdir(copy) \
+                or not has_names(copy):
+            return False
+        for folder in (where, copy):
+            found = os.lstat(folder)
+            if stat.S_ISLNK(found.st_mode) or found.st_uid not in (0, os.geteuid()) \
+                    or playwrightenv.others_write(found):
+                return False
+        return playwrightenv.open_within(copy) is None \
+            and playwrightenv.open_above(copy) is None
+    except OSError:
+        return False
+
+
 def _lock(where, shared=False):
     """The warm copies' lock, held alone to build and take out copies or
     shared to read one; its descriptor, which closing lets go."""
@@ -319,7 +361,7 @@ def _lock(where, shared=False):
 def warm_folder(environ=None):
     """The warm copy for this TeX and these fonts, built first where
     there's none; None where it can't be had (no TeX, or a cache folder
-    that can't be written)."""
+    that can't be written and holds none that may be read: closed)."""
     environ = os.environ if environ is None else environ
     key = fingerprint(environ)
     if not key:
@@ -329,7 +371,7 @@ def warm_folder(environ=None):
     try:
         lock = _lock(where)
     except OSError:
-        return None
+        return final if closed(where, final) else None
     try:
         if not (os.path.isdir(final) and not os.path.islink(final) and has_names(final)):
             if os.path.lexists(final):
@@ -363,22 +405,36 @@ def copy_into(source, folder):
         dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(top, d))]
         for name in files:
             path = os.path.join(top, name)
-            if stat.S_ISREG(os.lstat(path).st_mode):
+            found = os.lstat(path)
+            if stat.S_ISREG(found.st_mode):
                 shutil.copy2(path, os.path.join(target, name), follow_symlinks=False)
+                if not found.st_mode & stat.S_IWUSR:
+                    # A file of a cache kept read-only: the run's own copy
+                    # is the run's to write, as luaotfload does.
+                    os.chmod(os.path.join(target, name),
+                             stat.S_IMODE(found.st_mode) | stat.S_IWUSR)
 
 
 def _copied(warm, folders):
     """Each folder given a copy of warm, read under the lock held shared,
-    so that no run takes it out as it's read; whether the first then
-    holds luaotfload's list."""
-    lock = _lock(os.path.dirname(warm), shared=True)
+    so that no run takes it out as it's read, or with none where the
+    folder it's in can't be written and it may be read so (closed);
+    whether the first then holds luaotfload's list."""
+    where = os.path.dirname(warm)
+    try:
+        lock = _lock(where, shared=True)
+    except OSError:
+        if not closed(where, warm):
+            raise
+        lock = None
     try:
         if not (os.path.isdir(warm) and not os.path.islink(warm) and has_names(warm)):
             return False
         for folder in folders:
             copy_into(warm, folder)
     finally:
-        os.close(lock)
+        if lock is not None:
+            os.close(lock)
     return has_names(folders[0])
 
 
