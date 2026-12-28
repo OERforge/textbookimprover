@@ -6357,6 +6357,93 @@ def check_sandbox_kept():
     ]
 
 
+def check_sandbox_inside_shown():
+    """A run believes the variable that says it's inside bubblewrap only
+    where the first process of its namespace is bubblewrap
+    (lib/sandbox.py's inside). It went by its own process number, three
+    or lower, which the first programs of a container have too: with the
+    variable set there, a run took itself for sandboxed and made no
+    sandbox."""
+    import sandbox
+
+    def asked(first, number, ask):
+        """What ask says with the variable set to bwrap, the first process
+        called first, and this process numbered number."""
+        kept = (os.environ.get(sandbox.INSIDE), sandbox._first_process, os.getpid)
+        os.environ[sandbox.INSIDE] = "bwrap"
+        sandbox._first_process = lambda: first
+        os.getpid = lambda: number
+        try:
+            return ask()
+        except sandbox.Unavailable as why:
+            return "refused: " + str(why)
+        finally:
+            os.getpid = kept[2]
+            sandbox._first_process = kept[1]
+            if kept[0] is None:
+                os.environ.pop(sandbox.INSIDE, None)
+            else:
+                os.environ[sandbox.INSIDE] = kept[0]
+    low = [asked(first, number, sandbox.inside)
+           for first in ("python3", "sh", "systemd", "docker-init", None)
+           for number in (1, 2, 3)]
+    believed = [asked("bwrap", number, sandbox.inside) for number in (2, 3, 4711)]
+    programs = [asked(first, 60, sandbox.within) for first in ("bwrap", "sh", None)]
+    # As the first program of a process namespace that isn't bubblewrap's,
+    # and as a program inside bubblewrap's own.
+    lines = ("import os, sys\n"
+             f"sys.path.insert(0, {os.path.join(ROOT, 'lib')!r})\n"
+             "import sandbox\n"
+             "try:\n"
+             "    print('ASKED', os.getpid(), sandbox.inside(), sandbox.within())\n"
+             "except sandbox.Unavailable as why:\n"
+             "    print('ASKED', os.getpid(), 'refused:', why, sandbox.within())\n")
+    environment = dict(os.environ, **{sandbox.INSIDE: "bwrap"})
+
+    def said(command):
+        try:
+            done = subprocess.run(command + [sys.executable, "-c", lines], env=environment,
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                  timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        found = [line for line in done.stdout.splitlines() if line.startswith("ASKED ")]
+        return found[0] if found else None
+    first = None
+    if shutil.which("unshare"):
+        own = ["unshare", "--pid", "--fork", "--mount-proc"]
+        first = said(own) if os.geteuid() == 0 else None
+        first = first or said(own[:1] + ["--user", "--map-root-user"] + own[1:])
+    wrapped = said([shutil.which("bwrap"), "--unshare-all", "--die-with-parent", "--ro-bind",
+                    "/", "/", "--proc", "/proc", "--dev", "/dev"]) \
+        if sandbox.available()[0] == "bwrap" else None
+
+    def fail(message):
+        raise AssertionError(message)
+    checks = [
+        ("with the variable set to bwrap, a run whose process number is 1, 2, or 3 is "
+         "refused where the first process isn't bubblewrap, or can't be asked",
+         lambda: len(low) == 15 and all(
+             got == f"refused: {sandbox.INSIDE} says the run is inside bwrap, and it isn't"
+             for got in low) or fail(repr(low))),
+        ("where the first process is bubblewrap it's believed, whatever its own number, "
+         "and a program started inside is believed by the same sign and no other",
+         lambda: believed == ["bwrap"] * 3 and programs == ["bwrap", None, None]
+         or fail(repr((believed, programs)))),
+    ]
+    checks.append(
+        ("as the first program of a process namespace of its own, as a container's is, a "
+         "run with the variable set is refused"
+         + ("" if first else "  (skipped: no process namespace could be made here)"),
+         lambda: first is None or first.split()[1] == "1" and "refused:" in first
+         and first.split()[-1] == "None" or fail(first)))
+    checks.append(
+        ("inside bubblewrap itself the run is believed, and a program is"
+         + ("" if wrapped else "  (skipped: bubblewrap doesn't work here)"),
+         lambda: wrapped is None or wrapped.split()[2:] == ["bwrap", "bwrap"] or fail(wrapped)))
+    return checks
+
+
 def check_sandbox_proc():
     """lib/sandbox.py under Landlock, which shows a run /proc whole: a
     program the run starts (narrow_started) and a program run apart
@@ -39184,6 +39271,8 @@ GROUPS = [
      "outright",
      check_sandbox_kept),
     ("a program run apart under Landlock, ended with what it started", check_apart_kept),
+    ("lib/sandbox.py, a run inside bubblewrap known by the namespace's first process",
+     check_sandbox_inside_shown),
     ("lib/sandbox.py, /proc under Landlock, kept from what a run starts",
      check_sandbox_proc),
     ("lib/people.py, the people and organizations a book's settings name", check_people),

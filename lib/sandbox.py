@@ -200,14 +200,31 @@ def landlock_warning(why, what="this run is sandboxed", browser=True):
             "WSL's own among them. bubblewrap does better (sudo apt install bubblewrap).")
 
 
+def _first_process():
+    """What the first process here is called (/proc/1/comm), or None where
+    that can't be read: bwrap in bubblewrap's process namespace, whose
+    first process bubblewrap is."""
+    try:
+        with open("/proc/1/comm", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return None
+
+
 def inside():
     """The sandbox this run is in, or None: what INSIDE says, believed only
-    where it shows (bubblewrap's new process numbers, Landlock's refusal to
-    list /). A run that says it's inside and isn't raises Unavailable."""
+    where it shows (in bubblewrap's process namespace the first process is
+    bubblewrap; under Landlock, / can't be listed). A run that says it's
+    inside and isn't raises Unavailable. bubblewrap was once known by the
+    run's own low process number, which a container's first programs have
+    as well: with INSIDE set to bwrap there, by whatever starts the job,
+    a run took itself for sandboxed and built with no sandbox and no word
+    of it (measured, 2026-12-26). The name reads like a setting, and
+    isn't one."""
     kind = os.environ.get(INSIDE)
     if not kind:
         return None
-    if kind == "bwrap" and os.getpid() <= 3:
+    if kind == "bwrap" and _first_process() == "bwrap":
         return kind
     if kind == "landlock":
         try:
@@ -229,15 +246,11 @@ def within():
     started in, or None: what INSIDE says, believed only where it shows
     (in bubblewrap's process namespace its first process is bubblewrap;
     under Landlock, / can't be listed). inside() is the run's own test,
-    made where the run is the namespace's first process or near it."""
+    by the same signs, which raises where INSIDE says what isn't so."""
     kind = os.environ.get(INSIDE)
     if kind == "bwrap":
-        try:
-            with open("/proc/1/comm", encoding="utf-8") as fh:
-                if fh.read().strip() == "bwrap":
-                    return kind
-        except OSError:
-            pass
+        if _first_process() == "bwrap":
+            return kind
     elif kind == "landlock":
         try:
             os.listdir("/")
