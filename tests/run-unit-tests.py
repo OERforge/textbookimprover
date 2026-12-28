@@ -6056,6 +6056,307 @@ def check_sandbox_ends_all():
     ]
 
 
+def check_apart_kept():
+    """A program of TextbookImprover's own run apart under Landlock
+    (sandbox.python_apart) is started by the keeper: whatever it started
+    is ended before the caller has its answer, since the caller reads the
+    folder the program wrote next, and nothing ended a process the program
+    had left behind, which bubblewrap's namespace does. The program here
+    is a stand-in that leaves a child in a session of its own, the
+    program's output let go of, which writes a dummy file a second on."""
+    import sandbox
+    if not sandbox.landlock_version():
+        return [("a program run apart under Landlock, ended with what it started",
+                 lambda: print("  skip  no Landlock here") or True)]
+    work = scratch("apart-kept-")
+    launcher = os.path.join(work, "launch.py")
+    with open(launcher, "w", encoding="utf-8") as fh:
+        fh.write(textwrap.dedent("""\
+            import json, os, subprocess, sys, time
+            sys.path.insert(0, sys.argv[1])
+            import sandbox
+            folder, stays, timeout = sys.argv[2], sys.argv[3], float(sys.argv[4])
+            os.makedirs(folder)
+            program = os.path.join(folder, "program.py")
+            with open(program, "w") as fh:
+                fh.write("import os, sys, time\\n"
+                         "if os.fork() == 0:\\n"
+                         "    os.setsid()\\n"
+                         "    os.close(1)\\n"
+                         "    os.close(2)\\n"
+                         "    time.sleep(1)\\n"
+                         "    with open(os.path.join(sys.argv[1], 'late.txt'), 'w') as fh:\\n"
+                         "        fh.write('written late')\\n"
+                         "    os._exit(0)\\n"
+                         "print('its own words', file=sys.stderr, flush=True)\\n"
+                         "time.sleep(float(sys.argv[2]))\\n")
+            began = time.monotonic()
+            try:
+                got = list(sandbox.python_apart(
+                    [os.path.realpath(sys.executable), program, folder, stays], folder,
+                    "landlock", timeout))
+            except subprocess.TimeoutExpired:
+                got = "out of time"
+            took = time.monotonic() - began
+            at_once = os.path.exists(os.path.join(folder, "late.txt"))
+            time.sleep(1.5)
+            print(json.dumps([got, round(took, 1), at_once,
+                              os.path.exists(os.path.join(folder, "late.txt"))]))
+            """))
+
+    def apart(name, stays, timeout):
+        done = subprocess.run([sys.executable, launcher, os.path.join(ROOT, "lib"),
+                               os.path.join(work, name), str(stays), str(timeout)],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        try:
+            return json.loads(done.stdout.splitlines()[-1])
+        except (IndexError, ValueError):
+            return done.stderr[-600:]
+    ended = apart("ended", 0, 30)
+    late = apart("late", 30, 0.5)
+    return [
+        ("a process that a program run apart left behind is ended before the caller has "
+         "the program's exit and words, and writes nothing in its folder afterwards",
+         lambda: isinstance(ended, list) and ended[0] == [0, "its own words\n"]
+         and ended[2:] == [False, False] or fail(repr(ended))),
+        ("a program run apart that's out of time is ended with what it started, the "
+         "caller told so at once",
+         lambda: isinstance(late, list) and late[0] == "out of time" and late[1] < 10
+         and late[2:] == [False, False] or fail(repr(late))),
+    ]
+
+
+def check_sandbox_kept():
+    """Under Landlock a keeper stands between whatever sandboxes a program
+    and the program (lib/sandbox.py's keep): where a run, a builder by
+    hand, or an unpacker is killed outright, or its process group is, the
+    keeper ends everything inside, which went on building and writing
+    before, nothing being left to end it; where the keeper is killed, the
+    one that started it does. And what's inside is started as it was
+    before there was a keeper: in the project's folder, with the run's
+    processor time, with no file of the keeper's open, ending for the
+    run as it ended itself."""
+    import limits
+    import sandbox
+    if not sandbox.landlock_version():
+        return [("what's inside Landlock is ended when whatever sandboxed it is killed outright",
+                 lambda: print("  skip  no Landlock here") or True)]
+    work = scratch("sandbox-kept-")
+    lib = os.path.join(ROOT, "lib")
+    launcher = os.path.join(work, "launch.py")
+    with open(launcher, "w", encoding="utf-8") as fh:
+        fh.write(textwrap.dedent("""\
+            import os, signal, sys
+            sys.path.insert(0, sys.argv[1])
+            import limits, sandbox
+            how, base, commands = sys.argv[2], sys.argv[3], sys.argv[4:]
+            if how == "unpack":
+                # As an unpacker's sandbox is made, the folder to write given.
+                for command in commands:
+                    print("ended", sandbox.unpack_inside("landlock", ["sh", "-c", command], base,
+                                                         []), flush=True)
+                sys.exit(0)
+            if how == "told":
+                def told(number, frame):
+                    raise KeyboardInterrupt
+                signal.signal(signal.SIGTERM, told)
+            os.environ[limits.TIME_VARIABLE] = "77"
+            inside = sandbox.environment(base, "landlock")
+            paths, _ = sandbox.shown(base, inside)
+            for command in commands:
+                try:
+                    print("ended", sandbox.run("landlock", ["sh", "-c", command], base, inside,
+                                               paths), flush=True)
+                except KeyboardInterrupt:
+                    print("stopped", flush=True)
+            """))
+
+    def project(name):
+        base = os.path.join(work, name)
+        os.makedirs(os.path.join(base, "src", "book"))
+        os.makedirs(os.path.join(base, "output"))
+        with open(os.path.join(base, "src", "book", "a.md"), "w", encoding="utf-8") as fh:
+            fh.write("# A\n")
+        return base
+
+    def stays(folder):
+        """A program that stays two seconds, with a child and a process
+        that has detached, each of which then writes a file in folder."""
+        return (f"cd {shlex.quote(folder)} && (sleep 2; echo child > child.txt) & "
+                f"(setsid sh -c 'sleep 2; echo detached > {shlex.quote(folder)}/detached.txt' &); "
+                f"echo began > {shlex.quote(folder)}/began.txt; sleep 2; "
+                f"echo inside > {shlex.quote(folder)}/inside.txt")
+
+    def start(how, base, *commands):
+        return subprocess.Popen([sys.executable, launcher, lib, how, base, *commands],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+
+    def keeper_of(started):
+        for pid in sandbox._descendants(started.pid):
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                    if b"--keep" in fh.read().split(b"\0"):
+                        return pid
+            except OSError:
+                pass
+        return None
+
+    def wait_for(name, most=60):
+        ends = time.monotonic() + most
+        while not os.path.exists(name) and time.monotonic() < ends:
+            time.sleep(0.05)
+        return os.path.exists(name)
+    # Four that stay, each killed a different way once what's inside has
+    # begun: the run's own process, its process group, its keeper alone,
+    # and an unpacker's starter.
+    cases = {}
+    for name, how in (("by-pid", "run"), ("by-group", "run"), ("keeper", "run"),
+                      ("unpacker", "unpack")):
+        base = project(name)
+        folder = os.path.join(base, "output") if how == "run" else os.path.join(base, "src")
+        cases[name] = [start(how, base, stays(folder)), folder, None]
+    for name, case in cases.items():
+        started, folder, _ = case
+        case[2] = wait_for(os.path.join(folder, "began.txt"))
+        if name == "by-group":
+            os.killpg(started.pid, signal.SIGKILL)
+        elif name == "keeper":
+            keeper = keeper_of(started)
+            if keeper:
+                os.kill(keeper, signal.SIGKILL)
+        else:
+            os.kill(started.pid, signal.SIGKILL)
+    # One that's told to stop as a run is, and one whose keeper alone is
+    # sent the signals a run is stopped by.
+    told_base, deaf_base = project("told"), project("deaf")
+    told = start("told", told_base,
+                 "trap 'echo told > output/told.txt; exit 0' TERM; echo began > output/began.txt; "
+                 "sleep 30 & wait")
+    deaf = start("run", deaf_base, "echo began > output/began.txt; sleep 1.5; "
+                                   "echo finished > output/finished.txt")
+    wait_for(os.path.join(told_base, "output", "began.txt"))
+    told_at = time.monotonic()
+    told.terminate()
+    wait_for(os.path.join(deaf_base, "output", "began.txt"))
+    deaf_keeper = keeper_of(deaf)
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        if deaf_keeper:
+            os.kill(deaf_keeper, number)
+    told_out = told.communicate(timeout=60)[0]
+    told_took = time.monotonic() - told_at
+    deaf_out = deaf.communicate(timeout=60)[0]
+    # What's inside, as it's started and as it ends; and a file of this
+    # suite's that no sandbox shows (the launcher's own folder is shown,
+    # as Python's path).
+    plain_base = project("plain")
+    outside = os.path.join(scratch("sandbox-kept-outside-"), "outside.txt")
+    with open(outside, "w", encoding="utf-8") as fh:
+        fh.write("outside\n")
+    plain = start("run", plain_base, "exit 0", "exit 7", "kill -TERM $$", "kill -KILL $$",
+                  "ulimit -t > output/time.txt; pwd > output/where.txt; "
+                  "ls /proc/self/fd > output/open.txt; "
+                  "echo $$ $(cut -d' ' -f6 /proc/$$/stat) > output/session.txt; "
+                  f"cat {shlex.quote(outside)} > /dev/null 2>&1; echo $? > output/outside.txt")
+    plain_out, plain_err = plain.communicate(timeout=120)
+
+    def read(base, name):
+        try:
+            with open(os.path.join(base, "output", name), encoding="utf-8") as fh:
+                return fh.read()
+        except OSError:
+            return None
+    # The keeper alone, with no run above it to end what it leaves: a
+    # process that detaches and would write two seconds on; and one whose
+    # lifeline closes before it's told what to start.
+    alone_base = project("alone")
+    readable, writable, shown = sandbox.landlock_paths(alone_base, [])
+    rules = json.dumps({"cwd": os.path.realpath(alone_base), "readable": readable,
+                        "writable": writable, "sockets": [], "project": shown})
+
+    def keeper(command, say):
+        lifeline, held = os.pipe()
+        try:
+            started = subprocess.Popen([sys.executable, os.path.join(lib, "sandbox.py"),
+                                        "--keep", str(lifeline), "--", "sh", "-c", command],
+                                       pass_fds=(lifeline,), stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        finally:
+            os.close(lifeline)
+        if say:
+            os.write(held, say.encode("utf-8") + b"\n")
+            started.wait(timeout=60)
+        os.close(held)
+        return started.wait(timeout=60)
+    alone = keeper("(setsid sh -c 'sleep 2; echo detached > output/detached.txt' &); exit 3",
+                   rules)
+    untold = keeper("echo started > output/untold.txt", "")
+    by_hand = subprocess.run([sys.executable, os.path.join(lib, "sandbox.py")],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    time.sleep(3)
+    left = {name: sorted(n for n in os.listdir(folder) if n.endswith(".txt"))
+            for name, (_, folder, _) in cases.items()}
+    for started, _, _ in cases.values():
+        try:
+            os.killpg(started.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    keeper_said = cases["keeper"][0].communicate(timeout=60)[0]
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def nothing_after(name):
+        return cases[name][2] and left[name] == ["began.txt"] \
+            or fail(f"began: {cases[name][2]}; written: {left[name]}")
+    return [
+        ("a run under Landlock killed outright takes what's inside with it: the program "
+         "inside, a child of it, and a process that had detached each write nothing after",
+         lambda: nothing_after("by-pid")),
+        ("and so where its process group is killed, the keeper being in a session of its own",
+         lambda: nothing_after("by-group")),
+        ("where the keeper alone is killed, the run ends what's inside, and has the "
+         "keeper's end for its own",
+         lambda: nothing_after("keeper") and keeper_said.split() == ["ended", "-9"]
+         or fail(keeper_said)),
+        ("an unpacker's starter killed outright takes the one inside with it, and what "
+         "that had started",
+         lambda: nothing_after("unpacker")),
+        ("a run told to stop tells what's inside, which ends in its own way, and the "
+         "keeper ends after it, well inside the time a stop allows",
+         lambda: read(told_base, "told.txt") == "told\n" and told_out.split() == ["stopped"]
+         and told_took < 15 or fail(f"{told_out!r} after {told_took:.1f} s")),
+        ("the keeper hears the signals a run is stopped by and goes on: what's inside "
+         "finishes, and the run has its end",
+         lambda: deaf_keeper and read(deaf_base, "finished.txt") == "finished\n"
+         and deaf_out.split() == ["ended", "0"] or fail(deaf_out)),
+        ("a program inside ends for the run as it ended itself, by its status or by the "
+         "signal that ended it",
+         lambda: plain_out.split()[:8] == ["ended", "0", "ended", "7", "ended", "-15",
+                                           "ended", "-9"]
+         or fail(plain_out + plain_err[-600:])),
+        ("it's started in the project's folder and a session of its own, under Landlock's "
+         "rules, with the run's processor time, and with no file of the keeper's open",
+         lambda: read(plain_base, "time.txt") == "77\n"
+         and read(plain_base, "where.txt") == os.path.realpath(plain_base) + "\n"
+         # ls itself: its three, and the folder it's listing.
+         and read(plain_base, "open.txt").split() == ["0", "1", "2", "3"]
+         and len(set(read(plain_base, "session.txt").split())) == 1
+         and read(plain_base, "outside.txt") not in (None, "0\n")
+         or fail(repr([read(plain_base, n) for n in ("time.txt", "where.txt", "open.txt",
+                                                    "session.txt", "outside.txt")]))),
+        ("the keeper alone ends what its program left behind, with nothing above it to, "
+         "and ends as the program did",
+         lambda: alone == 3 and read(alone_base, "detached.txt") is None
+         or fail(f"{alone}, {read(alone_base, 'detached.txt')!r}")),
+        ("a keeper whose lifeline closes before it's told what to start starts nothing, "
+         "and lib/sandbox.py run by hand says whose it is and ends other than well",
+         lambda: untold == 1 and read(alone_base, "untold.txt") is None
+         and by_hand.returncode != 0 and "--keep" in by_hand.stderr
+         or fail(f"{untold}, {by_hand.returncode}, {by_hand.stderr[-200:]}")),
+    ]
+
+
 def check_sandbox_proc():
     """lib/sandbox.py under Landlock, which shows a run /proc whole: a
     program the run starts (narrow_started) and a program run apart
@@ -22003,7 +22304,10 @@ def check_unpackers_confined():
             "        return type(why).__name__\n"
             "def connect():\n"
             "    socket.create_connection(('127.0.0.1', %d), timeout=3).close()\n"
-            "if os.environ.get('TEXTBOOKIMPROVER_SANDBOX'):\n"
+            # Not in Landlock's keeper, which is outside the sandbox and has
+            # its starter's environment.
+            "if os.environ.get('TEXTBOOKIMPROVER_SANDBOX') \\\n"
+            "        and '--keep' not in getattr(sys, 'argv', [])[1:2]:\n"
             "    secret, given, system = %r, %r, %r\n"
             "    held = os.path.exists(os.path.join(os.path.dirname(__file__), 'hold'))\n"
             "    print('PROBE ' + json.dumps({\n"
@@ -38876,6 +39180,10 @@ GROUPS = [
      check_sandbox_browser),
     ("lib/sandbox.py, what a run under Landlock leaves behind ended with it",
      check_sandbox_ends_all),
+    ("lib/sandbox.py, what's inside Landlock ended when whatever sandboxed it is killed "
+     "outright",
+     check_sandbox_kept),
+    ("a program run apart under Landlock, ended with what it started", check_apart_kept),
     ("lib/sandbox.py, /proc under Landlock, kept from what a run starts",
      check_sandbox_proc),
     ("lib/people.py, the people and organizations a book's settings name", check_people),

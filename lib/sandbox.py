@@ -1129,9 +1129,12 @@ def python_apart(command, work, kind, timeout, also=()):
     TMPDIR in work and python_path() as PYTHONPATH. also: files or
     folders it reads where they are, shown read-only by apart_shown's
     rules. Under Landlock it's shown no /proc, which it doesn't read, and
-    where it would see every other process's command line, and it ends
-    with this process, however that ends (_end_with_parent). Raises subprocess.TimeoutExpired after
-    timeout seconds; its limits are the caller's own, which it inherits."""
+    where it would see every other process's command line, and it's
+    started by the keeper (_said_kept), as bubblewrap's namespace has it:
+    it ends with this process, however that ends, and whatever it started
+    is ended before this returns, so that what it left in work is all
+    there will be. Raises subprocess.TimeoutExpired after timeout
+    seconds; its limits are the caller's own, which it inherits."""
     home = os.path.join(work, "home")
     os.makedirs(home, exist_ok=True)
     env = dict(kept_environment(), HOME=home, TMPDIR=home, PYTHONPATH=python_path())
@@ -1142,11 +1145,8 @@ def python_apart(command, work, kind, timeout, also=()):
     read = ["/usr", "/dev/urandom", "/dev/random"] \
         + [os.path.join(os.sep, n) for n in TOP_SYSTEM] + etc_shown() + shown
     writable = [os.path.realpath(work), "/dev/null"]
-    process = subprocess.run(
-        command, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        start_new_session=True, timeout=timeout,
-        preexec_fn=lambda: (_end_with_parent(), landlock_restrict(read, writable)))
-    return process.returncode, process.stderr
+    return _said_kept(command, env, {"cwd": work, "readable": read, "writable": writable},
+                      timeout)
 
 
 # What of /etc names are looked up by, beside etc_shown's nsswitch.conf:
@@ -1355,19 +1355,6 @@ def build_by_hand(base, script, arguments, args, paths=(), also=(), say=None, pa
 
 # -- an unpacker ---------------------------------------------------------------
 
-PR_SET_PDEATHSIG = 1
-
-
-def _end_with_parent():
-    """In a child, before its program starts (a preexec_fn): have the
-    kernel kill it when the process that started it ends, however that
-    ends, as bubblewrap's --die-with-parent has it. Under Landlock the
-    unpacker inside is this process's own child in a session of its own,
-    and one whose starter was killed outright went on writing the part's
-    sources with nothing waiting for it."""
-    ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
-
-
 def unpacker_shown(given, also=(), home=None):
     """(paths, left) for an unpacker started again inside its sandbox
     (unpack_inside): the real paths it's shown read-only besides /usr and
@@ -1428,8 +1415,8 @@ def unpack_inside(kind, command, out, paths, named=(), variables=None):
     into the terminal and a Ctrl-C there reaches this process alone,
     which stops what it started; under Landlock what the unpacker leaves
     behind is ended with it. Where this process is killed outright, the
-    unpacker inside is too, by bubblewrap or by the kernel
-    (_end_with_parent)."""
+    unpacker inside is ended too, and whatever it started: by bubblewrap,
+    or under Landlock by the keeper (keep)."""
     import limits
     out = os.path.realpath(out) if out else None
     cwd = os.getcwd()
@@ -1491,22 +1478,10 @@ def unpack_inside(kind, command, out, paths, named=(), variables=None):
         writable = ([out] if out else []) + [scratch, "/dev/null", "/dev/zero", "/dev/full",
                                              "/dev/tty"]
         env[SHOWN_VARIABLE] = json.dumps(readable + writable)
-        before = set(_descendants(os.getpid()))
-        reaping = subreaper(True)
-        try:
-            process = subprocess.Popen(
-                command, env=env, start_new_session=True,
-                preexec_fn=lambda: (_end_with_parent(), landlock_restrict(readable, writable)))
-            try:
-                return process.wait()
-            except KeyboardInterrupt:
-                stop(process, kind)
-                raise
-            finally:
-                end_left(spare=before)
-        finally:
-            if reaping:
-                subreaper(False)
+        # By way of a keeper, as a run's is: an unpacker killed outright
+        # can end nothing, and the one inside went on writing the part's
+        # sources with nothing waiting for it.
+        return _wait_kept(kind, command, env, {"readable": readable, "writable": writable})
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -1546,30 +1521,186 @@ def run(kind, command, base, environment_inside, paths, sockets=()):
         except KeyboardInterrupt:
             stop(process, kind)
             raise
-    # Under Landlock nothing ends what the run started once it has ended,
-    # where bubblewrap's process namespace does: this process takes in
-    # whatever the run leaves behind (a child subreaper), and ends all of
-    # it when the run ends, however it ends.
     readable, writable, project = landlock_paths(base, paths)
     environment_inside = dict(environment_inside,
                               **{SHOWN_VARIABLE: json.dumps(readable + writable + project)})
+    return _wait_kept(kind, command, environment_inside,
+                      {"cwd": root, "readable": readable, "writable": writable,
+                       "sockets": list(sockets), "project": project})
+
+
+def _wait_kept(kind, command, environment_inside, rules):
+    """Run command under Landlock's rules (landlock_restrict's arguments by
+    name, and cwd) and wait: its exit code. Under Landlock nothing ends
+    what a program started once the program has ended, where bubblewrap's
+    process namespace does, so two processes take in whatever is left
+    behind (child subreapers) and end all of it. The keeper (keep), which
+    starts the command, ends it when the command ends or when this
+    process is gone, killed outright among the ways; and this process
+    ends what's left when the keeper has ended, however that ended, so
+    killing either one alone leaves nothing going."""
     before = set(_descendants(os.getpid()))
     reaping = subreaper(True)
     try:
-        process = subprocess.Popen(command, cwd=root, env=environment_inside,
-                                   start_new_session=True,
-                                   preexec_fn=lambda: landlock_restrict(readable, writable,
-                                                                        sockets, project))
+        process, held = _kept(command, dict(rules, environment=environment_inside))
         try:
             return process.wait()
         except KeyboardInterrupt:
             stop(process, kind)
             raise
         finally:
+            os.close(held)
             end_left(spare=before)
     finally:
         if reaping:
             subreaper(False)
+
+
+def _said_kept(command, environment_inside, rules, timeout):
+    """As _wait_kept, for a program whose words are wanted and whose time
+    is counted (python_apart): (its exit code, what it wrote to its
+    standard error), its standard input empty. Raises
+    subprocess.TimeoutExpired after timeout seconds. However it's left,
+    the keeper and everything the program started are ended before this
+    returns: the caller reads the folder the program wrote next, and a
+    process the program had left behind wrote there a second after the
+    caller had its answer (measured with a stand-in, 2026-12-28)."""
+    before = set(_descendants(os.getpid()))
+    reaping = subreaper(True)
+    try:
+        process, held = _kept(command, dict(rules, environment=environment_inside),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True)
+        try:
+            said = process.communicate(timeout=timeout)[1]
+            return process.returncode, said
+        except BaseException:
+            # Out of time, or told to stop: the keeper killed, what it
+            # kept is this process's to end, and then nothing holds the
+            # keeper's output open.
+            process.kill()
+            os.close(held)
+            held = None
+            end_left(spare=before)
+            process.communicate()
+            raise
+        finally:
+            if held is not None:
+                os.close(held)
+            end_left(spare=before)
+    finally:
+        if reaping:
+            subreaper(False)
+
+
+def _kept(command, rules, **started):
+    """Start the keeper of command (keep), in a session of its own and
+    with this process's own environment, being outside the sandbox as
+    this is: its process, and the writing end of its lifeline, to be
+    closed once the keeper has been waited for; started is Popen's, for
+    the keeper's standard streams, which what's inside has too. The
+    rules, the environment for what's inside among them, are sent down
+    the lifeline as one line of JSON, and nothing more is: that end
+    closes when this process ends, however it ends, which is all the
+    keeper waits to hear of it."""
+    lifeline, held = os.pipe()
+    try:
+        process = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--keep",
+                                    str(lifeline), "--"] + list(command),
+                                   start_new_session=True, pass_fds=(lifeline,), **started)
+    except BaseException:
+        os.close(held)
+        raise
+    finally:
+        os.close(lifeline)
+    said = json.dumps(rules).encode("utf-8") + b"\n"
+    try:
+        while said:
+            said = said[os.write(held, said):]
+    except OSError:
+        pass                # the keeper has ended already, and its exit says so
+    return process, held
+
+
+def keep(lifeline, command):
+    """The keeper of what runs under Landlock: a process of its own
+    between the one that sandboxes (a run, a builder or an unpacker run
+    by hand) and the command inside, started as python3 lib/sandbox.py
+    --keep. It reads Landlock's rules from lifeline, starts command under
+    them, with the environment they give, in a session of its own, takes
+    in whatever the command leaves behind (a child subreaper), and ends
+    all of it, killed, once the command has ended or the lifeline has
+    closed, which it does when the process that holds its other end is
+    gone. A run killed outright can end nothing itself, and what it had
+    started went on building and writing output/ (measured, 2026-12-28:
+    the program inside, a child of it, and a process that had detached
+    each wrote a file seven seconds after the run's process, or its
+    process group, was killed), where bubblewrap's --die-with-parent ends
+    everything in its namespace. So this process is in a session of its
+    own, where a signal to the run's process group doesn't reach it, and
+    hears the signals a run is stopped by without ending: stop tells the
+    command, and waits for this to end after it. It gives each program it
+    starts the run's processor time, as the run's own Popen did
+    (limits.limit_started), and ends as the command did, by the same
+    signal where a signal ended it. Never returns."""
+    import select
+    import threading
+    import limits
+    heard = []
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, lambda number, _frame: heard.append(number))
+    said = b""
+    while not said.endswith(b"\n"):
+        piece = os.read(lifeline, 65536)
+        if not piece:
+            os._exit(1)     # gone before it said what to start
+        said += piece
+    rules = json.loads(said)
+    environment = rules.get("environment")
+    try:
+        seconds = int((os.environ if environment is None else environment)
+                      .get(limits.TIME_VARIABLE, ""))
+    except ValueError:
+        seconds = 0
+    if seconds > 0:
+        limits.limit_started(seconds)
+    subreaper(True)
+    if heard:
+        os._exit(128 + heard[0])    # told to stop before anything was started
+    try:
+        process = subprocess.Popen(
+            command, cwd=rules.get("cwd"), env=environment, start_new_session=True,
+            preexec_fn=lambda: landlock_restrict(rules["readable"], rules["writable"],
+                                                 rules.get("sockets", ()),
+                                                 rules.get("project", ())))
+    except (OSError, subprocess.SubprocessError) as error:
+        os.write(2, f"ERROR: nothing was started in the sandbox: {error}\n".encode("utf-8"))
+        os._exit(127)
+    ended, end = os.pipe()
+
+    def wait():
+        process.wait()
+        os.write(end, b".")
+    threading.Thread(target=wait, daemon=True).start()
+    while True:
+        ready, _, _ = select.select([lifeline, ended], [], [])
+        if ended in ready:
+            break
+        if not os.read(lifeline, 65536):
+            # The process that sandboxes is gone, and nothing waits for
+            # what's inside: all of it is ended here.
+            end_left()
+            os._exit(1)
+    end_left()
+    code = process.returncode
+    if code < 0:
+        try:
+            signal.signal(-code, signal.SIG_DFL)
+        except (OSError, ValueError):
+            pass
+        os.kill(os.getpid(), -code)
+        os._exit(128 - code)
+    os._exit(code)
 
 
 PR_SET_CHILD_SUBREAPER = 36
@@ -1618,19 +1749,15 @@ def stop(process, kind, grace=30):
     processes but bubblewrap's own, the run inside then ending what it
     started, as a run told alone to end does), wait for it up to grace
     seconds, and then kill it, bubblewrap taking every process in its
-    namespace with it."""
+    namespace with it. Under Landlock process is the keeper, which ends
+    when the run inside has; killed, it leaves what it kept to whoever
+    called this, which ends it (end_left)."""
     for pid in _descendants(process.pid):
         try:
             with open(f"/proc/{pid}/comm", encoding="utf-8") as fh:
                 if fh.read().strip() == "bwrap":
                     continue
             os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
-    if kind != "bwrap":
-        # Landlock's child is the run itself.
-        try:
-            process.terminate()
         except OSError:
             pass
     try:
@@ -1662,3 +1789,9 @@ def _descendants(root):
             out.append(child)
             todo.append(child)
     return out
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--keep"] and sys.argv[3:4] == ["--"] and sys.argv[2].isdigit():
+        keep(int(sys.argv[2]), sys.argv[4:])
+    sys.exit("sandbox.py is run by what sandboxes a program under Landlock; --keep is its own.")
