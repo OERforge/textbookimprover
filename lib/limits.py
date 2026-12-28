@@ -58,7 +58,10 @@ Memory is limited for the run itself, so every program it starts, inside
 the sandbox or not, inherits it; processor time only for the programs it
 starts, not for TextbookImprover's own Python (convert.py, build-pdf.py,
 and the other scripts a run starts), which a limit set low for a big book
-would otherwise stop with no word and no build record. RLIMIT_DATA for
+would otherwise stop with no word and no build record. An unpacker is the
+exception (hold_own_time): it reads what may be anyone's, as Pandoc and
+LaTeX do, its work is one part's and not a book's whole run, and where it
+stops it says so and takes out what it had begun. RLIMIT_DATA for
 memory, which counts what a
 program writes and not the address space it reserves (GHC's runtime, the
 JVM, and Chromium's V8 reserve far more than they use, and RLIMIT_AS would
@@ -502,18 +505,21 @@ class Limits:
         return ""
 
 
-def add_options(parser):
+def add_options(parser, own_time=False):
     """--max-memory, --max-time, --max-file-size, and --max-processes for a
     program a person runs by hand that a run starts too (by_hand), each
     None where it isn't given, in the words audit.py and the archives'
-    programs give theirs."""
+    programs give theirs. own_time: the program holds itself to the time
+    as well (hold_own_time), as an unpacker does, and its help says so."""
     parser.add_argument("--max-memory", metavar="SIZE",
                         help="the memory this program and each program it starts may use "
                              "(6G, 6000M; 0 for no limit); by default three quarters of the "
                              "machine's")
     parser.add_argument("--max-time", metavar="TIME",
-                        help="the processor time each program it starts may use (7200, 90m, "
-                             "2h; 0 for no limit); by default 2h")
+                        help=("the processor time this program and each program it starts "
+                              "may use" if own_time else
+                              "the processor time each program it starts may use")
+                        + " (7200, 90m, 2h; 0 for no limit); by default 2h")
     parser.add_argument("--max-file-size", metavar="SIZE",
                         help="the largest file each program it starts may write (8G, 500M; "
                              "0 for no limit); by default 8G")
@@ -547,12 +553,101 @@ def by_hand(args, by_run=False, inside=False, undone="Nothing was done."):
         raise SystemExit(2) from None
 
 
+class OutOfTime(BaseException):
+    """This process has used the processor time it holds itself to
+    (hold_own_time): the seconds. Not an Exception, so that a program's
+    handling of an error in what it reads doesn't take it for one and
+    go on, as with a person's Ctrl-C."""
+
+
+def time_said(seconds):
+    """seconds in words: 2 hours, 90 minutes, 45 seconds."""
+    for size, name in ((3600, "hour"), (60, "minute"), (1, "second")):
+        if seconds % size == 0:
+            count = seconds // size
+            return f"{count} {name}" + ("" if count == 1 else "s")
+    return f"{seconds} seconds"
+
+
+def _seconds(environ=None):
+    """The processor time a run gives each program (TIME_VARIABLE), in
+    seconds, or 0 where there's none."""
+    environ = os.environ if environ is None else environ
+    try:
+        return max(0, int(environ.get(TIME_VARIABLE, "")))
+    except ValueError:
+        return 0
+
+
+def hold_own_time(environ=None):
+    """Hold this process itself to the processor time a run gives each
+    program it starts (TIME_VARIABLE): for an unpacker where it does its
+    work, in its sandbox or without one. It's one of TextbookImprover's
+    own scripts, which are given no such limit, and it reads what may be
+    anyone's, so a file made to keep it busy kept it busy until someone
+    ended it. At the limit the kernel's signal raises OutOfTime, once,
+    which held says in a line; GRACE seconds on, the kernel kills a
+    process that hasn't ended, one that's in a library's own loop and
+    hears no signal, and whatever waited for it says so
+    (ended_by_signal). The seconds, or None where there's no limit or
+    none can be set."""
+    seconds = _seconds(environ)
+    if not seconds:
+        return None
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
+
+        def lowest(value, now):
+            return value if now == resource.RLIM_INFINITY else min(value, now)
+        hard = lowest(seconds + GRACE, hard)
+        resource.setrlimit(resource.RLIMIT_CPU, (min(lowest(seconds, soft), hard), hard))
+
+        def passed(_number, _frame):
+            # The kernel sends it again each second: once is enough, and
+            # what follows is the program's ending.
+            signal.signal(signal.SIGXCPU, signal.SIG_IGN)
+            raise OutOfTime(seconds)
+        signal.signal(signal.SIGXCPU, passed)
+    except (ImportError, AttributeError, OSError, ValueError):
+        return None
+    return seconds
+
+
+def ended_by_signal(code, who, environ=None):
+    """For the process that waited for an unpacker at work in its sandbox,
+    which ended with code (a signal's number below zero, or bubblewrap's
+    128 and the number): words to follow "Stopped: " where a signal ended
+    it, or None. SIGKILL is how the kernel ends a program GRACE seconds
+    past its processor time (hold_own_time), one that didn't hear the
+    signal at the limit, and how it ends one where memory runs out, and
+    nothing says which, so both are named. Not a person's Ctrl-C, which
+    whatever waited hears itself."""
+    number = -code if code < 0 else code - 128 if 128 < code <= 192 else 0
+    if not number or number == signal.SIGINT:
+        return None
+    try:
+        name = signal.Signals(number).name
+    except ValueError:
+        name = f"signal {number}"
+    seconds = _seconds(environ)
+    if number not in (signal.SIGKILL, signal.SIGXCPU):
+        return f"{who} was ended by a signal ({name})"
+    return (f"{who} was killed ({name}). The kernel does that to a program that goes on past "
+            + (f"the processor time it may use, {time_said(seconds)} here (--max-time), and "
+               if seconds else "a limit it's held to, and ")
+            + "to one that takes the memory the machine has left")
+
+
 def reached(error):
     """What error has to do with a limit this process is held to, as words
     to follow "Stopped: ", or None where it's some other error: memory
     (MemoryError, which the limit on a program's memory raises, and a
-    machine that has none left), or the largest file a program may write
-    (EFBIG)."""
+    machine that has none left), the largest file a program may write
+    (EFBIG), or its own processor time (OutOfTime)."""
+    if isinstance(error, OutOfTime):
+        return (f"it used the {time_said(error.args[0])} of processor time a program may "
+                "use (--max-time)")
     if isinstance(error, MemoryError):
         return f"it ran out of memory{memory_said()}"
     if isinstance(error, OSError) and error.errno == errno.EFBIG:
@@ -580,7 +675,7 @@ def held(main, left="It isn't finished."):
     limit. Any other error is as it was."""
     try:
         return main()
-    except (MemoryError, OSError) as error:
+    except (MemoryError, OSError, OutOfTime) as error:
         why = reached(error)
         if why is None:
             raise

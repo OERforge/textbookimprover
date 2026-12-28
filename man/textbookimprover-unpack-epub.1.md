@@ -47,7 +47,7 @@ Run by itself, the program holds itself and the programs it starts to the limits
 
 - **--max-time** _TIME_
 
-  The processor time each program it starts may use (7200, 90m, 2h; 0 for no limit); by default 2h.
+  The processor time this program and each program it starts may use (7200, 90m, 2h; 0 for no limit); by default 2h.
 
 - **--max-file-size** _SIZE_
 

@@ -12587,6 +12587,186 @@ def check_warm_tex_closed():
     ]
 
 
+def check_unpackers_time():
+    """An unpacker is held to the processor time a program may use
+    (limits.hold_own_time), where it does its work: it reads what may be
+    anyone's, and as one of TextbookImprover's own scripts it had no such
+    limit, so a file made to keep it busy kept it busy until someone
+    ended it. A few lines on Python's path (a sitecustomize) keep the
+    EPUB unpacker busy once it has written something of the part, in a
+    loop that hears the limit's signal or in one that doesn't, and say at
+    the end what limit each unpacker had."""
+    import limits
+    import sandbox
+    import unpacking
+    kind, _ = sandbox.available()
+    work = scratch("unpackers-time-")
+    probe = os.path.join(work, "probe")
+    os.makedirs(probe)
+    small_epub(os.path.join(work, "book.epub"))
+    os.makedirs(os.path.join(work, "jekyll"))
+    with open(os.path.join(work, "jekyll", "index.md"), "w", encoding="utf-8") as fh:
+        fh.write("---\ntitle: One\n---\n\n# One\n\nDummy words.\n")
+    with open(os.path.join(probe, "sitecustomize.py"), "w", encoding="utf-8") as fh:
+        fh.write(
+            "import atexit, itertools, json, os, resource, sys\n"
+            "here = os.path.dirname(__file__)\n"
+            "def kept(name):\n"
+            "    try:\n"
+            "        with open(os.path.join(here, name)) as fh:\n"
+            "            return fh.read().strip()\n"
+            "    except OSError:\n"
+            "        return ''\n"
+            "mode, sources, argv = kept('mode'), kept('sources'), getattr(sys, 'argv', [])\n"
+            # Where the unpacking is done: inside (not Landlock's keeper,
+            # which is outside), or here with --no-sandbox.
+            "working = (os.environ.get('TEXTBOOKIMPROVER_SANDBOX') and '--keep' not in argv[1:2]\n"
+            "           or '--no-sandbox' in argv)\n"
+            "state = {'acted': False}\n"
+            "def busy(event, args):\n"
+            "    if event not in ('open', 'os.rename') or state['acted']:\n"
+            "        return\n"
+            "    try:\n"
+            "        if not os.listdir(sources):\n"
+            "            return\n"
+            "    except OSError:\n"
+            "        return\n"
+            "    state['acted'] = True\n"
+            "    if mode == 'heard':\n"
+            "        while True:\n"
+            "            pass\n"
+            "    sum(itertools.repeat(0))\n"
+            "if working and mode in ('heard', 'unheard'):\n"
+            # The wait past the limit, a minute, is a second here.
+            "    sys.path.insert(0, %r)\n"
+            "    import limits\n"
+            "    limits.GRACE = 1\n"
+            "    sys.addaudithook(busy)\n"
+            "elif working:\n"
+            "    atexit.register(lambda: print('TIME ' + json.dumps(resource.getrlimit(\n"
+            "        resource.RLIMIT_CPU)), file=sys.stderr, flush=True))\n"
+            % os.path.join(ROOT, "lib"))
+    environment = {name: value for name, value in os.environ.items()
+                   if name not in (limits.TIME_VARIABLE, "GHCRTS", sandbox.INSIDE)}
+    environment["PYTHONPATH"] = os.pathsep.join(
+        [probe] + [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p])
+
+    def tool(name, mode, out, *arguments, env=None):
+        for kept, value in (("mode", mode), ("sources", os.path.join(work, out, "src", "book"))):
+            with open(os.path.join(probe, kept), "w", encoding="utf-8") as fh:
+                fh.write(value + "\n")
+        began = time.monotonic()
+        # A minute at most: an unpacker with no limit, kept busy, would hold
+        # the suite, where it's to fail a check. Killed, it takes the one
+        # inside with it.
+        try:
+            done = subprocess.run([sys.executable, os.path.join(ROOT, "bin", name + ".py"),
+                                   *arguments, "-o", out], cwd=work, env=env or environment,
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                  timeout=60)
+        except subprocess.TimeoutExpired:
+            done = subprocess.CompletedProcess([], "went on", "", "went on, and was killed")
+        sources = os.path.join(work, out, "src", "book")
+        return {"code": done.returncode, "said": done.stderr,
+                "left": sorted(os.listdir(sources)) if os.path.isdir(sources) else None,
+                "took": time.monotonic() - began,
+                "time": [json.loads(line[5:]) for line in done.stderr.splitlines()
+                         if line.startswith("TIME ")]}
+
+    heard_line = ("ERROR: Stopped: it used the 2 seconds of processor time a program may use "
+                  "(--max-time).")
+    unheard_line = ("ERROR: Stopped: the unpacker in its sandbox was killed (SIGKILL). The "
+                    "kernel does that to a program that goes on past the processor time it "
+                    "may use, 2 seconds here (--max-time), and to one that takes the memory "
+                    "the machine has left.")
+
+    def stopped(got, line):
+        return got["code"] == 1 and line in got["said"] and "emptied again" in got["said"] \
+            and "Traceback" not in got["said"] and not got["left"] and got["took"] < 60
+
+    run = dict(environment, **{limits.TIME_VARIABLE: "2"})
+    without = tool("unpack-epub", "heard", "without", "book.epub", "--max-time", "2",
+                   "--no-sandbox")
+    none_here = tool("unpack-epub", "", "none-here", "book.epub", "--max-time", "0",
+                     "--no-sandbox")
+    as_given = [limits.time_said(seconds) for seconds in (7200, 5400, 60, 45, 1, 3601)]
+    unlimited = [-1, -1]
+    checks = [
+        ("with --no-sandbox the unpacker is held to it where it is: stopped in a line, "
+         "what it wrote of the part taken out; and with --max-time 0 it has no such limit",
+         lambda: stopped(without, heard_line) and none_here["code"] == 0
+         and none_here["time"] == [unlimited] and none_here["left"]
+         or fail(repr((without, none_here)))),
+        ("the time is said in hours, minutes, or seconds, whichever it's a whole number of; "
+         "and the stop is no Exception, which an unpacker's handling of a page it can't "
+         "read would take for one and go on",
+         lambda: as_given == ["2 hours", "90 minutes", "1 minute", "45 seconds", "1 second",
+                              "3601 seconds"] and not issubclass(limits.OutOfTime, Exception)
+         or fail(repr(as_given))),
+        ("an unpacker's ending is said where a signal ended it, bubblewrap's code for one "
+         "too, with the time it may use where the signal is the kernel's for that; not a "
+         "Ctrl-C, and not an ending of its own",
+         lambda: [limits.ended_by_signal(code, "it", {limits.TIME_VARIABLE: "5"})
+                  for code in (0, 1, 2, 130, -signal.SIGINT, 200)] == [None] * 6
+         and all("5 seconds here (--max-time)" in limits.ended_by_signal(
+             code, "it", {limits.TIME_VARIABLE: "5"})
+             for code in (-signal.SIGKILL, 128 + signal.SIGKILL, -signal.SIGXCPU))
+         and limits.ended_by_signal(-signal.SIGKILL, "it", {}).startswith(
+             "it was killed (SIGKILL). The kernel does that to a program that goes on past a "
+             "limit it's held to")
+         and limits.ended_by_signal(128 + signal.SIGSEGV, "it", {limits.TIME_VARIABLE: "5"})
+         == "it was ended by a signal (SIGSEGV)" or fail("said otherwise")),
+        ("the parts an unpacker began are those whose folders hold something they didn't",
+         lambda: unpacking.holding(os.path.join(work, "none-here")) == {"book"}
+         and unpacking.holding(os.path.join(work, "nowhere")) == set()
+         or fail(repr(unpacking.holding(os.path.join(work, "none-here"))))),
+    ]
+    if kind is None:
+        return checks + [("an unpacker's time in its sandbox  (skipped: no sandbox can be "
+                          "had here)", lambda: True)]
+    # Another part's sources, there before: nobody's to empty.
+    for name in ("heard", "unheard"):
+        os.makedirs(os.path.join(work, name, "src", "other"))
+        with open(os.path.join(work, name, "src", "other", "kept.md"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("# Kept\n")
+
+    def kept(name):
+        return os.path.isfile(os.path.join(work, name, "src", "other", "kept.md"))
+    heard = tool("unpack-epub", "heard", "heard", "book.epub", "--max-time", "2")
+    unheard = tool("unpack-epub", "unheard", "unheard", "book.epub", "--max-time", "2")
+    as_run = tool("unpack-epub", "heard", "as-run", "book.epub", "--from-run", env=run)
+    run_unheard = tool("unpack-epub", "unheard", "run-unheard", "book.epub", "--from-run",
+                       env=run)
+    run_none = tool("unpack-epub", "", "run-none", "book.epub", "--from-run")
+    by_default = {
+        "epub": tool("unpack-epub", "", "of-epub", "book.epub"),
+        "cartridge": tool("unpack-cartridge", "", "of-cartridge", "gone.imscc"),
+        "site": tool("unpack-site", "", "of-site", "jekyll"),
+        "jekyll": tool("unpack-jekyll", "", "of-jekyll", "jekyll"),
+        "cnx": tool("unpack-cnx", "", "of-cnx", "gone-repository", "--offline")}
+    hours = [7200, 7200 + limits.GRACE]
+    return checks + [
+        ("in its sandbox, by hand, an unpacker kept busy past --max-time is stopped in a "
+         "line that says so, and what it wrote of the part is taken out, another part's "
+         "sources left",
+         lambda: stopped(heard, heard_line) and kept("heard") or fail(repr(heard))),
+        ("one that doesn't hear the signal is ended by the kernel a while on, and the "
+         "unpacker that started it says so and takes out what it wrote, another part's "
+         "sources left",
+         lambda: stopped(unheard, unheard_line) and kept("unheard") or fail(repr(unheard))),
+        ("as a run starts it, it's held to the time the run gives its programs, either "
+         "way; and to none where the run gives none",
+         lambda: stopped(as_run, heard_line) and stopped(run_unheard, unheard_line)
+         and run_none["code"] == 0 and run_none["time"] == [unlimited] and run_none["left"]
+         or fail(repr((as_run, run_unheard, run_none)))),
+        ("each of the five unpackers, by hand, has two hours and a minute more, inside",
+         lambda: all(got["time"] == [hours] for got in by_default.values())
+         or fail(repr({name: (got["time"], got["said"][-300:])
+                       for name, got in by_default.items()}))),
+    ]
+
+
 def check_texrecord():
     """lib/texrecord.py: TeX Live's package database read, a relocated
     file's path among it; what a build read put into packages, and what's
@@ -39688,6 +39868,8 @@ GROUPS = [
     ("a limit a program reaches, said in a line that names it", check_limit_reached),
     ("an unpacker does its work in a sandbox, by hand and as a run starts it",
      check_unpackers_confined),
+    ("an unpacker, held to the processor time a program may use",
+     check_unpackers_time),
     ("a link this Python's name goes through is made inside the sandbox wherever it is",
      check_python_links_inside),
     ("a settings file's tag that its value doesn't fit, refused as YAML", check_settings_tags),

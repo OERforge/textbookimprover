@@ -390,8 +390,27 @@ def take_out():
     stopped (limits.held). What's half written there would be taken for
     the book by the next run, or keep the part from being unpacked again.
     A link in it is removed, never followed."""
+    return emptied_again(BEGUN)
+
+
+def holding(out):
+    """The parts of the project in out whose sources' folder (src/NAME)
+    holds anything, by name."""
+    src = os.path.join(out, "src")
+    try:
+        return {name for name in os.listdir(src)
+                if os.path.isdir(os.path.join(src, name))
+                and not os.path.islink(os.path.join(src, name))
+                and os.listdir(os.path.join(src, name))}
+    except OSError:
+        return set()
+
+
+def emptied_again(folders):
+    """Empty each of folders, parts' sources' folders, and give the
+    sentence that says so (take_out)."""
     emptied = []
-    for sources in BEGUN:
+    for sources in folders:
         try:
             names = os.listdir(sources)
         except OSError:
@@ -443,11 +462,15 @@ def sandbox_for(args, given, out):
     """The kind of sandbox this unpacker is to start itself in, which it
     says by hand, or None to go on here (confined). Stops where none can
     be had, or where given can't be shown inside or out be written."""
+    import limits
     import sandbox
     if sandbox.within() is not None:
         if started_inside(args):
             # Under Landlock, the programs it starts see no /proc.
             sandbox.narrow_started()
+        # Where the unpacking is done, in a sandbox or not, it's held to
+        # the processor time a program may use, as what it starts is.
+        limits.hold_own_time()
         return None
     by_hand = not args.from_run
     if args.no_sandbox:
@@ -456,6 +479,7 @@ def sandbox_for(args, given, out):
                   "make the programs that read it open any file you can, write where you "
                   "can, and reach the network, where one of them has a fault. Use it only "
                   "for a book you trust.", file=sys.stderr)
+        limits.hold_own_time()
         return None
     kind, why = sandbox.available()
     if kind is None:
@@ -497,11 +521,15 @@ def start_inside(kind, script, given, out, also=(), more=(), variables=None):
     where it isn't there, since the sandbox shows a folder that is, and
     taken away again where the unpacker inside left it empty; None is an
     unpacker that writes nothing."""
+    import limits
     import sandbox
     paths, _ = sandbox.unpacker_shown(given, also)
     made = bool(out) and not os.path.lexists(out)
     if made:
         os.makedirs(out)
+    # The parts that hold something already: should a signal end the
+    # unpacker inside, what it began is known by them.
+    before = holding(out) if out else set()
     # A name that goes through a link, which bubblewrap shows too; of also,
     # only what's shown, since what can't be is left out without a word.
     named = [(os.path.abspath(name), os.path.realpath(name))
@@ -509,9 +537,20 @@ def start_inside(kind, script, given, out, also=(), more=(), variables=None):
              + [name for name in also if sandbox.is_shown(name, paths)]
              if os.path.exists(name) and os.path.abspath(name) != os.path.realpath(name)]
     try:
-        return sandbox.unpack_inside(
+        code = sandbox.unpack_inside(
             kind, [sys.executable, os.path.abspath(script), "--inside", *more] + sys.argv[1:],
             out, paths, named if kind == "bwrap" else (), variables)
+        why = limits.ended_by_signal(code, "the unpacker in its sandbox")
+        if why is None:
+            return code
+        # Killed, as the kernel kills one that goes on past its processor
+        # time, it couldn't take out what it had begun, as one that hears
+        # the limit's signal does (limits.held): done here, for the parts
+        # it filled.
+        begun = [os.path.join(out, "src", name)
+                 for name in sorted(holding(out) - before)] if out else []
+        print(f"ERROR: Stopped: {why}. {emptied_again(begun)}", file=sys.stderr)
+        return 1
     except sandbox.Unavailable as error:
         sys.exit(f"{error}. Nothing was unpacked.")
     finally:
@@ -534,8 +573,9 @@ def refuse_occupied(out, part):
 def add_part_option(parser):
     import argparse
     import limits
-    # Run by hand, an unpacker gives itself a run's limits (limits.by_hand).
-    limits.add_options(parser)
+    # Run by hand, an unpacker gives itself a run's limits (limits.by_hand),
+    # and holds itself to the time as well (sandbox_for).
+    limits.add_options(parser, own_time=True)
     # convert.py's own way of starting an unpacker, in a project it holds
     # the lock of, or in a folder of its own for making the record again.
     parser.add_argument("--from-run", action="store_true", help=argparse.SUPPRESS)
