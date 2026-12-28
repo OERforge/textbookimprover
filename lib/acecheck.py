@@ -112,6 +112,7 @@ NO_SANDBOX_HELP = ("with --wcag, run DAISY's Ace without the sandbox it's otherw
                    "and your files; for an EPUB you trust, where bubblewrap doesn't work")
 NO_SANDBOX_ALONE = f"{NO_SANDBOX_OPTION} does nothing without --wcag, which runs Ace."
 NO_SANDBOX_HERE = "it has no sandbox here (below)"
+BROWSER_LEFT_HERE = "the browser it's given isn't started (below)"
 DRIVE = re.compile(r"^[A-Za-z]:")
 
 
@@ -494,7 +495,8 @@ def check(command, epubs, by_epub=False, cache=None, reuse=True, timeout=TIMEOUT
             if problems:
                 unsafe.append((epub, problems))
             if how["kind"] == "refused":
-                failed.append((epub, NO_SANDBOX_HERE))
+                failed.append((epub, BROWSER_LEFT_HERE if how.get("left")
+                               else NO_SANDBOX_HERE))
                 continue
             gave += 1
             result = run(command, epub, timeout, how)
@@ -510,7 +512,7 @@ def check(command, epubs, by_epub=False, cache=None, reuse=True, timeout=TIMEOUT
     lines = summary(results, failed, said_version, whens, found)
     if how["line"] and gave:
         lines.append(how["line"])
-    if any(why == NO_SANDBOX_HERE for _, why in failed):
+    if any(why in (NO_SANDBOX_HERE, BROWSER_LEFT_HERE) for _, why in failed):
         lines.append(f"WARNING: Ace wasn't run: {refused_line(how)}.")
     lines += [f"Ace was given {os.path.basename(epub)} with {UNSAFE_OPTION}, though its ZIP "
               f"holds what could take Ace's unpacking outside its folder ({listed(problems)})."

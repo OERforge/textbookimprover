@@ -63,6 +63,7 @@ import ctypes
 import hashlib
 import os
 import posixpath
+import re
 import sys
 import zipfile
 from urllib.parse import quote, unquote, urlsplit
@@ -224,16 +225,25 @@ async def launch(play, policy="local"):
                                       env=environment, timeout=60000), why
 
 
+# How Playwright begins a line of the browser's in its log, and one of its
+# own in the list of its steps after it.
+LOGGED = re.compile(r"^(?:- )?(?:\[pid=\d+\](?:\[(?:err|out)\])? *)?")
+
+
 def launch_reason(exc):
     """What Chromium said kept it from starting: the line of its log that
-    names the sandbox, else the log's first, else the error's own."""
-    lines = [line.strip() for line in str(exc).splitlines() if line.strip()]
+    names the sandbox, else the log's first, else the error's own. A line
+    of Playwright's own there, in angle brackets, isn't one: the first is
+    the whole command, --no-sandbox in it, whose 200 characters said
+    nothing of why (measured, 2026-12-28)."""
+    lines = [LOGGED.sub("", line.strip()) for line in str(exc).splitlines()]
+    lines = [line for line in lines if line and not line.startswith("<")]
     for line in lines:
         if "sandbox" in line.lower() and not line.lower().startswith("to avoid"):
             return line[:200]
     if "Browser logs:" in lines:
         after = lines[lines.index("Browser logs:") + 1:]
-        if after:
+        if after and after[0] != "Call log:":
             return after[0][:200]
     return lines[0][:200] if lines else type(exc).__name__
 

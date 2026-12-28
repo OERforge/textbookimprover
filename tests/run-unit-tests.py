@@ -5911,6 +5911,11 @@ def check_browsers_folder():
     ace = with_home(open_home, lambda: (
         lambda how: (how, acecheck.run([stand_in], page, how=how)))(acecheck.placement()),
         **{sandbox.ACE_BROWSER: its_program})
+    epub = os.path.join(work, "book.epub")
+    with zipfile.ZipFile(epub, "w") as zf:
+        zf.writestr("mimetype", "application/epub+zip")
+    ace_said = with_home(open_home, lambda: acecheck.check(["/bin/true"], [epub])[1],
+                         **{sandbox.ACE_BROWSER: its_program})
     ace_other = with_home(open_home, acecheck.placement, **{sandbox.ACE_BROWSER: sys.executable})
     ace_closed = with_home(closed_home, acecheck.placement, **{
         sandbox.ACE_BROWSER: its_program.replace(open_home, closed_home)})
@@ -6000,6 +6005,11 @@ def check_browsers_folder():
                         "browsers in, has one started all the same"}
          and not os.path.exists(log) and not ace_other.get("left")
          and not ace_closed.get("left") or fail(repr((ace, ace_other, ace_closed)))),
+        ("an EPUB Ace isn't given for that is said to be left for its browser, not for want of "
+         "a sandbox, and the line that says why comes after",
+         lambda: [line for line in ace_said if line.startswith("WARNING")] == [
+             "WARNING: Ace didn't check book.epub: the browser it's given isn't started (below).",
+             f"WARNING: Ace wasn't run: {ace[1]['error']}."] or fail(repr(ace_said))),
         ("and a suite doesn't start it either: each suite that starts a browser asks first, "
          "and skips with the same words",
          lambda: gate == (f"Playwright's Chromium isn't started: {why}. {playwrightenv.CLOSES}"
@@ -39694,6 +39704,38 @@ def check_no_derivatives():
     ]
 
 
+def check_launch_reason():
+    """lib/lockedbrowser.py's launch_reason, over what Playwright 1.63 says
+    where its Chromium doesn't start."""
+    import lockedbrowser
+    command = "/b/chrome-headless-shell --disable-breakpad" + " --a-switch" * 30 + " --no-sandbox"
+
+    def why(*said):
+        return lockedbrowser.launch_reason(Exception("\n".join([
+            "BrowserType.launch: Target page, context or browser has been closed",
+            "Browser logs:", "", f"<launching> {command}", "<launched> pid=92", *said,
+            "Call log:", f"  - <launching> {command}", "  - <launched> pid=92",
+            *(f"  - {line}" for line in said)])))
+    library = ("/b/chrome-headless-shell: error while loading shared libraries: libnspr4.so: "
+               "cannot open shared object file: No such file or directory")
+    sandboxed = "[1:1:FATAL:zygote_host_impl_linux.cc:132] No usable sandbox! If you are running"
+    reasons = [why(f"[pid=92][err] {library}", "[pid=92] <process did exit: exitCode=127>"),
+               why("[pid=92][err] [1:1:ERROR:dbus/bus.cc:405] no bus",
+                   f"[pid=92][err] {sandboxed}"),
+               why("[pid=92] <process did exit: exitCode=1, signal=null>"),
+               lockedbrowser.launch_reason(Exception(
+                   "BrowserType.launch: Executable doesn't exist at /b/chrome\n╔═══╗\n║ Run ║"))]
+    return [
+        ("what the browser said is given, without Playwright's command before it or its mark, "
+         "and a line on the sandbox before any other",
+         lambda: reasons[:2] == [library, sandboxed] or fail(repr(reasons))),
+        ("where the browser said nothing, or isn't there, the error's own first line is",
+         lambda: reasons[2:] == [
+             "BrowserType.launch: Target page, context or browser has been closed",
+             "BrowserType.launch: Executable doesn't exist at /b/chrome"] or fail(repr(reasons))),
+    ]
+
+
 def check_browser_skip():
     """What a suite's skip adds where Playwright's Chromium doesn't start
     (tests/browserwhy.py): the variable that says where Playwright looked."""
@@ -39751,6 +39793,7 @@ GROUPS = [
      check_warm_tex_closed),
     ("lib/sandbox.py, a builder run by hand started again inside the sandbox",
      check_sandbox_by_hand),
+    ("lib/lockedbrowser.py, why a Chromium doesn't start", check_launch_reason),
     ("lib/sandbox.py, the browser --wcag starts found in the person's cache",
      check_sandbox_browser),
     ("lib/sandbox.py, what a run under Landlock leaves behind ended with it",
