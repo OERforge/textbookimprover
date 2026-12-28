@@ -22210,6 +22210,29 @@ def check_by_hand_limits():
             past.append((value, parse(value)))
         except ValueError as why:
             past.append((value, str(why)))
+    # More digits than a float holds, which was infinity, and than Python
+    # reads as a number at all.
+    long = {(name, option, digits): program(name, *programs[name][0], option, "9" * digits)
+            for name, option, digits in (("unpack-jekyll", "--max-memory", 400),
+                                         ("check-output", "--max-file-size", 400),
+                                         ("split-pages", "--max-time", 400),
+                                         ("build-pdf", "--max-processes", 5000))}
+    cut = []
+    for parse, value in ((limits.parse_size, "9" * 400 + "K"), (limits.parse_time, "9" * 400),
+                         (limits.parse_count, "9" * 5000), (limits.parse_size, "lots " * 100)):
+        try:
+            cut.append(str(parse(value)))
+        except ValueError as why:
+            cut.append(str(why))
+        except ArithmeticError as why:
+            cut.append(type(why).__name__)
+    # A time in the environment past what the kernel holds, set on a
+    # program as it's started.
+    held = subprocess.run(
+        [sys.executable, "-c", "import subprocess, sys; sys.path.insert(0, sys.argv[1]); "
+         "import limits; limits.limit_started(10 ** 30); "
+         "print(subprocess.run(['true']).returncode)", os.path.join(ROOT, "lib")],
+        capture_output=True, text=True)
     written = sorted(name for name in os.listdir(work) if name.startswith("out-"))
     inside = run(own, "--how", "inside", *given)
     started = run(own, "--how", "run", *given)
@@ -22273,6 +22296,21 @@ def check_by_hand_limits():
                  for value, said in past)
          and limits.parse_size("4000000T") == 4000000 << 40
          or fail(repr((past, {n: g[3][-200:] for n, g in huge.items()})))),
+        ("and one of 400 digits, which a float holds as infinity, or of 5,000, which Python "
+         "reads as no number, in the same words, the value cut short; a value that doesn't "
+         "read is cut short too, and a time past the kernel's set on a program is the most "
+         "it holds",
+         lambda: all(got[0] == 2 and got[1] == [] and "Traceback" not in got[3]
+                     and got[3].rstrip().endswith(
+                         f"{'9' * 24}... ({digits} characters) is more than a limit can hold "
+                         f"(0 is for no limit). {programs[name][2]}")
+                     for (name, _option, digits), got in long.items())
+         and cut == [f"{'9' * 24}... ({n} characters) is more than a limit can hold (0 is for "
+                     "no limit)" for n in (401, 400, 5000)] + [
+                         "lots lots lots lots lots... (499 characters) isn't a size (6G, 6000M)"]
+         and held.stdout.strip() == "0" and not held.stderr
+         or fail(repr((cut, held.stdout, held.stderr[-300:],
+                       {key: got[3][-200:] for key, got in long.items()})))),
         ("a builder started again inside its own sandbox is given them again, its "
          "processes not counted again, and a program a run started is given nothing",
          lambda: inside[1] == [as_given.replace(" True ", " False ")] and inside[0] == 0

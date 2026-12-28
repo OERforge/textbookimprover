@@ -149,14 +149,39 @@ TIME_UNITS = {"": 1, "s": 1, "m": 60, "min": 60, "h": 3600}
 # caught, so a size of 22 digits ended each in a traceback (measured,
 # 2026-12-27). A quarter of that range is more than any machine has.
 MOST = 1 << 62
+# The digits before a limit's point that MOST has: a number of more is past
+# it whatever its unit, and is refused before it's made a number. 400
+# digits are infinity to a float, which int() doesn't take (OverflowError),
+# so each program given a size or a time of 400 digits ended in a
+# traceback, and one given 5,000 for a count ended with Python's own words
+# for a number it won't read (measured, 2026-12-28).
+DIGITS = len(str(MOST))
+
+
+def _said(text):
+    """A limit as it was given, for a message: cut short where it's long."""
+    text = str(text).strip()
+    return text if len(text) <= 40 else f"{text[:24]}... ({len(text)} characters)"
+
+
+def _past(text):
+    return ValueError(f"{_said(text)} is more than a limit can hold (0 is for no limit)")
 
 
 def _within(value, text):
     """value, a limit's as read, or ValueError where the kernel can't hold
     it (MOST)."""
     if value >= MOST:
-        raise ValueError(f"{text} is more than a limit can hold (0 is for no limit)")
+        raise _past(text)
     return value
+
+
+def _scaled(number, scale, text):
+    """A limit's number as given, with or without a fraction, times its
+    unit's scale: ValueError where that's past MOST."""
+    if len(number.split(".")[0].lstrip("0")) > DIGITS:
+        raise _past(text)
+    return _within(int(float(number) * scale), text)
 
 
 def parse_size(text):
@@ -164,9 +189,8 @@ def parse_size(text):
     for none; ValueError for one that isn't a size, or is past MOST."""
     found = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([a-zA-Z]*)\s*", str(text))
     if not found or found.group(2).lower() not in UNITS:
-        raise ValueError(f"{text} isn't a size (6G, 6000M)")
-    value = _within(int(float(found.group(1)) * UNITS[found.group(2).lower()]), text)
-    return value or None
+        raise ValueError(f"{_said(text)} isn't a size (6G, 6000M)")
+    return _scaled(found.group(1), UNITS[found.group(2).lower()], text) or None
 
 
 def enough(octets):
@@ -291,16 +315,17 @@ def parse_time(text):
     none; ValueError for one that isn't a time."""
     found = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([a-zA-Z]*)\s*", str(text))
     if not found or found.group(2).lower() not in TIME_UNITS:
-        raise ValueError(f"{text} isn't a time (7200, 90m, 2h)")
-    value = _within(int(float(found.group(1)) * TIME_UNITS[found.group(2).lower()]), text)
-    return value or None
+        raise ValueError(f"{_said(text)} isn't a time (7200, 90m, 2h)")
+    return _scaled(found.group(1), TIME_UNITS[found.group(2).lower()], text) or None
 
 
 def parse_count(text):
     """A whole number of processes as given (2048, 0 for none), or None for
-    none; ValueError for one that isn't."""
+    none; ValueError for one that isn't, or is past MOST."""
     if not re.fullmatch(r"\s*\d+\s*", str(text)):
-        raise ValueError(f"{text} isn't a whole number (2048)")
+        raise ValueError(f"{_said(text)} isn't a whole number (2048)")
+    if len(str(text).strip().lstrip("0")) > DIGITS:
+        raise _past(text)
     return _within(int(text), text) or None
 
 
@@ -737,8 +762,10 @@ def limit_started(seconds):
     """Make every program this process starts, but its own scripts, have
     seconds of processor time (and GRACE more before the kernel kills one
     that ignores SIGXCPU): subprocess.Popen replaced by a class that sets
-    the started program's RLIMIT_CPU, never higher than it has."""
-    _LIMITED["seconds"] = seconds
+    the started program's RLIMIT_CPU, never higher than it has. A time
+    past what the kernel holds for one (MOST) is the most it holds: prlimit
+    raises an OverflowError on more, in every program started."""
+    _LIMITED["seconds"] = min(seconds, MOST - GRACE - 1)
     if getattr(subprocess.Popen, "_oer_limited", False):
         return
     import resource
