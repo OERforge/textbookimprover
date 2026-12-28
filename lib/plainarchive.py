@@ -251,10 +251,17 @@ def files_written(top):
     """The files in top, by their paths from it with / between names.
     Raises Stopped for what extract writes none of: a link, or anything
     but a file or a folder, a file under another name as well, and a name
-    a program may take for its own settings. The program that wrote them
-    read an archive that may be anyone's, so what it left is asked, where
-    its word would do for an archive it only read."""
+    a program may take for its own settings; and where top itself is no
+    folder any more. The program that wrote them read an archive that may
+    be anyone's, so what it left is asked, where its word would do for an
+    archive it only read."""
     found = []
+    # The folder itself first: the program can write the folder around it,
+    # and a link in its place would be walked, and another folder's files
+    # moved into the part as the archive's (measured, 2026-12-28).
+    if not stat.S_ISDIR(os.lstat(top).st_mode):
+        raise Stopped("the program that read it left a link or a file in place of the "
+                      "folder it was to fill")
 
     def fault(error):
         raise error
@@ -339,6 +346,9 @@ def place(work, sources):
     os.makedirs(sources, exist_ok=True)
     begun = []
     try:
+        # A folder still, as files_written found it: no link is moved from.
+        if not stat.S_ISDIR(os.lstat(os.path.join(work, FILES)).st_mode):
+            raise NotADirectoryError(20, "Not a directory")
         for name in sorted(os.listdir(os.path.join(work, FILES))):
             begun.append(os.path.join(sources, name))
             shutil.move(os.path.join(work, FILES, name), begun[-1])

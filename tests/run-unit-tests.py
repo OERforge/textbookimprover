@@ -34311,8 +34311,22 @@ def check_plain_archive():
                                                     os.path.join(top, "b.md"))),
         "a pipe": leaves(lambda top: os.mkfifo(os.path.join(top, "ch1.md"))),
         "a .git": leaves(lambda top: file_at(top, ".git", "config")),
+        # In place of the folder it was to fill: a link to a folder that
+        # holds a file, and a file.
+        "the folder a link": leaves(lambda top: (os.rmdir(top),
+                                                 os.symlink(os.path.dirname(secret), top))),
+        "the folder a file": leaves(lambda top: (os.rmdir(top), file_at(top))),
         "instructions": leaves(lambda top: file_at(top, "fig", "CLAUDE.md")),
         "a page": leaves(lambda top: file_at(top, "ch1.md"))}
+    # And when the files are moved: no link is moved from.
+    link_held = os.path.join(work, "link-held")
+    os.makedirs(link_held)
+    os.symlink(os.path.dirname(secret), os.path.join(link_held, pa.FILES))
+    try:
+        pa.place(link_held, os.path.join(work, "link-src", "book"))
+        from_link = "moved"
+    except pa.Stopped as why:
+        from_link = str(why)
     silent = forged(lambda top, folder: None)
     ended = forged(lambda top, folder: None, 3, "Traceback\nKilled \x1b[2J\n")
     odd = forged(lambda top, folder: says(folder, {
@@ -34466,10 +34480,15 @@ def check_plain_archive():
          + ("  (skipped: the kernel has no Landlock)" if alive is None else ""),
          lambda: not alive),
         ("what it leaves is asked: a link to a file or a folder, a second name of a file, a "
-         "pipe, a .git/, and an assistant's instructions each stop it, and a page doesn't",
+         "pipe, a .git/, and an assistant's instructions each stop it, and a page doesn't; "
+         "nor is a link or a file in place of the folder it was to fill taken, the files "
+         "where the link leads left there",
          lambda: left["a page"] == ({"ch1.md": b"x"}, [])
          and all(isinstance(why, str) and why.startswith("the program that read it left ")
-                 for name, why in left.items() if name != "a page") or fail(repr(left))),
+                 for name, why in left.items() if name != "a page")
+         and from_link.startswith("it can't be written into the part's folder")
+         and os.listdir(os.path.join(work, "link-src", "book")) == []
+         and os.path.isfile(secret) or fail(repr((left, from_link)))),
         ("one that says nothing, by a link too, or ends otherwise stops it, its last line "
          "printable; and its rows are read as data",
          lambda: silent == linked == "the program that read it left nothing to say what it did"
