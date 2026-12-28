@@ -22084,7 +22084,8 @@ def check_unpackers_confined():
     at_home = tool("unpack-jekyll", "home", "-o", "from-home",
                    env=dict(environment, HOME=home))
     # The CNX unpacker asks the exercise bank unless it's told not to, and
-    # names the project's folder after the book unless it's given one.
+    # names the project's folder after the book unless it's given one: the
+    # one inside is started for the book's name first in either case.
     bank = tool("unpack-cnx", "gone-repository", "-o", "cnx-bank")
     unnamed = tool("unpack-cnx", "gone-repository", "--offline")
     offline = tool("unpack-cnx", "gone-repository", "-o", "cnx-offline", "--offline")
@@ -22195,15 +22196,14 @@ def check_unpackers_confined():
          lambda: at_home[0] != 0 and at_home[1] == [] and "Traceback" not in at_home[2]
          and "can't be shown to the unpacker in its sandbox: it's your home folder, or holds "
          "it." in at_home[2] and "from-home" not in left or fail(repr((at_home[:3], left)))),
-        ("the CNX unpacker is inside where it's told --offline and the project's folder, and "
-         "to list a repository's books; where it would fetch exercises as it unpacks, or name "
-         "the folder after the book, it says why it isn't",
-         lambda: len(offline[1]) == 1 and len(listed[1]) == 1 and bank[1] == []
-         and unnamed[1] == []
-         and "NOTE: this unpacking isn't sandboxed: it fetches the book's exercises from "
-         "OpenStax as it unpacks" in bank[2]
-         and "NOTE: this unpacking isn't sandboxed: the project's folder is named after the "
-         "book" in unnamed[2]
+        ("the CNX unpacker reads a repository inside whatever it's given: --offline and the "
+         "project's folder, either alone, or --list; and where that can't be read, nothing is "
+         "fetched and it ends there",
+         lambda: all(len(got[1]) == 1 and got[0] != 0 and said in got[2]
+                     and got[1][0]["read"] != "done" and got[1][0]["write"] != "done"
+                     and "gone-repository has no modules/ directory" in got[2]
+                     and "Fetching" not in got[3]
+                     for got in (bank, unnamed, offline, listed))
          and not any("Traceback" in got[2] for got in (bank, unnamed, offline, listed))
          and "cnx-bank" not in left and "cnx-offline" not in left
          or fail(repr((bank[:3], unnamed[:3], offline[:3], listed[:3], left)))),
@@ -22222,8 +22222,11 @@ def check_unpackers_confined():
          "--no-sandbox where the run has none; and a part's from options can give an unpacker "
          "neither --no-sandbox nor --inside",
          lambda: all(sources[name].count("unpacking.confined(__file__, args, ") == 1
-                     and "inside=unpacking.started_inside(args)" in sources[name]
+                     or name == "unpack-cnx" and sources[name].count("unpacking.sandbox_for(args, ")
+                     == sources[name].count("return in_sandbox(kind, args)") == 1
                      for name in sources if name != "convert")
+         and all("inside=unpacking.started_inside(args)" in sources[name]
+                 for name in sources if name != "convert")
          and sources["convert"].count('"--from-run", *UNPACK_ARGS]') == 2
          and 'UNPACK_ARGS[:] = ["--no-sandbox"] if args.no_sandbox else []' in sources["convert"]
          and not refused or fail(repr(refused))),

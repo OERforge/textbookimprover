@@ -20,11 +20,11 @@ textbookimprover-unpack-cnx - unpack a book written in CNXML into a project's so
 
 It writes one HTML page for each page of the book as OpenStax publishes it (its sections, each chapter's introduction and end-of-chapter pages, the answer key, the references, and the index), named, numbered, and linked as OpenStax's own processing makes them; the media those pages use; `project.yaml`, with the book's title, language, license, and contents; and, for an OpenStax book, `conversion.yaml` and `pdf-layout.yaml` with the footer and the page OpenStax's books have.
 
-Exercises a book takes from OpenStax's exercise bank are fetched from `exercises.openstax.org` and kept in a cache; `--offline` reads the cache alone.
+Exercises a book takes from OpenStax's exercise bank are fetched from `exercises.openstax.org` before the book is unpacked, and kept in a cache; `--offline` reads the cache alone.
 
 The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) builds. What the unpacking noticed and did not decide is listed in `unpack-report.csv`.
 
-It reads what it is given in a sandbox of its own (bubblewrap, or Landlock where bubblewrap does not work), which shows it that, the system's programs, and TextbookImprover, lets it write the project's folder alone, and has no network. Where neither can be had it stops, unless it is given `--no-sandbox`. It is outside the sandbox, and says so, unless it is given `--list`, or both `--offline` and `-o`.
+It reads what it is given in a sandbox of its own (bubblewrap, or Landlock where bubblewrap does not work), which shows it that, the system's programs, and TextbookImprover, lets it write the project's folder alone, and has no network. Where neither can be had it stops, unless it is given `--no-sandbox`. The exercises the cache lacks are found in a sandbox like it, and fetched in one that has the network and is not shown the book.
 
 Run by itself, the program holds itself and the programs it starts to the limits a run gives its programs, since a file it reads may come from anyone: `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processes` set them. Started by a run, it has the run's.
 

@@ -215,10 +215,11 @@ def uids(data):
 class Bank:
     """The exercise bank, through its cache. With offline set, only the
     cache is read; with update, each exercise is asked of the bank again
-    (refresh), once."""
+    (refresh), once; with pictures, a folder of another cache's, one that's
+    there isn't fetched."""
 
     def __init__(self, cache=None, offline=False, token=None, host=HOST,
-                 timeout=30, update=False):
+                 timeout=30, update=False, pictures=None):
         self.cache = cache or default_cache()
         self.offline = offline
         self.update = update and not offline
@@ -247,6 +248,34 @@ class Bank:
         self.unchanged = set()
         self.not_updated = {}
         self.unreachable = set()
+        self.pictures = pictures
+        self.asked_apart = False        # the bank was asked before this (told)
+
+    def say(self, path):
+        """What became of each exercise asked for, in a JSON file (told)."""
+        said = {"asked": [list(which) for which in sorted(self.asked)],
+                "failures": [[*which, why] for which, why in sorted(self.failures.items())],
+                "updated": [[*which, *uids] for which, uids in sorted(self.updated.items())],
+                "unchanged": [list(which) for which in sorted(self.unchanged)],
+                "not_updated": [[*which, why] for which, why in sorted(self.not_updated.items())],
+                "unreachable": [list(which) for which in sorted(self.unreachable)]}
+        with open(path + ".part", "w", encoding="utf-8") as fh:
+            json.dump(said, fh)
+        os.replace(path + ".part", path)
+
+    def told(self, path):
+        """Take what became of each exercise from say's file, where the
+        bank was asked before this one, which reads the cache alone, was
+        begun (bankfetch.for_book)."""
+        with open(path, encoding="utf-8") as fh:
+            said = json.load(fh)
+        self.asked_apart = True
+        self.asked = {tuple(which) for which in said["asked"]}
+        self.failures = {(kind, code): why for kind, code, why in said["failures"]}
+        self.updated = {(kind, code): (was, now) for kind, code, was, now in said["updated"]}
+        self.unchanged = {tuple(which) for which in said["unchanged"]}
+        self.not_updated = {(kind, code): why for kind, code, why in said["not_updated"]}
+        self.unreachable = {tuple(which) for which in said["unreachable"]}
 
     def url(self, kind, code):
         query = urllib.parse.quote(f"{kind}:{code}", safe=":")
@@ -284,6 +313,8 @@ class Bank:
         if data is not None:
             return data
         if self.offline:
+            if self.asked_apart and (kind, code) in self.failures:
+                return None             # why is known already
             self.failures[(kind, code)] = (
                 "its file in the cache can't be read, and offline"
                 if (kind, code) in self.damaged else "not in the cache, and offline")
@@ -369,6 +400,8 @@ class Bank:
         path = os.path.join(self.cache, "images", name)
         if os.path.isfile(path):
             return path
+        if self.pictures and os.path.isfile(os.path.join(self.pictures, name)):
+            return os.path.join(self.pictures, name)
         if self.offline:
             self.pictures_lacking.add(url)
             return None

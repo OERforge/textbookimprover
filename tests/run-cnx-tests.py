@@ -44,6 +44,7 @@ import base64
 import csv
 import errno
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -1310,7 +1311,8 @@ url="#exercise/{code}"/></para></problem></exercise>"""
         done = subprocess.run(
             ["python3", os.path.join(work, "runner.py"), os.path.join(ROOT, "lib"),
              os.path.join(BIN, "unpack-cnx.py"), os.path.join(work, "bank.json"), asked,
-             repo, "-o", out, "--exercises-cache", cache_for(name + "-cache"), *extra],
+             repo, "-o", out, "--exercises-cache", cache_for(name + "-cache"), "--no-sandbox",
+             *extra],
             capture_output=True, text=True, stdin=subprocess.DEVNULL)
         with open(asked, encoding="utf-8") as fh:
             return done, out, fh.read().split()
@@ -1323,6 +1325,10 @@ url="#exercise/{code}"/></para></problem></exercise>"""
     plain, plain_out, plain_asked = run("plain")
     update, update_out, update_asked = run("update", "--update-exercises")
     refused, refused_out, refused_asked = run("refused", "--update-exercises", "--offline")
+    # And in its sandbox, where the bank is asked before the unpacking.
+    apart_out = os.path.join(work, "apart")
+    apart = by_hand_apart(os.path.join(work, "stand-in"), bank, repo, "-o", apart_out,
+                          "--exercises-cache", cache_for("apart-cache"), "--update-exercises")
 
     def page(out):
         path = place(out, "1-1-what-selling-is.html")
@@ -1334,7 +1340,19 @@ url="#exercise/{code}"/></para></problem></exercise>"""
     missing = [r["Detail"] for r in report_of(update_out) if r["Check"] == "exercise-missing"] \
         if update.returncode == 0 else []
     uncached = ["TEST_UP5", "TEST_UP8", "TEST_UP8", "TEST_UP9", "TEST_UP9"]
+    def counted(done):
+        """The lines on exercises, but for those that name a folder."""
+        return [line for line in done.stdout.splitlines()
+                if "xercise" in line and work not in line]
     return [
+        ("in the unpacker's sandbox, where the bank is asked first, by a program apart, the "
+         "pages, the report, the counts, and the cache are the same",
+         lambda: apart.returncode == 0 and page(apart_out) == section
+         and report_of(apart_out) == report_of(update_out)
+         and counted(apart) == counted(update) != []
+         and all(cached_copy("apart", code) == cached_copy("update", code)
+                 for code in codes if code != "TEST_UP9")
+         or print(apart.stdout[-1500:], apart.stderr[-1500:], report_of(apart_out))),
         ("without --update-exercises, an exercise the cache has isn't asked for, and is "
          "unpacked as the cache has it though the bank's is newer; one it hasn't is fetched, "
          "and one whose first fetch fails is asked again",
@@ -1481,6 +1499,9 @@ url="#ost/api/ex/test-f2"/></para></problem></exercise></section>""")
     unasked, unasked_asked = run("unasked", repo, "--exercises-cache", os.path.join(work, "cache2"),
                                  "--update-exercises", answers="nobody.json", cwd=failing)
     nosuch, _ = run("nosuch", repo, "--book", "no-such-book")
+    given, given_asked = run("given", "--list", listing, "--exercises-cache",
+                             os.path.join(work, "cache3"), "--pictures",
+                             os.path.join(cache, "images"))
     shot = hashlib.sha1(picture.encode("utf-8")).hexdigest()[:16] + ".png"
     return [
         ("--write-list lists each exercise the book embeds, by nickname and by tag, "
@@ -1508,9 +1529,9 @@ url="#ost/api/ex/test-f2"/></para></problem></exercise></section>""")
          and "Which day?" in read(book, "1-1-what-selling-is.html")
          and os.path.exists(place(book, "media", "exercises", shot))),
         ("from a repository, one that can't be had is listed in fetch-failures.tsv, in the "
-         "folder it's run from, and the run fails",
+         "folder it's run from, once it's been asked for twice, and the run fails",
          lambda: gone.returncode == 1
-         and len(gone_asked) == 3
+         and len(gone_asked) == 4 and len(set(gone_asked)) == 3
          and gone_failures.startswith("tag\ttest-f2\tcouldn't be fetched: ")
          and "1 exercise(s) and 0 picture(s) couldn't be had" in gone.stdout),
         ("a run where nothing fails removes an earlier run's fetch-failures.tsv",
@@ -1522,10 +1543,54 @@ url="#ost/api/ex/test-f2"/></para></problem></exercise></section>""")
              "version; 2 not updated" in unasked.stdout
          and read(failing, "fetch-failures.tsv").count("not updated: the bank couldn't be "
                                                       "asked") == 2),
+        ("a picture in the folder of pictures it's given, the cache's as the fetch step gives "
+         "it, isn't fetched again",
+         lambda: given.returncode == 0 and len(given_asked) == 2 and picture not in given_asked),
         ("a book no repository named has is refused",
          lambda: nosuch.returncode != 0
          and "No repository named has a book called no-such-book" in nosuch.stderr),
     ]
+
+def by_hand_apart(stand_in, bank, *arguments, kind="any", token="", env=None, cwd=None):
+    """unpack-cnx.py as a person runs it, in its sandbox (kind: any, or
+    bwrap or landlock), the bank a stand-in in the program run apart that
+    asks it (APART), {address: answer}: the finished process, its standard
+    error without its sandbox's line. Its last line there is what the
+    unpacker outside the sandbox opened of the repository, arguments' first."""
+    write(os.path.join(stand_in, "apart.py"), APART)
+    write(os.path.join(stand_in, "bank.json"),
+          json.dumps({"token": token, "port": 0, "bank": bank}))
+    env = dict(env or os.environ)
+    env.pop("OPENSTAX_EXERCISES_TOKEN", None)
+    if token:
+        env["OPENSTAX_EXERCISES_TOKEN"] = token
+    return sandboxsaid.without(subprocess.run(
+        ["python3", "-c", OPENED + FETCH_DRIVER, ROOT, stand_in, kind,
+         os.path.join(BIN, "unpack-cnx.py"), *arguments],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, cwd=cwd))
+
+
+# What the process that runs it opens or lists of the repository (the first
+# argument after FETCH_DRIVER's own), said when it ends. lxml opens a file
+# itself, which Python's audit doesn't hear, so its parse is asked too.
+OPENED = """
+import atexit, os, sys
+repository, opened = os.path.realpath(sys.argv[5]), []
+def heard(event, given):
+    if event in ("open", "os.listdir", "os.scandir") and given \\
+            and isinstance(given[0], (str, bytes)) \\
+            and (os.path.realpath(os.fsdecode(given[0])) + os.sep).startswith(
+                repository + os.sep):
+        opened.append(given[0])
+sys.addaudithook(heard)
+from lxml import etree
+def parse(source, *rest, whole=etree.parse, **more):
+    heard("open", (source,))
+    return whole(source, *rest, **more)
+etree.parse = parse
+atexit.register(lambda: print("OPENED", opened, file=sys.stderr))
+"""
+
 
 # bin/fetch-project.py, as a script run with python3 -c FETCH_DRIVER ROOT
 # FOLDER KIND SCRIPT ARGUMENT...: its Git fetches allowed this machine's own
@@ -1570,8 +1635,17 @@ if reads_book and answers["port"]:
         pass
     else:
         sys.exit("the step that reads the book reached the network")
+failed = set()
 def fetch(self, url, auth=True):
     answer = answers["bank"].get(url)
+    if isinstance(answer, dict) and "flaky" in answer:   # fails the first time
+        if url not in failed:
+            failed.add(url)
+            raise OSError("the bank timed out (the suite's stand-in)")
+        answer = answer["flaky"]
+    if isinstance(answer, dict) and answer.get("cut off"):
+        import http.client
+        raise http.client.IncompleteRead(b"{")
     if answer is None:
         raise OSError("no route to the bank (the suite's stand-in)")
     if isinstance(answer, str):
@@ -1821,7 +1895,8 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
     as_run = unpacked(script, repo, "-o", project, "--part", "reader", "--from-run", "--offline")
     asked = unpacked(os.path.join(work, "runner.py"), os.path.join(ROOT, "lib"), script,
                      os.path.join(work, "bank.json"), asked_file, repo,
-                     "-o", os.path.join(work, "asked"), "--exercises-cache", cache)
+                     "-o", os.path.join(work, "asked"), "--exercises-cache", cache,
+                     "--no-sandbox")
     # Two of the three exercises' files spoiled, the bank not asked, and then
     # asked and giving all three.
     spoiled = os.path.join(work, "spoiled")
@@ -1843,7 +1918,8 @@ url="#exercise/TEST_H{n}"/></para></problem></exercise>""" for n in (1, 2, 3)) +
                          "--exercises-cache", respoiled)
     mended = unpacked(os.path.join(work, "runner.py"), os.path.join(ROOT, "lib"), script,
                       os.path.join(work, "bank.json"), asked_file, repo,
-                      "-o", os.path.join(work, "mended"), "--exercises-cache", spoiled)
+                      "-o", os.path.join(work, "mended"), "--exercises-cache", spoiled,
+                      "--no-sandbox")
     # By hand with no cache named and no XDG_CACHE_HOME: the home folder's.
     home = os.path.join(work, "a home")
     os.makedirs(home)
@@ -2322,6 +2398,14 @@ url="#exercise/{code}"/></para></problem></exercise>""" for n, code in enumerate
            + "</section>")
 
 
+def sandbox_kinds():
+    """The sandboxes that work here."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import sandbox
+    return [kind for kind, works in (("bwrap", sandbox.bwrap_works() is None),
+                                     ("landlock", sandbox.landlock_version() >= 4)) if works]
+
+
 def case_cache_shown(work):
     """What the unpacker in its sandbox reads of the cache is what one
     with no sandbox reads: a cache reached through a link, one that's
@@ -2356,6 +2440,217 @@ def case_cache_shown(work):
         ("so is the default cache, where a folder on the way to it is a link", lambda: default),
         ("and the exercises fetched with a token are found where there's one, which isn't "
          "itself shown to the unpacker", lambda: tokened),
+    ]
+
+
+# bankfetch.for_book with the program it runs apart a stand-in: what it says
+# of itself held to its shape and to what was asked for.
+BOOK_KEPT = """
+import json, os, sys
+root, work, how = sys.argv[1:4]
+sys.path.insert(0, os.path.join(root, "lib"))
+import bankfetch, fetching
+os.environ.pop("OPENSTAX_EXERCISES_TOKEN", None)
+kept = os.path.join(work, "cache")
+def put(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(text)
+def answer(top, code, version):
+    put(os.path.join(top, "public", "nickname", code + ".json"),
+        json.dumps({"items": [{"version": version}]}))
+answer(kept, "K1", 1)
+answer(kept, "K2", 1)
+put(os.path.join(kept, "images", "0123456789abcdef.png"), "a picture")
+pictures = []
+def run(arguments, folder, *rest, **more):
+    given = dict(a[2:].split("=", 1) for a in arguments if "=" in a)
+    if "write-list" in given:
+        put(given["write-list"], "".join(f"r\\tb\\tnickname\\t{c}\\n" for c in ("K1", "K2", "K3")))
+        return 0, "", ""
+    pictures.append(given.get("pictures"))
+    fresh = given["exercises-cache"]
+    answer(fresh, "K1", 2)
+    answer(fresh, "K2", 2)
+    answer(fresh, "K9", 2)
+    if how == "late":
+        raise fetching.Late("late")
+    said = {"asked": [], "unchanged": [["nickname", "K2"]], "unreachable": [],
+            "failures": [["nickname", "K3", "no route\\x1b[2J"], ["nickname", "K9", "x"],
+                         ["nickname", 3, "x"], "K3", ["nickname", "K3"]],
+            "updated": [["nickname", "K1", "1@1", "1@2"], ["nickname", "K9", "1@1", "1@2"]],
+            "not_updated": []}
+    if how == "shapeless":
+        said = [said]
+    put(given["say"], json.dumps(said))
+    if how == "linked":
+        os.rename(given["say"], os.path.join(folder, "aside"))
+        os.symlink(os.path.join(folder, "aside"), given["say"])
+    if how == "unkept":
+        def copy(source, dest, kept_copy=bankfetch._copy):
+            if dest.startswith(kept):
+                raise OSError(28, "No space left on device")
+            kept_copy(source, dest)
+        bankfetch._copy = copy
+    return 0, "", ""
+bankfetch._run = run
+became = bankfetch.for_book(work, "b", kept, True)
+print(json.dumps([became, {c: json.load(open(os.path.join(kept, "public", "nickname", c)))
+                           ["items"][0]["version"]
+                           for c in sorted(os.listdir(os.path.join(kept, "public", "nickname")))},
+                  pictures == [os.path.realpath(os.path.join(kept, "images"))]]))
+"""
+
+
+def case_by_hand_in_sandbox(work):
+    """unpack-cnx.py run by hand unpacks in its sandbox whatever it's
+    given: with no -o the folder is named after the book, whose name is
+    read inside, and without --offline the exercises the cache lacks are
+    fetched first, by a program apart that isn't shown the book; and the
+    unpacker outside opens nothing of the repository. What's wrong is said
+    before anything is fetched."""
+    kinds = sandbox_kinds()
+    if not kinds:
+        print("  skip  no sandbox can be had here")
+        return []
+    repo = os.path.join(work, "osbooks-hand")
+    tiny_repository(repo, codes=("TEST_B1", "TEST_B2"))
+    several = os.path.join(work, "osbooks-several")
+    tiny_repository(several, codes=("TEST_B1",), more=("tiny-other",))
+    api = "https://exercises.openstax.org/api/exercises?q=nickname:"
+    picture = "https://example.org/by-hand"
+    bank = {api + "TEST_B1": bank_item("TEST_B1", f'Which shop? <img src="{picture}" alt="A shop">',
+                                       ["This", "That"], 0, "This."),
+            picture: ONE_PIXEL.decode("latin-1")}
+    stand_in = os.path.join(work, "stand-in")
+    bare, offline, tokened = {}, {}, {}
+    for kind in kinds:
+        folder = os.path.join(work, kind)
+        os.makedirs(folder)
+        env = dict(os.environ, XDG_CACHE_HOME=os.path.join(folder, "xdg"))
+        done = by_hand_apart(stand_in, bank, repo, kind=kind, env=env, cwd=folder)
+        out = os.path.join(folder, "tiny-hand")
+        bare[kind] = (done, report_of(out) if done.returncode == 0 else [],
+                      read(out, "1-1-what-selling-is.html") if done.returncode == 0 else "")
+        folder = os.path.join(folder, "offline")
+        os.makedirs(folder)
+        offline[kind] = by_hand_apart(stand_in, {}, repo, "--offline", kind=kind, env=env,
+                                      cwd=folder), sorted(os.listdir(folder))
+        tokened[kind] = by_hand_apart(stand_in, bank, repo, "-o", "tokened", kind=kind, env=env,
+                                      cwd=folder, token="t0ken"), \
+            by_hand_apart(stand_in, {}, repo, "-o", "tokened-offline", "--offline", kind=kind,
+                          env=env, cwd=folder, token="t0ken")
+    # Said before anything is fetched, or written.
+    never = os.path.join(work, "never")
+    unnamed = by_hand_apart(stand_in, bank, several, "--exercises-cache", never, cwd=work)
+    one = by_hand_apart(stand_in, bank, several, "--book", "tiny-other", "--offline",
+                        "--exercises-cache", never, cwd=work)
+    held = os.path.join(work, "held")
+    write(os.path.join(held, "src", "book", "page.md"), "# A page\n")
+    occupied = by_hand_apart(stand_in, bank, repo, "-o", held, "--exercises-cache", never)
+    write(os.path.join(work, "a-file", "tiny-hand"), "")
+    a_file = by_hand_apart(stand_in, bank, repo, "--exercises-cache", never,
+                           cwd=os.path.join(work, "a-file"))
+    spec = importlib.util.spec_from_file_location("unpack_cnx",
+                                                  os.path.join(BIN, "unpack-cnx.py"))
+    unpacker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(unpacker)
+
+    def name_of(text=None, link=None, pipe=False):
+        path = os.path.join(tempfile.mkdtemp(dir=work), "book")
+        if text is not None:
+            write(path, text)
+        if link:
+            os.symlink(link, path)
+        if pipe:
+            os.mkfifo(path)
+        try:
+            return unpacker.name_read(path)
+        except SystemExit:
+            return None
+    good = os.path.join(work, "good-name")
+    write(good, "tiny-hand")
+    kept = {}
+    for how in ("said", "late", "shapeless", "linked", "unkept"):
+        folder = os.path.join(work, "book-" + how)
+        os.makedirs(folder)
+        done = subprocess.run(["python3", "-c", BOOK_KEPT, ROOT, folder, how],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        kept[how] = json.loads(done.stdout.splitlines()[-1]) if done.returncode == 0 \
+            else [done.stderr[-900:], {}, None]
+
+    def unopened(done):
+        return done.stderr.rstrip().endswith("OPENED []")
+    return [
+        ("with neither -o nor --offline, in each sandbox that works here, the folder is named "
+         "after the book, the exercises are fetched into the cache, how many said first, and "
+         "the pages hold them",
+         lambda: all(done.returncode == 0 and "Which shop?" in page
+                     and "Fetching 2 exercise(s) of the book tiny-hand" in done.stdout
+                     and "1 exercise(s) from OpenStax's exercise bank; 1 couldn't be had"
+                     in done.stdout for done, _, page in bare.values())
+         or print([(d.stdout[-900:], d.stderr[-900:]) for d, _, _ in bare.values()])),
+        ("one the bank doesn't give is missing with the reason it wasn't had, and the cache "
+         "isn't blamed",
+         lambda: all([r["Detail"] for r in rows if r["Check"] == "exercise-missing"]
+                     == ["#exercise/TEST_B2: couldn't be fetched: no route to the bank (the "
+                         "suite's stand-in)"] and "WARNING" not in done.stderr
+                     for done, rows, _ in bare.values()) or print(bare)),
+        ("the unpacker outside the sandbox opens nothing of the repository, with neither "
+         "option, with --offline alone, and with -o alone",
+         lambda: all(unopened(done) for done, _, _ in bare.values())
+         and all(unopened(done) for done, _ in offline.values())
+         and all(unopened(done) for done, _ in tokened.values())
+         or print([d.stderr[-900:] for d, _, _ in bare.values()])),
+        ("with --offline and no -o, the folder is named after the book and nothing is fetched",
+         lambda: all(done.returncode == 0 and names == ["tiny-hand"]
+                     and "Fetching" not in done.stdout for done, names in offline.values())
+         or print(offline)),
+        ("exercises fetched with a token are found in the cache by the unpacker in its "
+         "sandbox, there and then and later with --offline",
+         lambda: all(one.returncode == 0 and "1 exercise(s) from" in one.stdout
+                     for pair in tokened.values() for one in pair)
+         or print([(o.stdout[-900:], o.stderr[-900:]) for p in tokened.values() for o in p])),
+        ("a repository of several books with none named stops with their names, and a folder "
+         "that holds sources, or a file of the book's name, stops it, before anything is "
+         "fetched; named, a book of several is unpacked",
+         lambda: unnamed.returncode == 1 and "tiny-hand, tiny-other" in unnamed.stderr
+         and occupied.returncode == 1 and "exists and is not empty" in occupied.stderr
+         and a_file.returncode == 1 and "is a file" in a_file.stderr
+         and not any("Fetching" in done.stdout for done in (unnamed, occupied, a_file))
+         and not os.path.exists(never)
+         and one.returncode == 0 and os.path.isdir(os.path.join(work, "tiny-other", "src"))
+         or print(unnamed.stderr, occupied.stderr, a_file.stderr, one.stderr)),
+        ("the name the unpacker inside gives is taken from a file of its own, no link and no "
+         "pipe, and only a plain name is",
+         lambda: name_of("tiny-hand") == "tiny-hand"
+         and [name_of(), name_of(""), name_of("../climbed"), name_of("a/b"), name_of("a\n"),
+              name_of(".git"), name_of("x" * 190), name_of(link=good), name_of(pipe=True)]
+         == [None] * 9),
+        ("of what the fetch says of itself, only what was asked for, in its shape, is taken: "
+         "an exercise it says is newer written over the cache's, and one it says is the same, "
+         "or that wasn't asked for, not",
+         lambda: kept["said"][1] == {"K1.json": 2, "K2.json": 1}
+         and kept["said"][0]["updated"] == [["nickname", "K1", "1@1", "1@2"]]
+         and kept["said"][0]["failures"] == [["nickname", "K3", "no route\\x1b[2J"]]
+         and sorted(kept["said"][0]["asked"]) == [["nickname", f"K{n}"] for n in (1, 2, 3)]
+         or print(kept["said"])),
+        ("the fetch is given the pictures the cache has, which it needn't fetch again",
+         lambda: kept["said"][2] is True or print(kept["said"])),
+        ("where it says nothing that can be read, its words through a link among them, or its "
+         "time runs out, the cache's own are kept, each with a reason",
+         lambda: all(kept[how][1] == {"K1.json": 1, "K2.json": 1}
+                     and [row[1] for row in kept[how][0]["not_updated"]] == ["K1", "K2"]
+                     and [row[1] for row in kept[how][0]["failures"]] == ["K3"]
+                     and len(kept[how][0]["asked"]) == 3
+                     and not kept[how][0]["updated"]
+                     for how in ("late", "shapeless", "linked"))
+         and "ran out" in kept["late"][0]["failures"][0][2] or print(kept)),
+        ("a newer one the cache can't keep isn't said to be kept",
+         lambda: kept["unkept"][1] == {"K1.json": 1, "K2.json": 1}
+         and not kept["unkept"][0]["updated"]
+         and "No space left" in kept["unkept"][0]["not_updated"][0][2]
+         or print(kept["unkept"])),
     ]
 
 
@@ -5437,6 +5732,7 @@ CASES = [
      case_exercise_names),
     ("bin/fetch-project.py, on a book that keeps exercises in the bank", case_fetch_project),
     ("the exercises' cache, as the unpacker in its sandbox sees it", case_cache_shown),
+    ("a book unpacked by hand, in its sandbox", case_by_hand_in_sandbox),
     ("a named pipe where a file is read", case_not_a_file),
     ("the bank's TeX, in LaTeX's forms", case_texforms),
     ("the bank's decorative pictures, as the pages show them",

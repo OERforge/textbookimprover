@@ -182,6 +182,10 @@ def main():
     parser.add_argument("--update-exercises", action="store_true",
                         help="ask the bank again for each exercise the cache has, "
                         "and write a newer version over the cache's copy")
+    # The fetch step's (lib/bankfetch.py): where to write what became of
+    # each exercise, and a cache's pictures, which aren't fetched again.
+    parser.add_argument("--say", metavar="FILE", help=argparse.SUPPRESS)
+    parser.add_argument("--pictures", metavar="FOLDER", help=argparse.SUPPRESS)
     parser.add_argument("--zip", metavar="FOLDER",
                         help="write the cache's files for these exercises into "
                         "zip files here, and fetch nothing")
@@ -222,7 +226,8 @@ def main():
     if os.environ.get(TOKEN_VARIABLE):
         print(f"{TOKEN_VARIABLE} is set, so what the bank gives with it is kept "
               "apart, under with-token; unset it to fetch what anyone can.")
-    bank = Bank(cache=args.cache, offline=bool(args.zip), update=args.update_exercises)
+    bank = Bank(cache=args.cache, offline=bool(args.zip), update=args.update_exercises,
+                pictures=args.pictures)
     print(f"{len(exercises)} exercise(s) of {len({r[1] for r in rows})} book(s); "
           f"the cache is {bank.cache}")
 
@@ -230,8 +235,16 @@ def main():
         step, asked = 200, 0
         for start in range(0, len(exercises), step):
             asked += bank.prefetch(exercises[start:start + step])
+            if args.say:
+                bank.say(args.say)      # as far as it's come, should it be stopped
             print(f"  {min(start + step, len(exercises))} of {len(exercises)} done, "
                   f"{asked} asked of the bank in this run", flush=True)
+
+        # One that couldn't be had is asked for once more, as unpack-cnx.py
+        # asks where it fetches as it unpacks.
+        bank.prefetch([which for which in exercises if which in bank.failures])
+        if args.say:
+            bank.say(args.say)
 
     urls, missing = [], []
     for kind, code in exercises:

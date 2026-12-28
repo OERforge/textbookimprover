@@ -421,7 +421,7 @@ def started_inside(args):
     return bool(getattr(args, "inside", False)) and sandbox.within() is not None
 
 
-def confined(script, args, given, out, also=(), outside=None, variables=None):
+def confined(script, args, given, out, also=()):
     """An unpacker reads what may be anyone's with Python's and libxml2's
     parsers, and starts Pandoc on it, so it does its work in a sandbox, by
     hand and in a run, which unpacks a part before it starts its own:
@@ -431,14 +431,18 @@ def confined(script, args, given, out, also=(), outside=None, variables=None):
     it's to read, and also, a cache), read-only, can write out, the
     project's folder, and nothing else, and has no network. Returns the
     exit code of the unpacker inside, or None to go on here: inside
-    already, its own sandbox or a run's; given --no-sandbox, which a run
-    without one gives it; or outside, a sentence on why this unpacking
-    can't be made inside, which is said. variables are the environment's
-    besides those the sandbox keeps. Where no sandbox can be had it
-    stops, as a run does. out is made where it isn't there, since the
-    sandbox shows a folder that is, and taken away again where the
-    unpacker inside left it empty; None is an unpacker that writes
-    nothing."""
+    already, its own sandbox or a run's; or given --no-sandbox, which a
+    run without one gives it. Where no sandbox can be had it stops, as a
+    run does. An unpacker that has something to do first asks
+    sandbox_for, and then start_inside, itself."""
+    kind = sandbox_for(args, given, out)
+    return None if kind is None else start_inside(kind, script, given, out, also)
+
+
+def sandbox_for(args, given, out):
+    """The kind of sandbox this unpacker is to start itself in, which it
+    says by hand, or None to go on here (confined). Stops where none can
+    be had, or where given can't be shown inside or out be written."""
     import sandbox
     if sandbox.within() is not None:
         if started_inside(args):
@@ -453,10 +457,6 @@ def confined(script, args, given, out, also=(), outside=None, variables=None):
                   "can, and reach the network, where one of them has a fault. Use it only "
                   "for a book you trust.", file=sys.stderr)
         return None
-    if outside:
-        if by_hand:
-            print(f"NOTE: this unpacking isn't sandboxed: {outside}", file=sys.stderr)
-        return None
     kind, why = sandbox.available()
     if kind is None:
         sys.exit(f"No sandbox can be had here: {why}, and the kernel has no Landlock. An "
@@ -465,12 +465,8 @@ def confined(script, args, given, out, also=(), outside=None, variables=None):
                  "network. Install bubblewrap (sudo apt install bubblewrap; on Ubuntu 24.04, "
                  "AppArmor's bwrap-userns-restrict profile from apparmor-profiles too), or "
                  "give --no-sandbox, for a book you trust. Nothing was unpacked.")
-    why_not = projectpaths.refused_root(out) if by_hand and out else None
-    if why_not:
-        sys.exit(f"{out} can't be a project's folder: {why_not}. Nothing was unpacked.")
-    if out and os.path.lexists(out) and not os.path.isdir(out):
-        sys.exit(f"{out} is a file; -o names the project's folder. Nothing was unpacked.")
-    paths, left = sandbox.unpacker_shown(given, also)
+    refuse_folder(out, by_hand)
+    left = sandbox.unpacker_shown(given)[1]
     if left:
         sys.exit(f"{left[0]} can't be shown to the unpacker in its sandbox: "
                  f"{sandbox.left_why(left[0])}. Unpack a copy of it from another folder, or "
@@ -481,6 +477,28 @@ def confined(script, args, given, out, also=(), outside=None, variables=None):
               "Unpacking in a sandbox (bubblewrap): the unpacker and the programs it starts "
               "see what you gave it, the system's programs, and nothing else of yours, write "
               "only the project's folder, and have no network.", file=sys.stderr)
+    return kind
+
+
+def refuse_folder(out, by_hand=True):
+    """Stop where out, or None, can't be a project's folder to show an
+    unpacker in its sandbox."""
+    why = projectpaths.refused_root(out) if by_hand and out else None
+    if why:
+        sys.exit(f"{out} can't be a project's folder: {why}. Nothing was unpacked.")
+    if out and os.path.lexists(out) and not os.path.isdir(out):
+        sys.exit(f"{out} is a file; -o names the project's folder. Nothing was unpacked.")
+
+
+def start_inside(kind, script, given, out, also=(), more=(), variables=None):
+    """Start script, an unpacker, again in a sandbox of kind (sandbox_for's)
+    with the options this one was given and more: its exit code. variables
+    are the environment's besides those the sandbox keeps. out is made
+    where it isn't there, since the sandbox shows a folder that is, and
+    taken away again where the unpacker inside left it empty; None is an
+    unpacker that writes nothing."""
+    import sandbox
+    paths, _ = sandbox.unpacker_shown(given, also)
     made = bool(out) and not os.path.lexists(out)
     if made:
         os.makedirs(out)
@@ -492,7 +510,7 @@ def confined(script, args, given, out, also=(), outside=None, variables=None):
              if os.path.exists(name) and os.path.abspath(name) != os.path.realpath(name)]
     try:
         return sandbox.unpack_inside(
-            kind, [sys.executable, os.path.abspath(script), "--inside"] + sys.argv[1:],
+            kind, [sys.executable, os.path.abspath(script), "--inside", *more] + sys.argv[1:],
             out, paths, named if kind == "bwrap" else (), variables)
     except sandbox.Unavailable as error:
         sys.exit(f"{error}. Nothing was unpacked.")
@@ -502,6 +520,15 @@ def confined(script, args, given, out, also=(), outside=None, variables=None):
                 os.rmdir(out)
             except OSError:
                 pass
+
+
+def refuse_occupied(out, part):
+    """Stop where the part's folder of the project out holds something."""
+    sources = os.path.join(out, "src", part)
+    if os.path.isdir(sources) and os.listdir(sources):
+        sys.exit(f"{sources} exists and is not empty; unpacking would mix two sets of "
+                 "sources. Move or empty the folder to unpack again, or name another "
+                 "part with --part. Nothing was unpacked.")
 
 
 def add_part_option(parser):
@@ -685,10 +712,7 @@ class Placed:
                          "into the layout first with util/move-to-src.py. Nothing was "
                          "unpacked.")
         sources = os.path.join(out, "src", part)
-        if os.path.isdir(sources) and os.listdir(sources):
-            sys.exit(f"{sources} exists and is not empty; unpacking would mix two sets of "
-                     "sources. Move or empty the folder to unpack again, or name another "
-                     "part with --part. Nothing was unpacked.")
+        refuse_occupied(out, part)
         if upstream:
             self._upstream(upstream)
         if from_run:

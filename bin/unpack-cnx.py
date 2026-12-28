@@ -52,6 +52,10 @@ exercises again and writes the newer ones over the cache's copies. Where
 the bank keeps an exercise's answers private, its question comes without
 them, and the report says so.
 
+It reads the repository in a sandbox with no network, as every unpacker
+does, so run by hand it has the exercises fetched first, by a program that
+isn't shown the book (in_sandbox).
+
 The repository is read, never written. Needs lxml (python3-lxml).
 
 Copyright 2026 Robert Szarka
@@ -71,8 +75,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import argparse
+import json
 import os
 import shlex
+import shutil
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -88,8 +94,10 @@ except ImportError:
              "(or pip install lxml).")
 try:
     from cnx.exercises import TOKEN_VARIABLE, Bank, cache_named, default_cache
-    from cnx.repo import Repo
+    from cnx.repo import PLAIN_NAME, Repo
     from cnx.unpack import unpack
+    import bankfetch
+    import fetching
     import unpacking
     from unpacking import Placed, add_part_option
 except ImportError:
@@ -111,7 +119,7 @@ def not_cached(args, repo, book, bank):
     have set."""
     exercises = len(bank.failures)
     pictures = len(bank.pictures_lacking)
-    if not bank.offline or not (exercises or pictures):
+    if not bank.offline or bank.asked_apart or not (exercises or pictures):
         return None
     top, repository = os.path.realpath(args.output or book.slug), os.path.realpath(args.repository)
     inside = os.path.commonpath([top, repository]) == top
@@ -142,6 +150,69 @@ def not_cached(args, repo, book, bank):
             "out of the pages: " + ", and ".join(left) + ". " + how)
 
 
+def in_sandbox(kind, args):
+    """Unpack the book in a sandbox of kind (unpacking.sandbox_for's): the
+    exit code. A run names the folder to write and asks nothing of the
+    network, so the unpacker is started again inside and that's all. By
+    hand, two things of the book are wanted before that, and nothing of
+    the repository is read out here for either: the book's name, which
+    names the folder where -o doesn't, is read by the unpacker started
+    inside for it alone; and the exercises the cache lacks are found in a
+    sandbox with no network and fetched in one that isn't shown the book
+    (bankfetch.for_book), so that the unpacking takes them from the cache."""
+    given, cache = [args.repository], args.exercises_cache or default_cache()
+    # Which of the cache's folders is read goes by whether there's a token,
+    # which itself is for the bank alone.
+    token = {TOKEN_VARIABLE: "one"} if os.environ.get(TOKEN_VARIABLE) else None
+
+    def start(out, *more, also=()):
+        return unpacking.start_inside(kind, __file__, given, out, also=[cache, *also],
+                                      more=more, variables=token)
+
+    if args.list or args.from_run or args.offline and args.output:
+        return start(None if args.list else args.output)
+    named, told = (projectpaths.mkdtemp(prefix="textbookimprover-cnx-") for _ in range(2))
+    try:
+        code = start(named, "--name-to", os.path.join(named, "book"))
+        if code:
+            return code
+        slug = name_read(os.path.join(named, "book"))
+        out, more, also = args.output or slug, [], []
+        if not args.output:
+            unpacking.refuse_folder(out)
+            more += ["-o", out]
+        unpacking.refuse_occupied(out, args.part)
+        if not args.offline:
+            try:
+                became = bankfetch.for_book(args.repository, slug, args.exercises_cache,
+                                            args.update_exercises)
+            except fetching.Stop as error:
+                sys.exit(f"{error} Nothing was unpacked.")
+            also = [os.path.join(told, "exercises.json")]
+            with open(also[0], "w", encoding="utf-8") as fh:
+                json.dump(became, fh)
+            more += ["--fetched", also[0]]
+        return start(out, *more, also=also)
+    finally:
+        for folder in (named, told):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def name_read(path):
+    """The book's name the unpacker inside wrote (--name-to), itself a file
+    and no link, and held to a plain name again: what wrote it had read
+    the repository."""
+    try:
+        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),
+                  encoding="utf-8") as fh:
+            name = fh.read(200)
+    except (OSError, ValueError):
+        name = ""
+    if not PLAIN_NAME.match(name):
+        sys.exit("The book's name couldn't be read. Nothing was unpacked.")
+    return name
+
+
 def main():
     # Every message shows a control character as its escape (projectpaths.shown).
     projectpaths.name_from_project(stdout=True)
@@ -170,6 +241,10 @@ def main():
     parser.add_argument("--no-boxes", action="store_true",
                         help="don't make the book's notes boxes (class box), "
                         "which every format draws with a border or rules")
+    # What in_sandbox gives the unpacker it starts: where to write the name
+    # of the book, and stop; and what became of the exercises it fetched.
+    parser.add_argument("--name-to", metavar="FILE", help=argparse.SUPPRESS)
+    parser.add_argument("--fetched", metavar="FILE", help=argparse.SUPPRESS)
     add_part_option(parser)
     args = parser.parse_args()
     # Run by hand, the limits a run gives its programs, before anything is
@@ -179,29 +254,11 @@ def main():
     if args.offline and args.update_exercises:
         parser.error("--update-exercises asks the bank, which --offline "
                      "doesn't: give one or the other")
-    # Read in a sandbox, by hand and in a run (unpacking.confined), where
-    # nothing is asked of the network and the project's folder is named: a
-    # run gives both. Listing a repository's books writes nothing.
-    outside = None
-    if not args.list:
-        if not args.offline:
-            # Not "exercise bank": the suites count the warnings of it.
-            outside = ("it fetches the book's exercises from OpenStax as it unpacks, and a "
-                       "sandbox has no network. With --offline, which takes them from the "
-                       "cache alone, it's unpacked in one.")
-        elif not args.output:
-            outside = ("the project's folder is named after the book, which is read first. "
-                       "Name it with -o to unpack in a sandbox.")
-    cache = args.exercises_cache or default_cache()
-    # Which of the cache's folders is read goes by whether there's a token,
-    # which itself is for the bank alone.
-    token = {TOKEN_VARIABLE: "one"} if os.environ.get(TOKEN_VARIABLE) else None
-    code = unpacking.confined(__file__, args, [args.repository],
-                              None if args.list else args.output,
-                              also=[cache] if os.path.isdir(cache) else [], outside=outside,
-                              variables=token)
-    if code is not None:
-        return code
+    # Read in a sandbox, by hand and in a run (unpacking.confined). Listing
+    # a repository's books writes nothing.
+    kind = unpacking.sandbox_for(args, [args.repository], None if args.list else args.output)
+    if kind is not None:
+        return in_sandbox(kind, args)
     try:
         repo = Repo(args.repository)
     except ValueError as exc:
@@ -213,6 +270,10 @@ def main():
         return 0
     try:
         book = repo.book(args.book)
+        if args.name_to:
+            with open(args.name_to, "w", encoding="utf-8") as fh:
+                fh.write(book.slug)
+            return 0
         book.collection         # read now, before anything's written
     except LookupError as exc:
         # In a run nobody typed the command, so the words say where a
@@ -229,8 +290,10 @@ def main():
                     + (["--update-exercises"] if args.update_exercises else [])
                     + (["--no-boxes"] if args.no_boxes else []), from_run=args.from_run)
     placed.only_book = book.slug if len(repo.books) == 1 else None
-    bank = Bank(cache=args.exercises_cache, offline=args.offline,
+    bank = Bank(cache=args.exercises_cache, offline=args.offline or bool(args.fetched),
                 update=args.update_exercises)
+    if args.fetched:
+        bank.told(args.fetched)
     result = unpack(args.repository, out, book.slug, bank=bank,
                     boxes=not args.no_boxes, placed=placed)
     how = (f"baked as OpenStax bakes style {result.style!r}" if result.baked
@@ -262,7 +325,7 @@ def main():
     warning = not_cached(args, repo, book, bank)
     if warning:
         print(warning, file=sys.stderr)
-    if bank.update:
+    if args.update_exercises:
         cached = len(bank.updated) + len(bank.unchanged) + len(bank.not_updated)
         missing = len(bank.asked & set(bank.failures))
         fetched = len(bank.asked) - cached - missing
