@@ -112,6 +112,7 @@ try:
     import coverpage
     import tiversion
     import decksave
+    import plainarchive
     import docxrepair
     import docxremediate
     import htmlremediate
@@ -249,156 +250,6 @@ def output_check_flags(args, checkable):
     return ((["--quick"] if args.quick else [])
             + (["--wcag"] + wcag.choice_flags(args) if asked else [])
             + (["--verbose"] if asked and args.verbose else []))
-
-
-def archive_entry(name):
-    """An archive entry's path as parts, None for what a system leaves
-    behind (macOS's __MACOSX and ._ files, .DS_Store, Thumbs.db), or
-    "unsafe" for one that would land outside the book: an absolute path,
-    or one with .. in it."""
-    name = name.replace("\\", "/")
-    parts = [p for p in name.split("/") if p not in ("", ".")]
-    if name.startswith("__MACOSX/") or (parts and (
-            parts[-1] in (".DS_Store", "Thumbs.db", "desktop.ini")
-            or parts[-1].startswith("._"))):
-        return None
-    if name.startswith("/") or re.match(r"^[A-Za-z]:", name) or ".." in parts:
-        return "unsafe"
-    return parts
-
-
-def unwrapped(entries):
-    """How many leading folders every entry shares and nothing else sits
-    beside ("My Book/..."), which extraction drops."""
-    strip = 0
-    while entries and all(len(parts) > strip + 1 for _, parts in entries) \
-            and len({parts[strip] for _, parts in entries}) == 1:
-        strip += 1
-    return strip
-
-
-def without_settings_names(entries, strip, notes):
-    """entries, [(info, parts)] of an archive's files, less those a program
-    run in the book's folder may take for its own settings, which aren't
-    extracted (unpacking.settings_names): one under a name beginning with
-    a dot, a .git/ above all, whose config can name a command for Git to
-    run, a file named HEAD that Git would take its folder for a
-    repository by, and a file a coding assistant takes for its
-    instructions (CLAUDE.md, AGENTS.md). A zip whose book held a .git/ had
-    it written among the sources, and one holding a CLAUDE.md had it
-    written beside the pages (measured, 2026-12-18). notes gets a row for
-    each dot name at the place it begins, with how many files it held,
-    since a folder zipped with its repository holds thousands, and one
-    for each HEAD and each instruction file. A LaTeX book's .latexmkrc
-    beside its sources is kept: a run reads it only with
-    --trust-latexmkrc (LATEXMKRC_NAMES)."""
-    import unpacking
-    relative = {id(info): "/".join(parts[strip:]) for info, parts in entries}
-
-    def kept_dot(parts):
-        return parts[-1] == ".latexmkrc" and not any(p.startswith(".") for p in parts[:-1])
-
-    refused = unpacking.settings_names(
-        [relative[id(info)] for info, parts in entries if not kept_dot(parts[strip:])])
-    dotted, kept = {}, []
-    for info, parts in entries:
-        why = refused.get(relative[id(info)])
-        if why is None or kept_dot(parts[strip:]):
-            kept.append((info, parts))
-            continue
-        first = next((i for i, p in enumerate(parts) if p.startswith(".")), None)
-        if first is None:
-            notes.append(("/".join(parts), unpacking.SETTINGS_NAME,
-                          why.replace("not written", "not extracted")))
-        else:
-            shown = "/".join(parts[:first + 1]) + ("/" if len(parts) > first + 1 else "")
-            dotted[shown] = dotted.get(shown, 0) + 1
-    for shown, count in sorted(dotted.items()):
-        notes.append((shown, unpacking.SETTINGS_NAME,
-                      f"{count} file(s) under a name beginning with a dot, which a program "
-                      "run in the folder may take for its own settings (Git's can name a "
-                      "command to run); not extracted"))
-    return kept
-
-
-def extract_zip(path, work):
-    """A plain zip's files, written into work. Folders that wrap everything
-    ("My Book/...") are dropped, so the sources sit at the top where
-    convert.py finds them; what macOS and Windows leave behind is left out;
-    and an entry that would land outside the book -- an absolute path, or
-    one with .. in it -- is refused rather than written. One holding more
-    than a project archive may (unpacking.zip_problem) stops the run before
-    anything is written. Returns the report's rows."""
-    import stat
-    import zipfile
-    import unpacking
-    problem = unpacking.zip_problem(path)
-    if problem:
-        die(f"{problem}, more than a run unpacks. Nothing was converted.")
-    notes, entries = [], []
-    with zipfile.ZipFile(path) as archive:
-        for info in archive.infolist():
-            parts = archive_entry(info.filename)
-            if parts == "unsafe":
-                notes.append((info.filename, "unsafe-path",
-                              "would land outside the book; not extracted"))
-                continue
-            if info.is_dir() or not parts:
-                continue
-            # A link, which a zip made on Unix can hold, as a tar can: its
-            # target is a path on someone else's machine, not a file.
-            if stat.S_ISLNK(info.external_attr >> 16):
-                notes.append((info.filename, "not-a-file",
-                              "a link or a special file, not a file; not extracted"))
-                continue
-            entries.append((info, parts))
-        strip = unwrapped(entries)
-        for info, parts in without_settings_names(entries, strip, notes):
-            dest = os.path.join(work, *parts[strip:])
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with archive.open(info) as source, open(dest, "wb") as out:
-                shutil.copyfileobj(source, out)
-    return notes
-
-
-def extract_tar(path, work):
-    """A tar's files, compressed or not, written into work as a zip's are
-    (extract_zip). Only files: a link, a device, or a pipe is nothing a
-    book is made of, and a link could point anywhere, so each is left out
-    and reported. One holding more files or bytes than a project archive
-    may (unpacking.over_limits) stops the run as soon as its headers say
-    so, before anything is written. Returns the report's rows."""
-    import tarfile
-    import unpacking
-    notes, entries = [], []
-    files = total = 0
-    with tarfile.open(path) as archive:
-        for info in archive:
-            if info.isfile():
-                files, total = files + 1, total + info.size
-                problem = unpacking.over_limits(os.path.basename(path), files, total,
-                                                os.path.getsize(path))
-                if problem:
-                    die(f"{problem}, more than a run unpacks. Nothing was converted.")
-            parts = archive_entry(info.name)
-            if parts == "unsafe":
-                notes.append((info.name, "unsafe-path",
-                              "would land outside the book; not extracted"))
-                continue
-            if info.isdir() or not parts:
-                continue
-            if not info.isfile():
-                notes.append((info.name, "not-a-file",
-                              "a link or a special file, not a file; not extracted"))
-                continue
-            entries.append((info, parts))
-        strip = unwrapped(entries)
-        for info, parts in without_settings_names(entries, strip, notes):
-            dest = os.path.join(work, *parts[strip:])
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with archive.extractfile(info) as source, open(dest, "wb") as out:
-                shutil.copyfileobj(source, out)
-    return notes
 
 
 def archive_targets(targets, base):
@@ -1496,9 +1347,6 @@ def project_setting(base, key):
 UNPACKER_SCRIPTS = {"cartridge": "unpack-cartridge.py", "cnx": "unpack-cnx.py",
                     "epub": "unpack-epub.py", "jekyll": "unpack-jekyll.py",
                     "site": "unpack-site.py"}
-# A tar, compressed or not, which a plain archive of a book's files can be
-# as well as a zip.
-TAR_ENDINGS = (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")
 # A part's upstream file isn't among what a run makes or what a part is
 # made of.
 NOT_UPSTREAM = ("src", "output", "sidecars", "originals")
@@ -1884,7 +1732,7 @@ def part_upstream(base, part):
             unpacker = "epub"
         elif low.endswith((".warc", ".warc.gz", ".wacz", ".mhtml", ".mht")):
             unpacker = "site"
-        elif low.endswith((".zip",) + TAR_ENDINGS):
+        elif low.endswith((".zip",) + plainarchive.TAR_ENDINGS):
             unpacker = "archive"
         if unpacker is None:
             die(projectpaths.lines(
@@ -1927,82 +1775,102 @@ def fetched_upstream(base, part, named, what):
     return name, real, str(unpacker), options
 
 
-def run_unpacker(base, part, upstream, into=None):
-    """Unpack a part's upstream file into its sources' folder, which is
-    empty, or, with into, as a part of a project made there for the
-    record's sake. Stops the run when the unpacker does, and where a plain
-    archive isn't one or is damaged: the reading raised, so the run ended
-    in a traceback, and what it had written before that stayed in the
-    folder, which a later run with the file put right read as it was, in
-    place of unpacking (measured, 2026-12-25). What such an archive wrote
-    is taken out, so the folder holds nothing again."""
-    import tarfile
+def no_sandbox(why, what="Nothing was converted."):
+    """Stop where neither sandbox can be had, why bubblewrap doesn't work."""
+    die(f"No sandbox can be had here: {why}, and the kernel has no Landlock. A run "
+        "converts in a sandbox, so that a book can't make the programs it starts read "
+        "your files or reach the network. Install bubblewrap (sudo apt install "
+        "bubblewrap; on Ubuntu 24.04, AppArmor's bwrap-userns-restrict profile from "
+        f"apparmor-profiles too), or run with --no-sandbox, for a book you trust. {what}")
+
+
+def run_plain_archive(base, part, upstream, into=None):
+    """run_unpacker for a plain zip or tar (lib/plainarchive.py): unpacked
+    in the run's temporary folder by a program in a sandbox of its own,
+    and moved into the part's folder once it's whole. The run read it
+    itself, straight into the part's folder: outside any sandbox, a run
+    unpacking a part before it starts its own; and one stopped halfway
+    left half a book there, which the next run built as the book
+    (measured, 2026-12-28). One that isn't an archive, or is damaged,
+    stops the run."""
     import unpacking
     name, real, unpacker, options = upstream
     project = into or base
-    if unpacker == "archive":
-        sources = os.path.join(project, "src", part) if into else P(base).sources(part)
-        os.makedirs(sources, exist_ok=True)
-        empty = not os.listdir(sources)
+    kind = None
+    if "--no-sandbox" not in UNPACK_ARGS and sandbox.within() is None:
+        kind, why = sandbox.available()
+        if kind is None:
+            no_sandbox(why)
+    held = projectpaths.mkdtemp(prefix="plain-archive-")
+    try:
         try:
-            notes = (extract_tar if real.lower().endswith(TAR_ENDINGS)
-                     else extract_zip)(real, sources)
-        except (tarfile.TarError, *bags.UNREAD_ZIP) as error:
-            for entry in os.scandir(sources) if empty else ():
-                if entry.is_dir(follow_symlinks=False):
-                    shutil.rmtree(entry.path, ignore_errors=True)
-                else:
-                    os.remove(entry.path)
-            die(f"Unpacking {name} for the part {part} failed: "
-                + ("it isn't a tar, or it's damaged" if isinstance(error, tarfile.TarError)
-                   else f"it can't be unpacked here ({error.strerror})"
-                   if isinstance(error, OSError) and error.errno else bags.why_unread(error))
-                + ". " + (f"src/{part}/ holds nothing, as it did. " if empty and not into else "")
+            notes = plainarchive.unpack(real, held, kind, LIMITS.seconds or None)
+            saved = os.path.join(held, plainarchive.FILES)
+            pages_saved = browser_save(saved)
+            if not pages_saved:
+                plainarchive.place(held, os.path.join(project, "src", part) if into
+                                   else P(base).sources(part))
+        except plainarchive.Stopped as stopped:
+            die(f"Unpacking {name} for the part {part} failed: {stopped}. "
+                + ("" if into else f"src/{part}/ holds nothing, as it did. ")
                 + "Nothing was converted.")
-        if browser_save(sources):
+        if pages_saved:
             # An archive of pages a browser saved is a capture of a site,
             # like a WARC: unpack-site.py strips the site's chrome and
             # names pages from their addresses, where converting the saved
             # files would keep "| Site" in every title and the browser's
             # file names.
-            held = projectpaths.mkdtemp(prefix="saved-pages-")
-            try:
-                saved = os.path.join(held, "pages")
-                shutil.move(sources, saved)
-                done = subprocess.run(
-                    [sys.executable, os.path.join(HERE, UNPACKER_SCRIPTS["site"]), saved]
-                    + options + ["-o", project, "--part", part, "--from-run", *UNPACK_ARGS],
-                    capture_output=True, text=True, stdin=subprocess.DEVNULL)
-            finally:
-                shutil.rmtree(held, ignore_errors=True)
+            done = subprocess.run(
+                [sys.executable, os.path.join(HERE, UNPACKER_SCRIPTS["site"]), saved]
+                + options + ["-o", project, "--part", part, "--from-run", *UNPACK_ARGS],
+                capture_output=True, text=True, stdin=subprocess.DEVNULL)
             if done.returncode != 0:
                 die(projectpaths.lines(
                     f"Unpacking the pages saved in {name} for the part {part} failed:",
                     projectpaths.passed_on(done.stderr.strip() or done.stdout.strip()),
                     "Nothing was converted."))
             pass_on(done)
-            if not into:
-                unpacking.write_record(base, part, unpacker, options, name)
-                say(f"{name} holds pages saved from a browser; they're unpacked as "
-                    "unpack-site.py unpacks a browser's save.")
-                if notes:
-                    say(f"NOTE: {len(notes)} thing(s) in {name} weren't extracted: a link, "
-                        "or a path leading out of the folder.")
-            return None
-        if not into:
-            unpacking.write_record(base, part, unpacker, options, name)
-            if notes:
-                # What the archive held that wasn't written (a link, a path
-                # leading out of the folder), where a person will see it.
-                report = P(base).report("unpack-report.csv", part)
-                os.makedirs(os.path.dirname(report), exist_ok=True)
-                with projectpaths.open_below(P(base).top(), report, newline="",
-                                             encoding=sidecars.CSV_ENCODING) as fh:
-                    writer = sidecars.csv_writer(fh)
-                    writer.writerow(["Where", "Check", "Detail"])
-                    writer.writerows(notes)
-                return report
+    finally:
+        shutil.rmtree(held, ignore_errors=True)
+    if into:
         return None
+    unpacking.write_record(base, part, unpacker, options, name)
+    unnamed = [row[0] for row in notes if row[1] == plainarchive.NAME_UNREAD]
+    if unnamed:
+        say(f"WARNING: {len(unnamed)} file(s) in {name} weren't extracted, each with a name "
+            f"that isn't UTF-8 or holds a NUL: {unnamed[0]}"
+            + (", and more" if len(unnamed) > 1 else "")
+            + ". Name them in UTF-8 and pack the archive again to have them in the book.")
+    if pages_saved:
+        say(f"{name} holds pages saved from a browser; they're unpacked as "
+            "unpack-site.py unpacks a browser's save.")
+        if notes:
+            say(f"NOTE: {len(notes)} thing(s) in {name} weren't extracted: a link, "
+                "or a path leading out of the folder.")
+        return None
+    if not notes:
+        return None
+    # What the archive held that wasn't written (a link, a path leading out
+    # of the folder), where a person will see it.
+    report = P(base).report("unpack-report.csv", part)
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    with projectpaths.open_below(P(base).top(), report, newline="",
+                                 encoding=sidecars.CSV_ENCODING) as fh:
+        writer = sidecars.csv_writer(fh)
+        writer.writerow(["Where", "Check", "Detail"])
+        writer.writerows(notes)
+    return report
+
+
+def run_unpacker(base, part, upstream, into=None):
+    """Unpack a part's upstream file into its sources' folder, which is
+    empty, or, with into, as a part of a project made there for the
+    record's sake. Stops the run when the unpacker does. Returns the
+    report, where there's one to name."""
+    name, real, unpacker, options = upstream
+    project = into or base
+    if unpacker == "archive":
+        return run_plain_archive(base, part, upstream, into)
     # The run's own options last, where no option of the part's can come
     # after them and name another folder to write.
     command = [sys.executable, os.path.join(HERE, UNPACKER_SCRIPTS[unpacker]), real] \
@@ -2380,7 +2248,7 @@ def unpacked_elsewhere(base):
         try:
             return os.path.isfile(path) and (
                 low.endswith((".zip", ".epub", ".warc", ".warc.gz", ".wacz", ".mhtml", ".mht")
-                             + TAR_ENDINGS) or cartridgesource.is_cartridge(path))
+                             + plainarchive.TAR_ENDINGS) or cartridgesource.is_cartridge(path))
         except OSError:
             return False
 
@@ -6397,12 +6265,7 @@ def enter_sandbox(base, args, before=None):
         return None
     kind, why = sandbox.available()
     if kind is None:
-        die(f"No sandbox can be had here: {why}, and the kernel has no Landlock. A run "
-            "converts in a sandbox, so that a book can't make the programs it starts read "
-            "your files or reach the network. Install bubblewrap (sudo apt install "
-            "bubblewrap; on Ubuntu 24.04, AppArmor's bwrap-userns-restrict profile from "
-            "apparmor-profiles too), or run with --no-sandbox, for a book you trust. Nothing "
-            "was converted.")
+        no_sandbox(why)
     if kind == "landlock":
         say(sandbox.landlock_warning(why))
     else:

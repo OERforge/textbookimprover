@@ -12191,6 +12191,89 @@ def case_cartridge(work):
     ]
 
 
+def case_plain_archive_whole(work):
+    """A plain archive named as a part's from, unpacked in the run's own
+    folder and moved into the part's once it's whole: a run told to stop,
+    or killed, while it's unpacking leaves the part's folder empty, and
+    the next unpacks the book. Straight into the part's folder, half a
+    book was left there, and the next run built it. In the sandbox and
+    without it, a name that isn't UTF-8 left out and warned of, and what
+    the archive held recorded again the same once the record is gone."""
+    import signal
+    import tarfile
+    import time
+    os.makedirs(work)
+
+    def project(name, members):
+        top = os.path.join(work, name)
+        os.makedirs(os.path.join(top, "upstream"))
+        os.makedirs(os.path.join(top, "src", "book"))
+        with open(os.path.join(top, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  title: A Book\n  parts:\n    book:\n      kind: book\n"
+                     "      from: upstream/book.tar\n")
+        with tarfile.open(os.path.join(top, "upstream", "book.tar"), "w",
+                          format=tarfile.PAX_FORMAT) as t:
+            for path, data in members:
+                info = tarfile.TarInfo(path)
+                info.size = len(data)
+                t.addfile(info, io.BytesIO(data))
+        return top
+
+    def command(top, *more):
+        return ["python3", os.path.join(BIN, "convert.py"), "-d", top, "--quick", *more]
+
+    def run(top, *more):
+        done = subprocess.run(command(top, *more), capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        return done.returncode, done.stderr
+
+    def held(top):
+        return sum(len(names) for _here, _dirs, names in os.walk(os.path.join(top, "src")))
+    page = b"# One\n\nWords.\n"
+    # Files enough that a run is still unpacking when the first is there.
+    many = [("ch1.md", page)] + [(f"data/{n}.txt", b"x") for n in range(30000)]
+    stopped = {}
+    for sign in (signal.SIGTERM, signal.SIGKILL):
+        top = project(sign.name, many)
+        process = subprocess.Popen(command(top), stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        temporary, end, begun = os.path.join(top, "output", "work", "tmp"), time.time() + 120, []
+        while not begun and process.poll() is None and time.time() < end:
+            begun = glob.glob(os.path.join(temporary, "plain-archive-*", "pages", "data", "1*"))
+            time.sleep(0.005)
+        process.send_signal(sign)
+        process.wait()
+        stopped[sign.name] = (bool(begun), process.returncode, held(top))
+    after = run(top)
+    whole = held(top)
+    old = b"caf\xe9.md".decode("utf-8", "surrogateescape")
+    named = {}
+    for name, more in (("inside", []), ("without", ["--no-sandbox"])):
+        top = project(name, [("Book/ch1.md", page), (f"Book/{old}", page)])
+        first = run(top, *more)
+        os.remove(os.path.join(top, "output", "work", "unpacked", "book.txt"))
+        named[name] = (first, run(top, "--src-status", *more)[1],
+                       sorted(os.listdir(os.path.join(top, "src", "book"))),
+                       os.path.isfile(os.path.join(top, "output", "html", "ch1.html")))
+    return [
+        ("a run told to stop, or killed, while it unpacks leaves the part's folder empty",
+         lambda: all(got[0] and got[1] != 0 and got[2] == 0 for got in stopped.values())
+         or fail(repr(stopped))),
+        ("and the next unpacks the whole book and builds it",
+         lambda: after[0] == 0 and whole == len(many)
+         and f"unpacked into src/book/ ({len(many)} file(s)), which was empty." in after[1]
+         or fail(repr(whole) + after[1][-800:])),
+        ("a file whose name isn't UTF-8 left out with a warning, the rest built, in the "
+         "sandbox and without it, and the record made again finds the folder unchanged",
+         lambda: all(
+             first[0] == 0 and page_built and there == ["ch1.md"]
+             and "WARNING: 1 file(s) in upstream/book.tar weren't extracted, each with a name "
+             "that isn't UTF-8 or holds a NUL: Book/caf\\xe9.md. Name them" in first[1]
+             and "src/book/ is what upstream/book.tar unpacks to, file for file (1)" in again
+             for first, again, there, page_built in named.values()) or fail(repr(named))),
+    ]
+
+
 def case_zip(work):
     """A plain zip of a book's files, named as a part's from: extracted
     into the part's folder with the folder around it dropped, nothing let
@@ -21775,6 +21858,7 @@ CASES = [
     ("a web archive converted directly", case_warc_direct),
     ("a Common Cartridge", case_cartridge),
     ("a plain zip of a book's files", case_zip),
+    ("a plain archive unpacked whole or not at all", case_plain_archive_whole),
     ("formulas as MathJax 2 drew them", case_mathjax2),
     ("a formula's words", case_math_words),
     ("\\notag written as \\nonumber", case_notag),

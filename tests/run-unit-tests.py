@@ -33304,8 +33304,7 @@ def check_unpacker_limits():
     import zipfile
     import bags
     import unpacking
-    convert = load(os.path.join(ROOT, "bin", "convert.py"), "convert_unpacker_limits")
-    convert.say = lambda text: None
+    import plainarchive
     work = scratch("unpacker-limits-")
     few = os.path.join(work, "few.zip")
     with zipfile.ZipFile(few, "w", zipfile.ZIP_DEFLATED) as z:
@@ -33321,6 +33320,14 @@ def check_unpacker_limits():
             info = tarfile.TarInfo(f"book/ch{n}.md")
             info.size = len(data)
             t.addfile(info, io.BytesIO(data))
+    # Two files, within the limit below, and folders, which have no bytes.
+    folders = os.path.join(work, "folders.tar")
+    with tarfile.open(folders, "w") as t:
+        for name in ("a", "b"):
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.DIRTYPE
+            t.addfile(info)
+        t.addfile(tarfile.TarInfo("c.md"))
     not_zip = os.path.join(work, "notes.txt")
     with open(not_zip, "w", encoding="utf-8") as fh:
         fh.write("not an archive\n")
@@ -33332,19 +33339,24 @@ def check_unpacker_limits():
         try:
             extract(path, into)
             return None
-        except SystemExit:
+        except plainarchive.Stopped as why:
+            said.append(str(why))
             return os.listdir(into)
+    said = []
     saved = bags.MOST_FILES, bags.MOST_RATIO, bags.RATIO_FROM
     bags.MOST_FILES, bags.MOST_RATIO, bags.RATIO_FROM = 2, 10, 1 << 10
     try:
         results["files"] = unpacking.zip_problem(few)
         results["ratio"] = unpacking.zip_problem(long_text)
-        results["zip"] = stopped(convert.extract_zip, few, os.path.join(work, "zip-out"))
-        results["tar"] = stopped(convert.extract_tar, tar_path, os.path.join(work, "tar-out"))
+        results["zip"] = stopped(plainarchive.extract_zip, few, os.path.join(work, "zip-out"))
+        results["tar"] = stopped(plainarchive.extract_tar, tar_path,
+                                 os.path.join(work, "tar-out"))
+        results["folders"] = stopped(plainarchive.extract_tar, folders,
+                                     os.path.join(work, "folders-out"))
     finally:
         bags.MOST_FILES, bags.MOST_RATIO, bags.RATIO_FROM = saved
     os.makedirs(os.path.join(work, "tar-whole"))
-    convert.extract_tar(tar_path, os.path.join(work, "tar-whole"))
+    plainarchive.extract_tar(tar_path, os.path.join(work, "tar-whole"))
     results["whole"] = sorted(os.listdir(os.path.join(work, "tar-whole")))
     return [
         ("at the real limits, small archives and a file that isn't one are taken",
@@ -33361,9 +33373,342 @@ def check_unpacker_limits():
          lambda: results["zip"] == [] or fail(str(results["zip"]))),
         ("and a tar, as its headers say so",
          lambda: results["tar"] == [] or fail(str(results["tar"]))),
+        ("and a tar of more entries than it may hold files, folders counted",
+         lambda: results["folders"] == [] and said[-1] == "folders.tar holds more than 2 "
+         "entries, more than a run unpacks" or fail(repr((results["folders"], said)))),
         ("a tar within the limit is written whole",
          lambda: results["whole"] == ["ch0.md", "ch1.md", "ch2.md"]
          or fail(str(results["whole"]))),
+    ]
+
+
+def check_plain_archive():
+    """lib/plainarchive.py, a plain zip or tar named as a part's from: a
+    program run apart, in bubblewrap and under Landlock where each can be
+    had, writes what the run would itself with no sandbox, and says the
+    same of what it leaves out; what that program can reach, by a
+    stand-in that tries; what it leaves asked before it's believed; an
+    archive that isn't one, is damaged, or takes too long, stopped in
+    words; a name no file can have; and what was unpacked moved into the
+    part's folder, or nothing of it."""
+    import errno
+    import tarfile
+    import zipfile
+    import plainarchive as pa
+    import sandbox
+    work = scratch("plain-archive-")
+    page = b"# One\n\nWords.\n"
+    files = [("My Book/ch1.md", page), ("My Book/fig/a.txt", b"a"), ("My Book/.git/config", b"x"),
+             ("My Book/fig/CLAUDE.md", b"x"), ("My Book/.latexmkrc", b"x"),
+             ("../out.md", page), ("__MACOSX/x", b"x")]
+    a_zip, a_tar = os.path.join(work, "book.zip"), os.path.join(work, "book.tar.gz")
+    with zipfile.ZipFile(a_zip, "w") as z:
+        for name, data in files:
+            z.writestr(name, data)
+
+    def tarred(path, members, mode="w"):
+        with tarfile.open(path, mode, format=tarfile.PAX_FORMAT) as t:
+            for name, data in members:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                t.addfile(info, io.BytesIO(data))
+        return path
+    tarred(a_tar, files, "w:gz")
+    with tarfile.open(os.path.join(work, "links.tar"), "w") as t:
+        info = tarfile.TarInfo("ch2.md")
+        info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
+        t.addfile(info)
+        t.addfile(tarfile.TarInfo("ch1.md"))
+    old = b"caf\xe9".decode("utf-8", "surrogateescape")
+    named = tarred(os.path.join(work, "named.tar"), [
+        (f"{old}/ch1.md", page), (f"{old}/{old}.md", page), (f"{old}/two\0.md", page)])
+    kinds = [None] + (["bwrap"] if sandbox.bwrap_works() is None else []) \
+        + (["landlock"] if sandbox.landlock_version() else [])
+    count = iter(range(1000))
+
+    def unpacked(path, kind, seconds=60):
+        """What's written, by path, and the rows; or why nothing is."""
+        held = os.path.join(work, f"held-{next(count)}")
+        os.makedirs(held)
+        try:
+            rows = pa.unpack(path, held, kind, seconds)
+        except pa.Stopped as why:
+            return str(why)
+        top, wrote = os.path.join(held, pa.FILES), {}
+        for name in pa.files_written(top):
+            with open(os.path.join(top, name), "rb") as fh:
+                wrote[name] = fh.read()
+        return wrote, sorted(map(tuple, rows))
+    made = {path: [unpacked(path, kind) for kind in kinds]
+            for path in (a_zip, a_tar, os.path.join(work, "links.tar"), named)}
+    broken = os.path.join(work, "broken.tar.xz")
+    with open(broken, "wb") as fh:
+        fh.write(b"not an archive")
+    damaged = os.path.join(work, "damaged.zip")
+    with open(a_zip, "rb") as fh, open(damaged, "wb") as out:
+        out.write(fh.read().replace(b"# One", b"# TWO", 1))
+    pipe = os.path.join(work, "pipe.zip")
+    os.mkfifo(pipe)
+    stops = {path: [unpacked(path, kind) for kind in kinds] for path in (broken, damaged, pipe)}
+    most, pa.MOST_ROWS = pa.MOST_ROWS, 2
+    try:
+        few = unpacked(a_zip, None)[1]
+    finally:
+        pa.MOST_ROWS = most
+
+    # What the program apart can reach: a stand-in in its place, started by
+    # the same call, tries what it's to be refused, on dummy files.
+    secret, beside = os.path.join(work, "outside", "secret.txt"), os.path.join(work, "beside")
+    os.makedirs(os.path.dirname(secret))
+    os.makedirs(beside)
+    with open(secret, "w", encoding="utf-8") as fh:
+        fh.write("a dummy secret\n")
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    atexit.register(listener.close)
+    stand_in = os.path.join(work, "stand-in.py")
+    with open(stand_in, "w", encoding="utf-8") as fh:
+        fh.write("import json, os, socket, sys\n"
+                 "def tried(work):\n"
+                 "    try:\n"
+                 "        work()\n"
+                 "        return 'done'\n"
+                 "    except OSError as why:\n"
+                 "        return type(why).__name__\n"
+                 "archive = sys.argv[3]\n"
+                 f"secret, beside, port = {secret!r}, {beside!r}, {listener.getsockname()[1]}\n"
+                 "rows = [[name, 'tried', tried(work)] for name, work in (\n"
+                 "    ('archive', lambda: open(archive, 'rb').read(4)),\n"
+                 "    ('archive written', lambda: open(archive, 'ab')),\n"
+                 "    ('secret', lambda: open(secret).read()),\n"
+                 "    ('beside', lambda: open(beside + '/x', 'w')),\n"
+                 "    ('network', lambda: socket.create_connection(('127.0.0.1', port), 3)))]\n"
+                 "json.dump({'rows': rows}, open(os.path.join(sys.argv[2], 'result.json'), 'w'))\n")
+    apart, calls = sandbox.python_apart, []
+
+    def tries(command, folder, kind, seconds, also=()):
+        calls.append((kind, seconds, list(also)))
+        return apart([command[0], stand_in] + command[2:], folder, kind, seconds,
+                     also=[*also, stand_in])
+
+    def forged(write, code=0, said=""):
+        """unpack's answer where the program apart does write(its FILES,
+        its folder) and ends so."""
+        def stand(command, folder, kind, seconds, also=()):
+            write(os.path.join(folder, pa.FILES), folder)
+            return code, said
+        sandbox.python_apart = stand
+        try:
+            return unpacked(a_zip, "bwrap")
+        finally:
+            sandbox.python_apart = apart
+
+    def says(folder, what):
+        with open(os.path.join(folder, pa.RESULT), "w", encoding="utf-8") as fh:
+            json.dump(what, fh)
+
+    def leaves(make):
+        def write(top, folder):
+            make(top)
+            says(folder, {"rows": []})
+        return forged(write)
+
+    def file_at(top, *names):
+        path = os.path.join(top, *names)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        return path
+    try:
+        sandbox.python_apart = tries
+        reached = {kind: unpacked(a_zip, kind, 77) for kind in kinds if kind}
+    finally:
+        sandbox.python_apart = apart
+    left = {
+        "a link": leaves(lambda top: os.symlink(secret, os.path.join(top, "ch1.md"))),
+        "a folder's link": leaves(lambda top: os.symlink(beside, os.path.join(top, "fig"))),
+        "a second name": leaves(lambda top: os.link(file_at(top, "a.md"),
+                                                    os.path.join(top, "b.md"))),
+        "a pipe": leaves(lambda top: os.mkfifo(os.path.join(top, "ch1.md"))),
+        "a .git": leaves(lambda top: file_at(top, ".git", "config")),
+        "instructions": leaves(lambda top: file_at(top, "fig", "CLAUDE.md")),
+        "a page": leaves(lambda top: file_at(top, "ch1.md"))}
+    silent = forged(lambda top, folder: None)
+    ended = forged(lambda top, folder: None, 3, "Traceback\nKilled \x1b[2J\n")
+    odd = forged(lambda top, folder: says(folder, {
+        "rows": [["n\nERROR: a\x1b[2J", "k", "d" * 5000], "not a row", ["two", "cells"]]}))
+    linked = forged(lambda top, folder: os.symlink(secret, os.path.join(folder, pa.RESULT)))
+
+    def late(command, folder, kind, seconds, also=()):
+        raise subprocess.TimeoutExpired(command, seconds)
+    sandbox.python_apart = late
+    try:
+        slow = unpacked(a_zip, "bwrap", 5)
+    finally:
+        sandbox.python_apart = apart
+    zips, pa.extract_zip = pa.extract_zip, None
+
+    def raising(error):
+        def raises(path, into):
+            raise error
+        pa.extract_zip = raises
+        try:
+            return unpacked(a_zip, None)
+        finally:
+            pa.extract_zip = zips
+    memory = raising(MemoryError())
+    full = raising(OSError(errno.ENOSPC, "No space left on device"))
+
+    # Moved into the part's folder, which is there and empty, or isn't;
+    # and stopped after the first of two.
+    def placed(name, stop=None):
+        held, sources = os.path.join(work, name), os.path.join(work, name + "-src", "book")
+        file_at(held, pa.FILES, "a", "one.md")
+        file_at(held, pa.FILES, "b.md")
+        if stop:
+            os.makedirs(sources)
+        move = shutil.move
+
+        def moves(source, dest):
+            if stop and dest.endswith("b.md"):
+                file_at(dest)
+                raise stop
+            return move(source, dest)
+        pa.shutil.move = moves
+        try:
+            pa.place(held, sources)
+            why = None
+        except BaseException as error:
+            why = f"{type(error).__name__}: {error}"
+        finally:
+            pa.shutil.move = move
+        return why, sorted(os.listdir(sources))
+    moved = placed("moved"), placed("full", OSError(errno.ENOSPC, "No space left on device")), \
+        placed("stopped", KeyboardInterrupt())
+    # How a run has it unpacked: in the sandbox that works here, with none
+    # where it was given --no-sandbox or is in one already, and not at all
+    # where none can be had.
+    convert = load(os.path.join(ROOT, "bin", "convert.py"), "convert_plain_archive")
+    heard = []
+    convert.say = heard.append
+    real = sandbox.available, sandbox.within, pa.unpack
+
+    def as_run(options=(), can=("landlock", "a reason"), within=None):
+        """The sandbox a run gives unpack, or "unread" where it reads
+        nothing."""
+        asked = []
+
+        def unpack(path, folder, kind, seconds=None):
+            asked.append(kind)
+            raise pa.Stopped("a stand-in")
+        convert.UNPACK_ARGS[:] = options
+        sandbox.available, sandbox.within, pa.unpack = lambda: can, lambda: within, unpack
+        try:
+            convert.run_plain_archive(work, "book", ("book.zip", a_zip, "archive", []))
+        except SystemExit:
+            pass
+        finally:
+            sandbox.available, sandbox.within, pa.unpack = real
+        return asked or "unread"
+    runs = [as_run(), as_run(can=("bwrap", None)), as_run(["--no-sandbox"]),
+            as_run(within="bwrap"), as_run(can=(None, "a reason"))]
+    # A program apart under Landlock whose starter is killed outright.
+    alive = None
+    if "landlock" in kinds:
+        said_by, waits = os.path.join(work, "waiting"), os.path.join(work, "waits.py")
+        os.makedirs(said_by)
+        with open(waits, "w", encoding="utf-8") as fh:
+            fh.write("import os, time\nwith open('new', 'w') as fh:\n    fh.write(str(os.getpid()))\n"
+                     "os.rename('new', 'pid')\ntime.sleep(120)\n")
+        starter = subprocess.Popen([sys.executable, "-c", (
+            f"import sys; sys.path.insert(0, {os.path.join(ROOT, 'lib')!r}); import os, sandbox\n"
+            f"sandbox.python_apart([os.path.realpath(sys.executable), {waits!r}], {said_by!r}, "
+            f"'landlock', 120, also=[{waits!r}])")])
+        end = time.time() + 60
+        while not os.path.exists(os.path.join(said_by, "pid")) and time.time() < end \
+                and starter.poll() is None:
+            time.sleep(0.02)
+        starter.kill()
+        starter.wait()
+        with open(os.path.join(said_by, "pid"), encoding="utf-8") as fh:
+            pid = int(fh.read())
+        end = time.time() + 20
+        alive = True
+        while alive and time.time() < end:
+            try:
+                with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+                    # Ended and not waited for yet is ended.
+                    alive = fh.read().rsplit(")", 1)[1].split()[0] != "Z"
+            except OSError:
+                alive = False
+            time.sleep(0.02)
+        if alive:
+            os.kill(pid, signal.SIGKILL)
+    kept = {"ch1.md": page, "fig/a.txt": b"a", ".latexmkrc": b"x"}
+    # The entry that leads out has no part in what wraps the rest.
+    rows = {("../out.md", "unsafe-path"), ("My Book/.git/", "settings-name"),
+            ("My Book/fig/CLAUDE.md", "settings-name")}
+    return [
+        ("a zip's and a tar's files written apart as they are here, the folder around them "
+         "dropped, and the same said of each thing left out",
+         lambda: all(got[0] == kept and {row[:2] for row in got[1]} == rows and got == made[p][0]
+                     for p in (a_zip, a_tar) for got in made[p]) or fail(repr(made))),
+        ("a link in a tar is left out and said",
+         lambda: all(got == ({"ch1.md": b""}, [("ch2.md", *pa.NOT_A_FILE)])
+                     for got in made[os.path.join(work, "links.tar")]) or fail(repr(made))),
+        ("a name that isn't UTF-8 or holds a NUL is left out and said, and one of the folder "
+         "around the book keeps nothing out",
+         lambda: all(set(got[0]) == {"ch1.md"} and [row[:2] for row in got[1]] == [
+             ("caf\\xe9/caf\\xe9.md", pa.NAME_UNREAD), ("caf\\xe9/two\\x00.md", pa.NAME_UNREAD)]
+             for got in made[named]) or fail(repr(made[named]))),
+        ("one that isn't an archive, one that's damaged, and a pipe, which isn't opened, "
+         "stopped in the same words",
+         lambda: all("pipe" in why for why in stops[pipe]) and stops[broken] == ["it isn't a tar, or it's damaged"] * len(kinds)
+         and stops[damaged] == ["it's damaged (Bad CRC-32 for file 'My Book/ch1.md')"] * len(kinds)
+         or fail(repr(stops))),
+        ("past the most rows, one that counts the rest",
+         lambda: len(few) == 3 and ("", "more", "1 more left out, not listed") in few
+         or fail(repr(few))),
+        ("the program apart reads the archive and can't write it, read or write beside it, or "
+         "reach the network, and is given the seconds" + ("" if kinds[1:] else "  (skipped: "
+                                                          "no sandbox can be had here)"),
+         lambda: all(dict((row[0], row[2]) for row in got[1])["archive"] == "done"
+                     and not [row for row in got[1] if row[0] != "archive" and row[2] == "done"
+                              and (row[0] != "network" or sandbox.no_network(kind))]
+                     for kind, got in reached.items())
+         and calls == [(kind, 77, [a_zip]) for kind in kinds if kind]
+         and os.listdir(beside) == [] or fail(repr((reached, calls)))),
+        ("a run has it unpacked in the sandbox that works, in none with --no-sandbox or where "
+         "it's in one already, and not at all where none can be had",
+         lambda: runs == [["landlock"], ["bwrap"], [None], [None], "unread"]
+         and "No sandbox can be had here: a reason" in heard[-1] or fail(repr((runs, heard)))),
+        ("the program apart ends with a run that's killed, under Landlock as in bubblewrap"
+         + ("  (skipped: the kernel has no Landlock)" if alive is None else ""),
+         lambda: not alive),
+        ("what it leaves is asked: a link to a file or a folder, a second name of a file, a "
+         "pipe, a .git/, and an assistant's instructions each stop it, and a page doesn't",
+         lambda: left["a page"] == ({"ch1.md": b"x"}, [])
+         and all(isinstance(why, str) and why.startswith("the program that read it left ")
+                 for name, why in left.items() if name != "a page") or fail(repr(left))),
+        ("one that says nothing, by a link too, or ends otherwise stops it, its last line "
+         "printable; and its rows are read as data",
+         lambda: silent == linked == "the program that read it left nothing to say what it did"
+         and ended == "the program that read it stopped (Killed \\x1b[2J)"
+         and len(odd[1]) == 1 and odd[1][0][0] == "n\\nERROR: a\\x1b[2J"
+         and len(odd[1][0][2]) == pa.LONGEST_NAME
+         or fail(repr((silent, linked, ended, odd)))),
+        ("one that takes too long, or runs out of memory or of disk, stops in words",
+         lambda: slow == "it took longer than the 5 seconds a program may (--max-time)"
+         and memory.startswith("it ran out of memory")
+         and full == "it can't be unpacked here (No space left on device)"
+         or fail(repr((slow, memory, full)))),
+        ("what was unpacked is moved into the part's folder whole; stopped halfway, by a full "
+         "disk or a person, none of it is there",
+         lambda: moved == ((None, ["a", "b.md"]),
+                           ("Stopped: it can't be written into the part's folder (No space left "
+                            "on device)", []), ("KeyboardInterrupt: ", []))
+         or fail(repr(moved))),
     ]
 
 
@@ -34699,15 +35044,15 @@ def check_settings_names():
     with a folder a zip holds alone counted, and no other HEAD;
     unpacking.settings_names, both, a HEAD looked for among what's left
     once the dot names are out; unpacking.write_file refusing a dot name;
-    convert.py's without_settings_names, a zip's or a tar's entries
+    plainarchive.without_settings_names, a zip's or a tar's entries
     without them, a row for each dot name where it begins with its count
     and one for each HEAD, a LaTeX book's .latexmkrc beside its sources
     kept; and archives._repository_heads, which a project archive's check
     asks, on a folder holding an empty objects/ and refs/."""
     import archives
     import bags
+    import plainarchive
     import unpacking
-    convert = load(os.path.join(ROOT, "bin", "convert.py"), "convert_settings_names")
     dotted = [bags.dot_name(n) for n in (".git/config", "a/.envrc", "a\\.git\\x", "a/b.c",
                                          "a.b/c", "..x")]
     heads = [
@@ -34734,7 +35079,8 @@ def check_settings_names():
              "Book/fig/HEAD", "Book/fig/objects/a", "Book/fig/refs/a"]
     entries = [(Entry(), name.split("/")) for name in names]
     notes = []
-    kept = ["/".join(parts) for _, parts in convert.without_settings_names(entries, 1, notes)]
+    kept = ["/".join(parts)
+            for _, parts in plainarchive.without_settings_names(entries, 1, notes)]
     data = os.path.join(out, "data")
     for folder in ("src/book/objects", "src/book/refs", "src/slides"):
         os.makedirs(os.path.join(data, *folder.split("/")))
@@ -38507,6 +38853,7 @@ GROUPS = [
     ("a project of its settings alone laid out, or stopped where it can't be",
      check_part_folders),
     ("how much an unpacker takes from an archive", check_unpacker_limits),
+    ("a plain zip or tar unpacked apart from the run", check_plain_archive),
     ("the LibreOffice profile a deck is saved with", check_deck_profile),
     ("a book's PDF figure reached by two names", check_figure_names),
     ("the LaTeX a book supplies, scanned, and LaTeX's own list of what it opened",

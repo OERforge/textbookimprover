@@ -1120,20 +1120,22 @@ def python_path():
                            if p and os.path.isabs(p) and os.path.isdir(p))
 
 
-def python_apart(command, work, kind, timeout):
+def python_apart(command, work, kind, timeout, also=()):
     """Run command, a program of TextbookImprover's own started with this
     Python (os.path.realpath(sys.executable)), apart from everything but
     work, the one folder it may write, with no network: in bubblewrap
     (apart) or under Landlock, kind; (exit code, what it wrote to its
     standard error). Its environment is the kept one, with HOME and
-    TMPDIR in work and python_path() as PYTHONPATH. Under Landlock it's
-    shown no /proc, which it doesn't read, and where it would see every
-    other process's command line. Raises subprocess.TimeoutExpired after
+    TMPDIR in work and python_path() as PYTHONPATH. also: files or
+    folders it reads where they are, shown read-only by apart_shown's
+    rules. Under Landlock it's shown no /proc, which it doesn't read, and
+    where it would see every other process's command line, and it ends
+    with this process, however that ends (_end_with_parent). Raises subprocess.TimeoutExpired after
     timeout seconds; its limits are the caller's own, which it inherits."""
     home = os.path.join(work, "home")
     os.makedirs(home, exist_ok=True)
     env = dict(kept_environment(), HOME=home, TMPDIR=home, PYTHONPATH=python_path())
-    shown = python_shown()
+    shown = python_shown() + apart_shown(also)
     if kind == "bwrap":
         done = apart(command, shown, work, env, timeout)
         return done.returncode, done.stderr
@@ -1143,7 +1145,7 @@ def python_apart(command, work, kind, timeout):
     process = subprocess.run(
         command, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
         start_new_session=True, timeout=timeout,
-        preexec_fn=lambda: landlock_restrict(read, writable))
+        preexec_fn=lambda: (_end_with_parent(), landlock_restrict(read, writable)))
     return process.returncode, process.stderr
 
 
