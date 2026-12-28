@@ -1514,6 +1514,217 @@ def case_from(work):
     ]
 
 
+def case_stopped(work):
+    """An unpacker killed while it writes a part leaves its mark there
+    (unpacking.UNFINISHED), and the next run empties the folder and
+    unpacks the book again, where part of a book was read as the book.
+    Each of the four unpackers here is killed partway, its last file cut
+    short (the CNX suite has the fifth). The EPUB's book has a picture
+    that isn't one, so its run unpacks it and builds nothing. What isn't the unpacker's own is never taken out: a file added
+    or changed since, or with nothing to unpack again, stops the run."""
+    import signal
+    import time
+    import zipfile
+    import stoppedat
+    os.makedirs(work)
+
+    def project(name, upstream, make, unpacker=""):
+        top = os.path.join(work, name)
+        os.makedirs(os.path.join(top, "upstream"))
+        make(os.path.join(top, "upstream"))
+        with open(os.path.join(top, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  identifier: org.example.b\n  version: '1.0'\n  title: A Book\n"
+                     f"  parts:\n    book:\n      kind: book\n      from:\n"
+                     f"        file: upstream/{upstream}\n"
+                     + (f"        unpacker: {unpacker}\n" if unpacker else ""))
+        return top
+
+    def cartridge(folder):
+        with zipfile.ZipFile(os.path.join(folder, "b.imscc"), "w") as z:
+            z.writestr("imsmanifest.xml", SMALL_CARTRIDGE)
+            z.writestr("a.html", "<html><head><title>Page A</title></head>"
+                                 "<body><p>A page.</p></body></html>")
+
+    def jekyll(folder):
+        for name, text in JEKYLL.items():
+            path = os.path.join(folder, "site", *name.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb" if isinstance(text, bytes) else "w") as fh:
+                fh.write(text)
+
+    def saved(folder):
+        os.makedirs(os.path.join(folder, "saved"))
+        for name in ("one", "two", "three"):
+            with open(os.path.join(folder, "saved", name + ".html"), "w") as fh:
+                fh.write("<!DOCTYPE html>\n<!-- saved from url=(0030)https://example.org/b/"
+                         f"{name}.html -->\n<html lang='en'><head><title>{name}</title></head>"
+                         f"<body><main><h1>{name}</h1><p>Words.</p></main></body></html>")
+
+    def epub(folder):
+        build_epub(os.path.join(folder, "b.epub"))
+    stops, left, after, whole = {}, {}, {}, {}
+    for name, upstream, make, unpacker in (
+            ("epub", "b.epub", epub, ""), ("cartridge", "b.imscc", cartridge, ""),
+            ("jekyll", "site", jekyll, ""), ("site", "saved", saved, "site")):
+        top = project(name, upstream, make, unpacker)
+        stops[name] = stoppedat.Stops(work, top, f"unpack-{name}.py", "upstream/" + upstream)
+        whole[name] = stops[name].at(10 ** 6)
+        left[name] = stops[name].partway(cut=True)
+        done = tool("convert.py", "-d", top, "--quick")
+        after[name] = done, stops[name].part()
+    top, stop = stops["epub"].project, stops["epub"]
+    source = os.path.join(top, "src", "book")
+
+    def halfway(change=None, *more, cut=True):
+        """What a run says of the EPUB's part stopped partway, changed by
+        change, and whether the folder is as it was."""
+        stop.partway(2, cut)
+        if change:
+            change()
+        before = stop.part()
+        done = tool("convert.py", "-d", top, "--quick", *more)
+        return done.returncode, done.stderr, stop.part() == before
+
+    def add():
+        with open(os.path.join(source, "mine.md"), "w", encoding="utf-8") as fh:
+            fh.write("# My notes\n")
+
+    def alter():
+        first = next(n for n in sorted(os.listdir(source)) if n.endswith(".html"))
+        with open(os.path.join(source, first), "a", encoding="utf-8") as fh:
+            fh.write("<p>My words.</p>")
+
+    def lead_out():
+        os.symlink(work, os.path.join(source, "out"))
+
+    def linked_page():
+        first = next(n for n in sorted(os.listdir(source)) if n.endswith(".html"))
+        kept_at = os.path.join(work, "page-elsewhere.html")
+        os.replace(os.path.join(source, first), kept_at)
+        os.symlink(kept_at, os.path.join(source, first))
+    added, altered = halfway(add), halfway(alter, cut=False)
+    linked, page_linked = halfway(lead_out), halfway(linked_page, cut=False)
+    checked, status = halfway(None, "--check-only"), halfway(None, "--src-status")
+    # An output/ emptied since keeps the mark, which is beside the pages.
+    cleaned = halfway(None, "--clean")
+    cleaned_whole = stop.part() == whole["epub"][1]
+    # And a project whose manifest records its files: a part to be unpacked
+    # again is no change to them, before output/ is emptied or after.
+    recorded = tool(os.path.join("..", "util", "write-manifest.py"), "-d", top)
+    manifest_cleaned = halfway(None, "--clean")
+    manifest_whole = stop.part() == whole["epub"][1]
+    os.remove(os.path.join(top, "ti-archive.yaml"))
+    stop.partway(2)
+    packed = tool("pack-project.py", "-d", top)
+    by_hand = tool("unpack-epub.py", os.path.join(top, "upstream", "b.epub"), "-o", top)
+    held = os.path.join(work, "b.epub")
+    os.rename(os.path.join(top, "upstream", "b.epub"), held)
+    gone = tool("convert.py", "-d", top, "--quick")
+    kept = stop.part()
+    os.rename(held, os.path.join(top, "upstream", "b.epub"))
+    # The folder emptied by a person, but for the hidden file.
+    for name in os.listdir(source):
+        path = os.path.join(source, name)
+        if name != ".unpacking":
+            shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+    alone = tool("convert.py", "-d", top, "--quick")
+    alone_whole = stop.part() == whole["epub"][1]
+    stop.partway(0)
+    marked = os.listdir(source)
+    hand_again = tool("unpack-epub.py", os.path.join(top, "upstream", "b.epub"), "-o", top)
+    hand_whole = stop.part() == whole["epub"][1]
+    # The order the folder is emptied in, the mark last.
+    import unpacking
+    stop.partway(2)
+    removed, remove, rmtree = [], os.remove, shutil.rmtree
+    os.remove = lambda path: (removed.append(os.path.basename(path)), remove(path))
+    shutil.rmtree = lambda path, **more: (removed.append(os.path.basename(path)),
+                                          rmtree(path, **more))
+    try:
+        unpacking.empty_unfinished(top, "book")
+    finally:
+        os.remove, shutil.rmtree = remove, rmtree
+    emptied = os.listdir(source)
+    # A run killed outright while its unpacker writes: the unpacker ends
+    # too, where it went on writing beside the next run's.
+    ends = True
+    if sys.platform == "linux":
+        for folder in ("src", "output"):
+            shutil.rmtree(os.path.join(top, folder))
+        os.makedirs(source)
+        held_at = os.path.join(work, "held")
+        run = subprocess.Popen(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "-d", top, "--quick"],
+            env=stop.environment(3, held_at), stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        end = time.time() + 60
+        while not os.path.exists(held_at) and time.time() < end and run.poll() is None:
+            time.sleep(0.02)
+        with open(held_at, encoding="utf-8") as fh:
+            pid = int(fh.read())
+        run.send_signal(signal.SIGKILL)
+        run.wait()
+        end, ends = time.time() + 20, False
+        while not ends and time.time() < end:
+            try:
+                with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+                    ends = fh.read().rsplit(")", 1)[1].split()[0] == "Z"
+            except OSError:
+                ends = True
+            time.sleep(0.02)
+        if not ends:
+            os.kill(pid, signal.SIGKILL)
+    half = "src/book/ holds part of a book: an unpacker was stopped while it wrote it"
+    return [
+        ("an unpacker killed partway leaves part of the book and its mark, and one that "
+         "finishes no mark",
+         lambda: all(left[n][0] == 9 and ".unpacking" in left[n][1]["src"]
+                     and left[n][1] != whole[n][1] and whole[n][0] == 0
+                     and ".unpacking" not in whole[n][1]["src"] for n in stops)
+         or fail(repr({n: (left[n][0], sorted(left[n][1]["src"])) for n in stops}))),
+        ("the next run empties the folder and unpacks the book whole, each of four unpackers, "
+         "and says so",
+         lambda: all(now == whole[n][1]
+                     and "NOTE: " + half + ". It's emptied, and upstream/" in done.stderr
+                     for n, (done, now) in after.items())
+         or fail(repr({n: (d.returncode, d.stderr[-500:]) for n, (d, _) in after.items()}))),
+        ("a file added since, one changed, and a link each stop the run, which names it and "
+         "leaves the folder as it was",
+         lambda: all(got[0] != 0 and got[2] and half in got[1] and name in got[1]
+                     and "1 file(s) there aren't what it unpacks to" in got[1]
+                     for got, name in ((added, "mine.md"), (altered, ".html"), (linked, "out"),
+                                      (page_linked, ".html")))
+         or fail(repr((added, altered, linked, page_linked))[-1500:])),
+        ("--check-only and --src-status say so and write nothing there",
+         lambda: all(got[0] == 0 and got[2] and half in got[1] for got in (checked, status))
+         and "so the part book isn't checked" in checked[1] or fail(repr((checked, status)))),
+        ("--clean takes the mark for no output, and the book is whole after it",
+         lambda: half in cleaned[1] and cleaned_whole or fail(cleaned[1][-600:])),
+        ("nor does a manifest that records the project's files stop such a run",
+         lambda: recorded.returncode == 0 and half in manifest_cleaned[1] and manifest_whole
+         and "differ" not in manifest_cleaned[1]
+         or fail(recorded.stderr[-300:] + manifest_cleaned[1][-900:])),
+        ("such a part isn't packed, nor unpacked over by hand, each saying why",
+         lambda: packed.returncode != 0 and half in packed.stderr
+         and "Nothing was packed." in packed.stderr and by_hand.returncode != 0
+         and "holds part of a book" in by_hand.stderr and ".unpacking" in by_hand.stderr
+         or fail(packed.stderr[-400:] + by_hand.stderr[-400:])),
+        ("with the upstream file gone the run stops, and what's there is kept",
+         lambda: gone.returncode != 0 and half in gone.stderr
+         and "upstream/b.epub isn't there to unpack" in gone.stderr and len(kept["src"]) > 1
+         or fail(gone.stderr[-600:])),
+        ("a folder emptied but for the mark is unpacked into as an empty one",
+         lambda: alone_whole and half not in alone.stderr
+         or fail(alone.stderr[-600:])),
+        ("by hand too, and the mark is the last thing taken out",
+         lambda: marked == [".unpacking"] and hand_again.returncode == 0 and hand_whole
+         and len(removed) > 2 and removed[-1] == ".unpacking" and emptied == []
+         or fail(repr((marked, removed)) + hand_again.stderr[-400:])),
+        ("a run killed outright takes its unpacker with it"
+         + ("" if sys.platform == "linux" else "  (skipped: not Linux)"), lambda: ends),
+    ]
+
+
 def case_from_changed(work):
     """A part whose settings name other options, or another commit, than
     its sources were unpacked by: nothing is unpacked over them, and each
@@ -1993,6 +2204,7 @@ CASES = [
     ("packages and sites that can't be read whole", case_unread),
     ("an unpacker writing a part of a project", case_part),
     ("a run unpacking a part's upstream file", case_from),
+    ("an unpacker stopped halfway", case_stopped),
     ("a part's options or commit changed since it was unpacked", case_from_changed),
     ("a part fetched by its repository's address and commit", case_from_address),
 ]

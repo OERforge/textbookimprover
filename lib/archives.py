@@ -424,6 +424,11 @@ def pack(root, target=None, include_restricted=False, with_upstream=False,
         raise Stop("The project has no project.yaml, which says what an archive holds and "
                    "under what name it's released. project-sample.yaml has what to fill in; "
                    "rename it project.yaml and pack again. Nothing was packed.")
+    import unpacking
+    for part in sorted(os.listdir(paths.top("src"))):
+        if projectpaths.PART_NAME.match(part) and unpacking.unfinished(root, part) is not None:
+            raise Stop(f"src/{part}/ holds part of a book: an unpacker was stopped while it "
+                       "wrote it. A run of convert.py unpacks it again. Nothing was packed.")
     project = _settings_or_stop(root)
     identifier = str(project.get("identifier") or "")
     version = str(project.get("version") or "").strip()

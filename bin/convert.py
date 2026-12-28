@@ -1823,7 +1823,8 @@ def run_plain_archive(base, part, upstream, into=None):
             done = subprocess.run(
                 [sys.executable, os.path.join(HERE, UNPACKER_SCRIPTS["site"]), saved]
                 + options + ["-o", project, "--part", part, "--from-run", *UNPACK_ARGS],
-                capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                **sandbox.ends_with_this())
             if done.returncode != 0:
                 die(projectpaths.lines(
                     f"Unpacking the pages saved in {name} for the part {part} failed:",
@@ -1879,7 +1880,8 @@ def run_unpacker(base, part, upstream, into=None):
         # A run asks nothing of the network: the exercises come from the
         # cache, as far as it has them, and none is asked for again.
         command = [c for c in command if c != "--update-exercises"] + ["--offline"]
-    done = subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    done = subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                          **sandbox.ends_with_this())
     if done.returncode != 0:
         die(projectpaths.lines(
             f"Unpacking {name} for the part {part} failed:",
@@ -1969,6 +1971,49 @@ def say_changed(found):
             say(f"    {one}")
 
 
+def clear_unfinished(base, part, upstream, left):
+    """A part's folder that holds part of a book, an unpacker having been
+    stopped while it wrote it (unpacking.unfinished, left), emptied for
+    the book to be unpacked again. Only of what that unpacker wrote: the
+    upstream file is unpacked to a folder of the run's own first, and
+    where something in the part's isn't what that wrote, or its beginning,
+    the run stops, since it may be a person's work. It stops too where
+    there's nothing to unpack again. What was there was read as the book:
+    a run killed with its unpacker left 109 of an EPUB's 6,000 pages, and
+    the next took them for it (measured, 2026-12-28)."""
+    import unpacking
+    names, begun = left
+    where = f"src/{part}/"
+    hidden = f"{where}{unpacking.UNFINISHED}"
+    if not names and not begun:
+        unpacking.empty_unfinished(base, part)
+        return
+    half = f"{where} holds part of a book: an unpacker was stopped while it wrote it."
+    if upstream is None or not os.path.exists(upstream[1]) or not named_commit(base, part)[1]:
+        die(f"{half} A run would unpack it again, but "
+            + (f"{PROJECT_NAME} doesn't say what from (project.parts.{part}.from)"
+               if upstream is None else f"{upstream[0]} isn't there to unpack")
+            + f". Empty {where}, the hidden file {unpacking.UNFINISHED} in it too, and unpack "
+            f"the book again; or delete {hidden} to have the folder read as it is. Nothing was "
+            "converted.")
+    work = projectpaths.mkdtemp(prefix="unpacked-again-")
+    try:
+        run_unpacker(base, part, upstream, into=work)
+        others = unpacking.not_unpacked(base, part, work)
+        if others:
+            die(f"{half} A run would empty the folder and unpack {upstream[0]} again, but "
+                f"{len(others)} file(s) there aren't what it unpacks to, so they may be yours: "
+                + ", ".join(projectpaths.shown(name) for name in others[:4])
+                + (", ..." if len(others) > 4 else "")
+                + f". Move those you want to keep out of {where} and delete the others, and "
+                f"run again; or delete {hidden} to have the folder read as it is. Nothing was "
+                "converted.")
+        unpacking.empty_unfinished(base, part, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    say(f"NOTE: {half} It's emptied, and {upstream[0]} unpacked again.")
+
+
 def unpack_upstream(base, part, check_only=False, status=False, empty_only=False):
     """A part's upstream file and its sources. Into a part's folder that
     holds nothing, the file is unpacked, and what it held is recorded;
@@ -1982,11 +2027,21 @@ def unpack_upstream(base, part, check_only=False, status=False, empty_only=False
     without it, the folder is read as it is. With empty_only, a folder
     that holds anything is left to the part's own run, which compares it
     and says what it finds, once. Returns whether a check-only run found
-    the folder empty, with nothing of the part's to check."""
+    the folder empty, with nothing of the part's to check. A folder an
+    unpacker was stopped in holds part of a book, and is emptied first
+    (clear_unfinished), or said to by a run that writes nothing there."""
     import unpacking
     upstream = part_upstream(base, part)
     sources = P(base).sources(part)
     where = os.path.join("src", part) + os.sep
+    left = unpacking.unfinished(base, part)
+    if left is not None and (status or check_only):
+        say(f"{where} holds part of a book: an unpacker was stopped while it wrote it"
+            + ("" if status else f", so the part {part} isn't checked")
+            + ". A run that builds unpacks the book again.")
+        return not status
+    if left is not None:
+        clear_unfinished(base, part, upstream, left)
     if upstream is None:
         if status:
             say(f"The part {part} names no upstream file (project.parts.{part}.from), so "
@@ -2073,6 +2128,15 @@ def unpack_upstream(base, part, check_only=False, status=False, empty_only=False
             "them). The run reads the folder as it is.")
 
 
+def to_unpack(base, part):
+    """Whether a run would unpack a part: its folder isn't there, holds
+    nothing, or holds what an unpacker that was stopped left."""
+    import unpacking
+    sources = P(base).sources(part)
+    return not os.path.isdir(sources) or not os.listdir(sources) \
+        or unpacking.unfinished(base, part) is not None
+
+
 def refuse_before_clean(base, parts, args):
     """What would stop the run whatever output/ holds, asked before
     --clean empties it: a --part the project doesn't have, settings that
@@ -2093,9 +2157,11 @@ def refuse_before_clean(base, parts, args):
                                f"Nothing was converted.{kept}"))
     for part in parts if not args.part else [args.part]:
         named = part_setting(base, part, "from")
-        if isinstance(named, dict) and "address" in named and not (
-                os.path.isdir(P(base).sources(part)) and os.listdir(P(base).sources(part))):
-            die(f"src/{part}/ holds nothing, and the commit it's unpacked from is in output/ "
+        if isinstance(named, dict) and "address" in named and to_unpack(base, part):
+            die(f"src/{part}/ holds "
+                + ("part of a book, an unpacker having been stopped while it wrote it"
+                   if os.path.isdir(P(base).sources(part)) and os.listdir(P(base).sources(part))
+                   else "nothing") + ", and the commit it's unpacked from is in output/ "
                 f"(output/work/fetched/{part}/), which --clean empties. Run without --clean, "
                 "which unpacks it and builds, or with --rebuild too, to build every target "
                 f"again. Nothing was converted.{kept}")
@@ -2136,17 +2202,23 @@ def identity_check(base, parts, draft=False, ahead=""):
     if kept is None and not draft or ahead and draft:
         return
     waiting = [f"src/{part}/" for part in parts if part_upstream(base, part) is not None
-               and not (os.path.isdir(P(base).sources(part))
-                        and os.listdir(P(base).sources(part)))] if ahead else []
+               and to_unpack(base, part)] if ahead else []
+
+    def but_waiting(manifest):
+        """manifest without the files of the parts still to be unpacked."""
+        files = [f for f in manifest["files"] if not f["path"].startswith(tuple(waiting))]
+        return dict(manifest, files=files, digests=projectarchive.digests(files))
     if waiting:
-        files = [f for f in kept["files"] if not f["path"].startswith(tuple(waiting))]
-        kept = dict(kept, files=files, digests=projectarchive.digests(files))
+        kept = but_waiting(kept)
     for part in [] if ahead else parts:
         # Only what the manifest needs: a part that holds its sources is
         # compared with its upstream file by its own run.
         unpack_upstream(base, part, empty_only=True)
     try:
         now = projectarchive.manifest(base)
+        if waiting:
+            # A part an unpacker was stopped in holds some of them.
+            now = but_waiting(now)
         carries = any(str(resolved["format"]) in ("epub", "html")
                       for _, resolved, _ in inputs.targets(base))
     except oerconfig.ConfigError:

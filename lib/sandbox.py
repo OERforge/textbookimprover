@@ -1368,6 +1368,28 @@ def build_by_hand(base, script, arguments, args, paths=(), also=(), say=None, pa
 
 # -- an unpacker ---------------------------------------------------------------
 
+PR_SET_PDEATHSIG = 1
+
+
+def _end_with_parent():
+    """In a child, before its program starts (a preexec_fn): have the
+    kernel kill it when the process that started it ends, however that
+    ends, as bubblewrap's --die-with-parent has it. Under Landlock the
+    unpacker inside is this process's own child in a session of its own,
+    and one whose starter was killed outright went on writing the part's
+    sources with nothing waiting for it."""
+    ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+
+
+def ends_with_this():
+    """For subprocess.run, what has a program this process starts killed
+    where this one is killed outright: an unpacker went on writing a
+    part's folder after its run was gone, with the lock let go for the
+    next run (measured, 2026-12-28). Nothing where the kernel isn't
+    Linux's."""
+    return {"preexec_fn": _end_with_parent} if sys.platform == "linux" else {}
+
+
 def unpacker_shown(given, also=(), home=None):
     """(paths, left) for an unpacker started again inside its sandbox
     (unpack_inside): the real paths it's shown read-only besides /usr and

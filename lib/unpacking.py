@@ -20,6 +20,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import atexit
 import filecmp
 import hashlib
 import os
@@ -379,6 +380,104 @@ def say_lost(lost):
               + ". unpack-report.csv names each.", file=sys.stderr)
 
 
+# In a part's folder of sources from before an unpacker writes the first
+# of them until it has written the last: a file that says the folder holds
+# part of a book. One is left where the unpacker was stopped, or killed.
+# There, not in output/, so that it goes with what it's about: --clean
+# empties output/, and whoever empties the folder takes it out too. No
+# unpacker writes a book's own file under a name beginning with a dot.
+UNFINISHED = ".unpacking"
+# Its line for a sidecar the unpacker began to draft.
+_DRAFTS = "drafts: "
+
+
+def unfinished(out, part):
+    """None, or for a part whose folder holds part of a book, since an
+    unpacker was stopped while it wrote it (UNFINISHED): (the names of the
+    files there, by their paths from it, the names of the sidecars that
+    unpacker began). A link is no less there."""
+    import renaming
+    sources = P(out).sources(part)
+    if not os.path.lexists(os.path.join(sources, UNFINISHED)):
+        return None
+    try:
+        text = renaming.read_below(sources, UNFINISHED, 1 << 16).decode("utf-8", "replace")
+    except renaming.Refused:
+        text = ""
+    begun = [line[len(_DRAFTS):] for line in text.splitlines() if line.startswith(_DRAFTS)]
+    found = []
+    for here, folders, names in os.walk(sources):
+        # A link to a folder is among the folders, and isn't walked into.
+        links = [name for name in folders if os.path.islink(os.path.join(here, name))]
+        found += [os.path.relpath(os.path.join(here, name), sources).replace(os.sep, "/")
+                  for name in names + links]
+    return (sorted(name for name in found if name != UNFINISHED),
+            [name for name in begun if re.match(r"[a-z][a-z-]*\.csv\Z", name)])
+
+
+def _begins(path, whole):
+    """Whether the file at path is the one at whole, or its beginning, as
+    one is that was being written when its writer was stopped."""
+    try:
+        if os.path.islink(path) or not os.path.isfile(path) or not os.path.isfile(whole):
+            return False
+        with open(path, "rb") as one, open(whole, "rb") as other:
+            for block in iter(lambda: one.read(1 << 20), b""):
+                if other.read(len(block)) != block:
+                    return False
+    except OSError:
+        return False
+    return True
+
+
+def not_unpacked(out, part, again):
+    """Of the files an unpacker that was stopped left in a part's folder
+    (unfinished), those it didn't write: each that isn't a file the same
+    unpacking writes in again, a project of its own, or the beginning of
+    one. A person may have put a file there since, or changed one, and
+    what's found so is theirs."""
+    sources, whole = P(out).sources(part), os.path.join(again, "src", part)
+    return [name for name in unfinished(out, part)[0]
+            if not _begins(os.path.join(sources, *name.split("/")),
+                           os.path.join(whole, *name.split("/")))]
+
+
+def empty_unfinished(out, part, again=None):
+    """Empty a part's folder an unpacker was stopped in, its mark last, so
+    that this stopped halfway leaves the mark; and take out a sidecar the
+    unpacker was stopped drafting, where the one in again goes on from it,
+    since one that's there is never drafted anew."""
+    sources = P(out).sources(part)
+    for name in unfinished(out, part)[1] if again else ():
+        path = P(out).sidecar(name, part)
+        whole = os.path.join(again, "sidecars", part, name)
+        if _begins(path, whole) and os.path.getsize(path) < os.path.getsize(whole):
+            os.remove(path)
+    _emptied(sources, os.listdir(sources))
+
+
+def _unmark_empty(sources):
+    """As an unpacker ends: its mark taken out where there's nothing beside
+    it, for one that stopped before it wrote any of the book (a page it
+    refuses), which leaves the part's folder as it found it."""
+    try:
+        if os.listdir(sources) == [UNFINISHED]:
+            os.remove(os.path.join(sources, UNFINISHED))
+    except OSError:
+        pass
+
+
+def _emptied(sources, names):
+    """Take names out of the folder sources, the mark of an unpacking last;
+    a link is removed, never followed."""
+    for name in sorted(names, key=lambda name: name == UNFINISHED):
+        path = os.path.join(sources, name)
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.remove(path)
+
+
 # The sources' folder of each part an unpacker has begun to write in this
 # process, each of them empty when it began (Unpacker refuses another).
 BEGUN = []
@@ -415,13 +514,9 @@ def emptied_again(folders):
             names = os.listdir(sources)
         except OSError:
             continue
-        for name in names:
-            path = os.path.join(sources, name)
+        for name in sorted(names, key=lambda name: name == UNFINISHED):
             try:
-                if os.path.isdir(path) and not os.path.islink(path):
-                    shutil.rmtree(path)
-                else:
-                    os.remove(path)
+                _emptied(sources, [name])
             except OSError:
                 pass
         emptied.append(sources)
@@ -562,9 +657,17 @@ def start_inside(kind, script, given, out, also=(), more=(), variables=None):
 
 
 def refuse_occupied(out, part):
-    """Stop where the part's folder of the project out holds something."""
+    """Stop where the part's folder of the project out holds something:
+    part of a book, an unpacker having been stopped while it wrote it
+    (UNFINISHED), or anything else. Its mark alone is an empty folder."""
     sources = os.path.join(out, "src", part)
-    if os.path.isdir(sources) and os.listdir(sources):
+    there = os.listdir(sources) if os.path.isdir(sources) else []
+    if UNFINISHED in there and len(there) > 1:
+        sys.exit(f"{sources} holds part of a book: an unpacker was stopped while it wrote "
+                 "it. Empty the folder, the hidden file "
+                 f"{UNFINISHED} in it too, and unpack again, or name another part with "
+                 "--part. Nothing was unpacked.")
+    if there and there != [UNFINISHED]:
         sys.exit(f"{sources} exists and is not empty; unpacking would mix two sets of "
                  "sources. Move or empty the folder to unpack again, or name another "
                  "part with --part. Nothing was unpacked.")
@@ -772,6 +875,21 @@ class Placed:
         # run named, when a run started the unpacker.
         projectpaths.name_from_project(None if from_run else out, stdout=True)
         BEGUN.append(sources)
+        self.mark = os.path.join(sources, UNFINISHED)
+        if os.path.lexists(self.mark):
+            os.remove(self.mark)
+        if unpacker:
+            self._mark("w", "An unpacker is writing a book into this folder. If you find this "
+                       "file when none is\nrunning, it was stopped and the folder holds part "
+                       "of the book: a run of convert.py\nunpacks it again.\n")
+            atexit.register(_unmark_empty, sources)
+
+    def _mark(self, mode, text):
+        """text into the mark that says the part's folder isn't whole yet
+        (UNFINISHED), written before anything it speaks of."""
+        with projectpaths.open_below(P(self.out).top(), self.mark, mode,
+                                     encoding="utf-8") as fh:
+            fh.write(text)
 
     def _upstream(self, upstream):
         """Settle where the part's upstream file is in the project,
@@ -850,6 +968,8 @@ class Placed:
             self.kept.append((os.path.join("sidecars", self.part, name), None))
             return None
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        if self.unpacker:
+            self._mark("a+", _DRAFTS + name + "\n")
         return path
 
     def from_lines(self, indent=2):
@@ -879,7 +999,10 @@ class Placed:
 
     def finish(self):
         """Copy the upstream file in, record what was unpacked, and say
-        what was left as it was."""
+        what was left as it was. The part's sources are all written, so
+        the mark that says they aren't goes first."""
+        if os.path.lexists(self.mark):
+            os.remove(self.mark)
         write_record(self.out, self.part, self.unpacker, self.options,
                      self.source or self.read_from, only_book=self.only_book)
         if self.copy and os.path.isdir(self.copy[0]):

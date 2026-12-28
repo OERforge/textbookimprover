@@ -4701,6 +4701,65 @@ def build_unwrapped(repo):
     module(repo, "m61016", "The Colonies", UNWRAPPED_PAGE)
 
 
+def case_stopped(work):
+    """An unpacker killed while it writes a part (the unpack suite's
+    case_stopped has the other four): the book unpacked whole by the next
+    run, the sidecar it was drafting drafted whole too, and one a person
+    wrote kept."""
+    import stoppedat
+    top = os.path.join(work, "project")
+    build_trade(os.path.join(top, "upstream", "repo"))
+    write(os.path.join(top, "project.yaml"), """project:
+  identifier: org.example.trade
+  title: Tiny Trade
+  parts:
+    book:
+      kind: book
+      from:
+        file: upstream/repo
+        unpacker: cnx
+        options: [--book=tiny-trade]
+""")
+    stops = stoppedat.Stops(work, top, "unpack-cnx.py", "upstream/repo", "--book=tiny-trade",
+                            "--offline")
+    sidecar = os.path.join(top, "sidecars", "book", "table-captions.csv")
+
+    def run():
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=top, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+    whole = stops.at(10 ** 6)[1]
+    code, few = stops.partway(3, cut=True)
+    after_few = run(), stops.part()
+    # Killed as it drafts the sidecar: the first stop that leaves one, cut.
+    for number in range(1, 200):
+        code, drafted = stops.at(number, cut=True)
+        if any(drafted["sidecars"].values()) or code != 9:
+            break
+    drafting = drafted["sidecars"].get("table-captions.csv", b"")
+    after_draft = run(), stops.part()
+    # The same stop, the person's own sidecar in place of the draft.
+    stops.at(number)
+    write(sidecar, "Table,Caption,Summary\nmine,My caption,My words\n")
+    after_own = run(), stops.part()
+    full = whole["sidecars"].get("table-captions.csv", b"")
+    return [
+        ("a CNX book an unpacker was killed writing is unpacked whole by the next run",
+         lambda: len(few["src"]) > 3 and ".unpacking" in few["src"] and few != whole
+         and after_few[1] == whole
+         and "src/book/ holds part of a book: an unpacker was stopped" in after_few[0].stderr
+         or print(after_few[0].stderr[-800:])),
+        ("a sidecar it was drafting is drafted whole, where half of one was kept as the "
+         "person's",
+         lambda: code == 9 and full.startswith(drafting) and 0 < len(drafting) < len(full)
+         and after_draft[1] == whole or print(repr((code, len(drafting), len(full))))),
+        ("and one that isn't the draft's beginning is kept",
+         lambda: after_own[1]["src"] == whole["src"]
+         and b"My caption" in after_own[1]["sidecars"]["table-captions.csv"]
+         or print(after_own[0].stderr[-800:])),
+    ]
+
+
 def case_unwrapped(work):
     repo = os.path.join(work, "osbooks-unwrapped")
     build_unwrapped(repo)
@@ -5779,6 +5838,7 @@ CASES = [
      "one cell, a form, pictures, and a matching exercise, layout tables, and "
      "summaries that read a table out", case_layout_kinds),
     ("an inquiry organizer's key and plan", case_organizers),
+    ("an unpacker stopped halfway", case_stopped),
     ("a table baking leaves outside its container", case_unwrapped),
     ("which summaries read their tables out", case_read_out),
     ("the collation", case_collation),
