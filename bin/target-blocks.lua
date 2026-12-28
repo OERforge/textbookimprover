@@ -454,11 +454,22 @@ end
 -- address is an https: one, or one with no scheme (the
 -- book's own); a frame with another (javascript:, data:, http:) isn't
 -- written, only its link's text, since the page it shows would run in the
--- book's.
+-- book's. A browser reads an attribute's name whatever its letters' case,
+-- and where a tag gives one name twice it keeps the first: so the address
+-- is the first src however it's written (frame_src), and each name is
+-- written once, in lowercase. A frame with SRC="javascript:..." before its
+-- src was written with both, and a browser took the first.
 local function frame_attribute(name)
   local lower = name:lower()
   return name:match('^[%a_][%w_.:-]*$') ~= nil and not lower:match('^on')
     and lower ~= 'srcdoc' and not lower:match('^data%-')
+end
+
+local function frame_src(el)
+  for _, pair in ipairs(el.attributes) do
+    if pair[1]:lower() == 'src' then return pair[2] end
+  end
+  return nil
 end
 
 -- An address's scheme as a browser reads it, lowercased, or nil, and the
@@ -514,14 +525,14 @@ local function embed(el, block)
   -- A source target keeps the frame, for its own filter to write.
   if FORMAT:match('markdown') or FORMAT:match('asciidoc') then return nil end
   if not ON_PAGE or IN_EPUB then
-    lost('frame', el.attributes['title'] or el.attributes['src'] or '')
-    local is_video = video_frame(el.attributes['src'])
+    lost('frame', el.attributes['title'] or frame_src(el) or '')
+    local is_video = video_frame(frame_src(el))
     return el.content:walk({ Link = function(link)
       if is_video then link.content = players.labeled('video', link.content) end
       return script_address(link.target) and link.content or link
     end })
   end
-  if not frame_address(el.attributes['src']) then
+  if not frame_address(frame_src(el)) then
     lost('frame', el.attributes['title'] or '')
     return el.content:walk({ Link = function(link) return link.content end })
   end
@@ -530,11 +541,12 @@ local function embed(el, block)
   -- there: one in src plays on behind the slides after it, but for the
   -- address reveal.js knows to pause (youtube.com's, not
   -- youtube-nocookie.com's), and every slide's is loaded at once.
-  local parts = { '<iframe' }
+  local parts, written = { '<iframe' }, {}
   for _, pair in ipairs(el.attributes) do
-    if frame_attribute(pair[1]) then
-      local name = pair[1]
-      if FORMAT == 'revealjs' and name:lower() == 'src' then name = 'data-src' end
+    local name = pair[1]:lower()
+    if frame_attribute(name) and not written[name] then
+      written[name] = true
+      if FORMAT == 'revealjs' and name == 'src' then name = 'data-src' end
       parts[#parts + 1] = (' %s="%s"'):format(name, escape(pair[2]))
     end
   end

@@ -27447,7 +27447,22 @@ def check_frames():
     adoc = run(sentence, "markdown", "asciidoc", "markdown-html.lua", "target-blocks.lua",
                "markdown-source.lua")
     back = run(adoc, "asciidoc", "html", "markdown-html.lua", "target-blocks.lua")
+    # A browser reads SRC as src, and keeps the first of a name given twice.
+    doubled = ('::: {.embed SRC="javascript:void(0)" src="https://example.org/a" title="A"}\n'
+               '[First](https://example.org/a)\n:::\n\n'
+               '::: {.embed src="https://example.org/b" Src="data:text/html,dummy" '
+               'ALLOWfullscreen="" allowfullscreen="1" title="B"}\n'
+               '[Second](https://example.org/b)\n:::\n')
+    twos = [run(doubled, "markdown", to, "target-blocks.lua") for to in ("html", "revealjs")]
     return [
+        ("one given its address twice, in other letters, is read as a browser reads it, by the "
+         "first: a script's first isn't written, and a second isn't written after the first, "
+         "nor any name twice",
+         lambda: all("javascript" not in out and "data:text" not in out and "First" in out
+                     and out.count("<iframe") == 1 and out.lower().count("src=") == 1
+                     and out.lower().count("allowfullscreen") == 1
+                     and f'{name}="https://example.org/b"' in out
+                     for out, name in zip(twos, (" src", "data-src"))) or fail(repr(twos))),
         ("a presentation's has its address in data-src alone, and a page's in src, and neither a "
          "handler or a data- attribute of its source's",
          lambda: shown == '<iframe data-src="https://www.youtube.com/embed/abc" title="A shift" '
