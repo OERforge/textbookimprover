@@ -772,11 +772,15 @@ def _own_or_https(address):
 def _player(tag, attrs):
     """Whether a start tag is a book's embedded player (PLAYERS): an
     <iframe> whose address, as a browser reads it, is https: or has no
-    scheme, as target-blocks.lua's frame_address has it, with no srcdoc."""
+    scheme, as target-blocks.lua's frame_address has it, with no srcdoc.
+    A presentation's has its address in data-src, which reveal.js makes
+    its src when its slide is shown."""
     if _local(tag) != "iframe":
         return False
     values = {_local(name): value for name, value in attrs}
-    return "srcdoc" not in values and _own_or_https(values.get("src"))
+    addresses = [values[name] for name in ("src", "data-src") if name in values]
+    return ("srcdoc" not in values and bool(addresses)
+            and all(_own_or_https(address) for address in addresses))
 
 
 def _written_picture(tag, attrs):
@@ -872,7 +876,8 @@ def _tag_findings(found, tag, attrs, written=False):
         src = dict(attrs).get("src")
         found.add("scripts", _cut(src) if src else "written inline")
     elif _player(tag, attrs):
-        found.add(PLAYERS, _cut(dict(attrs).get("src") or ""))
+        values = dict(attrs)
+        found.add(PLAYERS, _cut(values.get("src") or values.get("data-src") or ""))
     elif written and _written_picture(tag, attrs):
         pass
     elif tag in ("iframe", "frame", "object", "embed", "applet", "portal", "frameset"):

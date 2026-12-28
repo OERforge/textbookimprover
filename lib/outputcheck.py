@@ -151,8 +151,12 @@ def plays_itself(tag, attributes):
             and not (tag == "video" and "muted" in attributes):
         src = attributes.get("src") or ""
         return f"<{tag}>" + (f" {src[:80]}" if src else "")
-    if tag == "iframe" and _asks_to_play(attributes.get("src")):
-        return attributes["src"][:120]
+    if tag == "iframe":
+        # A presentation's frame has its address in data-src, loaded when
+        # its slide is shown.
+        for address in (attributes.get("src"), attributes.get("data-src")):
+            if _asks_to_play(address):
+                return address[:120]
     return None
 
 

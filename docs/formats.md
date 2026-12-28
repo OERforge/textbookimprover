@@ -205,7 +205,21 @@ Pandoc's HTML writer hides a figure's caption from a screen reader where it says
 
 ### A video or a sound
 
-A page has a video or a sound in either of two ways, in Markdown or in HTML. A Markdown page can name one as it names a picture, `![A dot crosses the screen.](clip.mp4)`; the file's extension says what it is (`.mp4`, `.m4v`, `.mov`, `.webm`, `.mkv`, and `.ogv` a video; `.mp3`, `.m4a`, `.ogg`, `.oga`, `.opus`, `.wav`, and `.flac` a sound). Or a page can have HTML's own `<video>` or `<audio>`, which is what takes captions, a picture shown before it plays, and more than one file:
+A page has a video or a sound in either of two ways, in Markdown or in HTML, and either can have captions.
+
+**In Markdown**, a page names one as it names a picture. The file's extension says what it is (`.mp4`, `.m4v`, `.mov`, `.webm`, `.mkv`, and `.ogv` a video; `.mp3`, `.m4a`, `.ogg`, `.oga`, `.opus`, `.wav`, and `.flac` a sound), and the words in the brackets are its description. One with captions, or with the video in a second format, is that in a span of class `player`, with a link to each other file:
+
+```markdown
+![A dot crosses the screen.](clip.mp4)
+
+[![A dot crosses the screen.](clip.mp4){poster=still.png width=640}
+[English](clip.vtt){.track kind=captions srclang=en}
+[WebM](clip.webm){.source type="video/webm"}]{.player}
+```
+
+A link of class `track` is a captions file, its text the name a reader chooses it by, `kind` what it holds (`captions`, `subtitles`, `descriptions`, or `chapters`), and `srclang` its language; a link of class `source` is the same video in another format. `poster` is the picture shown before the video plays. This is Pandoc's own Markdown (a [bracketed span](https://pandoc.org/MANUAL.html#extension-bracketed_spans) and [attributes](https://pandoc.org/MANUAL.html#extension-link_attributes)), but what makes a player of it is TextbookImprover: Pandoc alone shows the captions file as a link.
+
+**In HTML**, in a Markdown page or an HTML one, it's the element a browser reads:
 
 ```html
 <video controls width="640" poster="still.png" aria-label="A dot crosses the screen.">
@@ -215,16 +229,42 @@ A page has a video or a sound in either of two ways, in Markdown or in HTML. A M
 </video>
 ```
 
-Its description is its `aria-label`, else its `title`, else the words between its tags, unless they're only the usual ones for an old browser ("Your browser does not support the video tag."). A row of `image-alt.csv` ([Sidecars](sidecars.md)) gives it one, or another, as it gives a picture one, and a video or a sound with none is listed in `image-alt-missing.csv`. AsciiDoc's `video::clip.mp4[]` and `audio::talk.mp3[]` are read too, and have no description of their own.
+Its description is its `aria-label`, else its `title`, else the words between its tags, unless they're only the usual ones for an old browser ("Your browser does not support the video tag.").
+
+However it's written, a row of `image-alt.csv` ([Sidecars](sidecars.md)) gives it a description, or another, as it gives a picture one, and a video or a sound with none is listed in `image-alt-missing.csv`. The captions are a WebVTT file (`.vtt`). AsciiDoc's `video::clip.mp4[]` and `audio::talk.mp3[]` are read too, and have no description of their own and no captions; for those, an AsciiDoc page has the HTML in a passthrough (`++++`).
 
 What each target has:
 
 - **A page and a reveal.js presentation** play it, its files copied beside the page with its captions. The player is written anew from what the page's tag says by name: its files, its captions and other tracks, its description, `width`, `height`, `poster`, `preload`, `loop`, `muted`, `playsinline`, and the `id`, `class`, `title`, `lang`, `dir`, and `style` any element has. Nothing else of the tag is kept, since an `onerror` or an `onplay` is a script. It always has its controls, and it never starts by itself, whatever the page asked: a sound that does is heard over a screen reader ([WCAG 1.4.2](https://www.w3.org/WAI/WCAG21/Understanding/audio-control.html)).
-- **An EPUB** holds the files and plays them, where the reading system can. When a video starts and ends (`clip.mp4#t=10,20`), which a page keeps, isn't kept there. One on another server is a link to it.
-- **A Word file, a PDF, LaTeX, and a PowerPoint file** have its description where it stood, or a link where it's on another server, or its file's name where it has no description. A Word file's are listed in `fidelity.csv` as `medium`, and a run says so of the others.
-- **A Markdown copy** has `![…](clip.mp4)`, and one with captions or more files as a span of class `player`, which reads back to the same player and which you can write yourself: `[![A dot crosses the screen.](clip.mp4)[English](clip.vtt){.track kind=captions srclang=en}]{.player}`. Another file is a link of class `source`. **An AsciiDoc copy** has the HTML in a passthrough (`++++`), since AsciiDoc's own macro has no description and no captions.
+- **An EPUB** holds the files, its captions among them, and plays them, where the reading system can. One on another server is a link to it.
+- **A Word file, a PDF, LaTeX, and a PowerPoint file** have its description where it stood, after a word that says what the words describe, "Video: A dot crosses the screen.", or its file's name where it has no description. One on another server is a link to it, as in an EPUB, labeled so too. The words are `media.video_label` and `media.audio_label` ([Configuration](conversion-settings.md)), for a book in another language, and a description that opens with its label's word doesn't get it twice. A Word file's are listed in `fidelity.csv` as `medium`, and a run says so of the others.
+- **A Markdown copy** has the Markdown above, and **an AsciiDoc copy** the HTML in a passthrough, since AsciiDoc's own macro has no description and no captions. Both read back to the same player.
+
+A YouTube or Vimeo video is a frame, the `<iframe>` its site gives you to copy, with a `title` that says what it shows. It plays on a page and in a reveal.js presentation, where it's loaded when its slide is shown and gone when the slide is left, the video with it. An EPUB, a Word file, a PDF, LaTeX, and a PowerPoint file have a link to the video's own page, labeled as above. Its captions are the ones its site has.
 
 A run stops where a file it names isn't there, captions among them, as it does for a picture, and where one is on another server ([What a part reads](layout.md#what-a-part-reads)). A `<video>` or an `<audio>` with no closing tag beside it, or with no file a page can play (a `file:` or a script's address), is left out with a warning, and the words inside it kept. The output check lists a video with no captions as a note, `media-no-captions` ([Checking the output](checking.md)).
+
+#### Seeing it play on your own computer
+
+A page opened from its folder, by a double click, isn't what a reader gets from a website. Chrome and Edge load no captions for a page opened so, saying nothing on the page, and [YouTube's player asks for the address of the page it's on](https://support.google.com/youtube/answer/171780), which such a page doesn't have, and shows an error. To see a page as a reader will, have a web server on your own computer give it to the browser. Python has one:
+
+```bash
+cd output/html
+python3 -m http.server 8000 --bind 127.0.0.1
+```
+
+Then open `http://localhost:8000/`. The captions show and YouTube's player has its address, but this server sends a file only from its beginning, so in Chrome a video can't be moved along by its slider. Without `--bind 127.0.0.1` it answers any computer on your network, which can then read everything in the folder.
+
+`util/contrib/serve-html.py` does the same without either drawback, and its first page lists the folder's pages by their titles, those in the folders inside it too, so one run in `output/` lists every target's. With `T` the directory the tools are in ([Installation](installation.md#getting-the-tools)):
+
+```bash
+cd output
+python3 $T/util/contrib/serve-html.py
+```
+
+It says the address to open, `http://localhost:8000/` or the next port that's free (`--port` names one, and `--open` opens your browser there), and Ctrl-C stops either ([Contributed tools](utilities.md#contributed-tools)).
+
+#### What a video's file says about its people
 
 What a video's or a sound's file says about its people isn't taken out, as [a picture's is](configuration.md#what-a-pictures-file-says-about-its-people): a phone's video can say where it was made. `ffprobe -show_entries format_tags clip.mp4` shows what one says, and `ffmpeg -i clip.mp4 -map_metadata -1 -c copy clean.mp4` writes a copy without it.
 
@@ -284,7 +324,7 @@ The post-processing finds what it changes by marks the target puts on the elemen
 | `code-language` | A code block's language, and so its highlighting, is lost, when its name holds more than letters and digits. |
 | `layout-table` | A layout table comes back as a data table, since Word keeps no mark of one. |
 | `frame` | A frame, a video say, becomes a link to what it shows. |
-| `medium` | A video or a sound becomes its description, or a link where it's on another server ([A video or a sound](#a-video-or-a-sound)). |
+| `medium` | A video or a sound becomes its description after "Video:" or "Audio:", a link where it's on another server ([A video or a sound](#a-video-or-a-sound)). |
 | `cell-headers` | A table's cells lose the header cells they name (`headers`); its header rows and column stay. |
 | `alt-formula` | A formula in an image's alt text comes back as its text, which is all a description holds ([A picture's alt text](#a-pictures-alt-text)). |
 | `figure-blocks` | A figure holding more than pictures is written as what it holds, one block after another, its caption after them, and comes back so: the caption a paragraph, or the caption of a table it ends with. |

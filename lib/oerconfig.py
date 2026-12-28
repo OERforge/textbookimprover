@@ -1657,6 +1657,34 @@ def _from_problems(source, what):
 # writing
 # --------------------------------------------------------------------------
 
+# What a string in double quotes can't hold as it is, or a person reading
+# it couldn't see: each written by its number, but a NUL and half of a
+# surrogate pair, which no reader here takes, as U+FFFD.
+_ESCAPED = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff\ud800-\udfff]")
+
+
+def _numbered(found):
+    character = found[0]
+    if character in "\n\t":
+        return {"\n": "\\n", "\t": "\\t"}[character]
+    if character == "\0" or "\ud800" <= character <= "\udfff":
+        return "\\uFFFD"
+    return ("\\x%02X" if ord(character) < 256 else "\\u%04X") % ord(character)
+
+
+def _reads_back(text):
+    """Whether YAML reads a string written bare as itself, alone and in a
+    list; a day it reads as a date (2026-12-28) is written bare as well,
+    as a setting that takes one has it."""
+    try:
+        read = [yaml.load("k: " + text, Loader=SafeLoader)["k"],
+                *yaml.load("[" + text + "]", Loader=SafeLoader)]
+    except (yaml.YAMLError, KeyError, TypeError):
+        return False
+    return len(read) == 2 and all(isinstance(each, (str, datetime.date)) and str(each) == text
+                                  for each in read)
+
+
 def _scalar(value):
     """YAML for one value, quoted whenever leaving it bare would change it."""
     if value is None:
@@ -1685,9 +1713,14 @@ def _scalar(value):
              # inside a flow sequence, and this is used for both, so it
              # has to be quoted either way.
              or "," in text
-             or ": " in text or text != text.strip())
+             or ": " in text or text != text.strip()
+             # And what YAML itself reads as something else or can't read:
+             # a colon at its end, " #", which begins a comment, and 1:30,
+             # which is ninety.
+             or _ESCAPED.search(text) or not _reads_back(text))
     if risky:
-        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        return '"' + _ESCAPED.sub(
+            _numbered, text.replace("\\", "\\\\").replace('"', '\\"')) + '"'
     return text
 
 

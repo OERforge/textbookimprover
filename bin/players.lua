@@ -80,6 +80,9 @@ local TRACK_KINDS = { captions = true, subtitles = true, descriptions = true,
                       chapters = true }
 
 M.TAGS = { video = true, audio = true, source = true, track = true }
+-- The attribute an EPUB's player has its time in until build-epub.py has
+-- put it after the file's name.
+M.TIME_BESIDE = 'data-oer-time'
 
 local function trimmed(text)
   return (text:gsub('%s+', ' '):gsub('^ ', ''):gsub(' $', ''))
@@ -222,15 +225,25 @@ end
 
 -- The words between the tags are for a browser that can't play a video,
 -- and are what a person wrote about it, or that the browser can't: "Your
--- browser does not support the video tag." describes nothing. The word for
--- a browser in the languages most often met, Polish's and Russian's too.
-local STOCK = { 'browser', 'navegador', 'navigateur', 'przeglądark', 'браузер', 'html5' }
+-- browser does not support the video tag." describes nothing. So are taken
+-- words that name a browser, or HTML5, and what one can't do, in the
+-- languages most often met, Polish and Russian among them; those that name
+-- a browser and say something else of it are a description.
+local BROWSER = { 'browser', 'navegador', 'navigateur', 'przeglądark', 'браузер', 'html5' }
+local CANNOT = { 'support', "can't play", 'can’t play', 'cannot play', "can't display",
+                 'can’t display', 'cannot display', 'unable to', 'upgrade', 'update your',
+                 'soporta', 'admite', 'no puede', 'suport', 'compatib', 'compatív',
+                 'en charge', 'permet pas', 'unterstütz', 'abspielen', 'wiedergeben',
+                 'ondersteun', 'støt', 'mendukung', 'obsługuj', 'поддержива' }
 local function describes(text)
-  local lower = text:lower()
-  for _, word in ipairs(STOCK) do
-    if lower:find(word, 1, true) then return false end
+  local lower = pandoc.text.lower(text)
+  local function has(list)
+    for _, word in ipairs(list) do
+      if lower:find(word, 1, true) then return true end
+    end
+    return false
   end
-  return text:match('%S') ~= nil
+  return text:match('%S') ~= nil and not (has(BROWSER) and has(CANNOT))
 end
 
 -- The player opening to its closing tag makes, middle what's between
@@ -444,9 +457,12 @@ function M.markup(img, links, xhtml, held)
   end
   sources = sources:filter(ours)
   if #sources == 0 then return nil, label end
-  -- An EPUB's writer looks for a file of the whole name, #t= and all.
-  local time = not held and img.attributes.time
-  time = time and time:match(TIME) and '#t=' .. time or ''
+  -- An EPUB's writer looks for a file of the whole name, #t= and all, so
+  -- the time goes beside the address there, for build-epub.py to put after
+  -- the name Pandoc gives the file.
+  local time = img.attributes.time
+  time = time and time:match(TIME) and time or nil
+  local after = time and not held and '#t=' .. time or ''
 
   local out = {}
   local function put(name, value)
@@ -499,13 +515,15 @@ function M.markup(img, links, xhtml, held)
   end
   if #style > 0 then put('style', table.concat(style, '; ')) end
   if #sources == 1 then
-    put('src', rename(sources[1].src) .. time)
+    put('src', rename(sources[1].src) .. after)
+    if held then put(M.TIME_BESIDE, time) end
     out[#out + 1] = '>'
   else
     out[#out + 1] = '>'
     for _, source in ipairs(sources) do
       out[#out + 1] = '<source'
-      put('src', rename(source.src) .. time)
+      put('src', rename(source.src) .. after)
+      if held then put(M.TIME_BESIDE, time) end
       if source.type and source.type:match('^%a+/[%w.+-]+$') then put('type', source.type) end
       out[#out + 1] = close
     end
@@ -537,24 +555,44 @@ function M.markup(img, links, xhtml, held)
   return table.concat(out), label
 end
 
+-- The word before a description where nothing plays, media.video_label and
+-- media.audio_label, so that a reader knows what the words describe; a
+-- description that opens with the word itself ("Video of a dot") has it
+-- already.
+local LABELS = { video = os.getenv('MEDIA_VIDEO_LABEL') or 'Video:',
+                 audio = os.getenv('MEDIA_AUDIO_LABEL') or 'Audio:' }
+function M.labeled(kind, inlines)
+  local label = trimmed(LABELS[kind] or '')
+  local word = pandoc.text.lower((label:gsub('[%s%p]+$', '')))
+  local said = pandoc.text.lower(trimmed(pandoc.utils.stringify(inlines)))
+  if label == '' or word ~= '' and said:sub(1, #word) == word
+      and not said:sub(#word + 1, #word + 1):match('[%w\128-\255]') then
+    return inlines
+  end
+  local out = words(label)
+  out:insert(pandoc.Space())
+  out:extend(inlines)
+  return out
+end
+
 -- What stands for a player where nothing plays, in a PDF, a Word file, or
 -- a PowerPoint file, and in an EPUB for one on another server: its
--- description, a link to it where it has an address of its own, under the
--- player's id, for the links to it. And its label, and whether it's a
--- link.
+-- description after its label, a link to it where it has an address of its
+-- own, under the player's id, for the links to it. And the description
+-- alone, as text.
 function M.stand_in(img, links)
-  local _, label, sources = parts(img, links)
-  local text, linked = words(label ~= '' and label or name_of(img.src)), false
+  local kind, label, sources = parts(img, links)
+  local text = M.labeled(kind, label ~= '' and img.caption or words(name_of(img.src)))
   for _, source in ipairs(sources) do
-    if not linked and is_remote(source.src) and plays(source.src) then
-      text, linked = pandoc.Inlines({ pandoc.Link(text, source.src) }), true
+    if is_remote(source.src) and plays(source.src) then
+      text = pandoc.Inlines({ pandoc.Link(words(pandoc.utils.stringify(text)), source.src) })
+      break
     end
   end
-  if label ~= '' and not linked then text = img.caption end
   if img.identifier ~= '' then
     text = pandoc.Inlines({ pandoc.Span(text, pandoc.Attr(img.identifier)) })
   end
-  return text, label, linked
+  return text, label
 end
 
 M.name_of = name_of

@@ -226,7 +226,13 @@ Decisions about TextbookImprover itself whose reasons aren't obvious from the co
 
 **The player's markup is ours, by a list of what's kept.** `<video onerror="…">` runs a script, as `<img onerror>` does, and the alternative, taking the handlers off the page's own tag, is a list of what to leave out, which is never whole. Autoplay isn't kept (WCAG 1.4.2 and 2.2.2), though an `<iframe>`'s address can still ask its player for it, which the output check notes.
 
-**A target that can't play one has its description, not nothing and not a link to the file.** A Word file's or a PDF's link to a file beside it is dead once the file is sent to someone. A PDF can hold a video, but few readers play one.
+**A target that can't play one has its description, not nothing and not a link to the file.** A Word file's or a PDF's link to a file beside it is dead once the file is sent to someone. A PDF can hold a video, but few readers play one. The description has "Video:" or "Audio:" before it (2026-12-28), since the words alone, "A dot crosses the screen.", read as a caption with its picture gone. The word is a setting (`media.video_label`, `media.audio_label`), as a notes page's is, for a book in another language, and it's written by the target, so a page's, an EPUB's, and a Markdown copy's description never has it.
+
+**A frame in a presentation has its address in `data-src`** (2026-12-28; `embed` in `bin/target-blocks.lua`). reveal.js sets a `data-src` frame's `src` as its slide is shown and takes it away as it's left. One written with `src` was loaded with the presentation, every slide's at once, and a video in it played on after its slide: reveal.js pauses only the frames whose address holds `youtube.com/embed/` or `player.vimeo.com/`, and not `youtube-nocookie.com`'s. A picture's `data-src` is still made `src`, since without the scripts there'd be no picture, where a frame's page is another site's and needs the network anyway. A frame's own `data-` attributes aren't written, since reveal.js acts on some (`data-src`, `data-autoplay`).
+
+**An EPUB's player has its time in an attribute until Pandoc has written the file.** The writer looks for a file of the whole name, `clip.mp4#t=10,20`, and finds none, so `players.lua` writes the time beside the address and `build-epub.py` puts it after the name the writer gave the file.
+
+**`util/contrib/serve-html.py` refuses a request that names another host.** It answers this computer alone, but a website open in the same browser can have its own name lead to 127.0.0.1 (DNS rebinding) and would then read the folder's files as its own. The request still says the website's name in its `Host`. Another site's page that names the server outright is kept from what it's answered with by `Cross-Origin-Resource-Policy`.
 
 **The captions note is a note.** Nothing here can tell a film of someone speaking from a silent one, which needs none.
 

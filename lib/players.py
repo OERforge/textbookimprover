@@ -12,6 +12,7 @@ JSON:
     each(blocks, target)   [(node, whether it has captions)]
     held(blocks, target)   {"video": 2, "audio": 0, "captioned": 1}
     not_played(blocks, target)   what a PDF has in place of each, or None
+    labels(settings)       bin/players.lua's words before a description
 
 Copyright 2026 Robert Szarka
 
@@ -119,6 +120,14 @@ def held(blocks, target):
             found[kind(node)] += 1
             found["captioned"] += captioned
     return found
+
+
+def labels(settings):
+    """The environment bin/players.lua reads the word before a video's and
+    a sound's description from, where a target plays neither: a target's
+    settings' media.video_label and media.audio_label."""
+    return {"MEDIA_VIDEO_LABEL": str(settings["media.video_label"] or ""),
+            "MEDIA_AUDIO_LABEL": str(settings["media.audio_label"] or "")}
 
 
 def not_played(blocks, target):

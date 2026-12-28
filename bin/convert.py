@@ -4803,6 +4803,13 @@ def fill_namerefs(base, stems):
     return filled
 
 
+# A cross-reference to another file as Pandoc's AsciiDoc reader leaves it,
+# the file's name in the fragment: two.adoc, two.adoc#_a_section, or
+# two#_a_section. No name with a colon, so that no fragment becomes an
+# address with a scheme.
+OTHER_FILE = re.compile(r"([^/#?:][^#?:]*?)(\.(?:adoc|asciidoc|md))?(#.*)?", re.S)
+
+
 def resolve_asciidoc_xrefs(base, stems, kind="AsciiDoc"):
     """Cross-references between the chapters of an AsciiDoc book, which
     were one document when Asciidoctor built it and are pages here.
@@ -4811,9 +4818,17 @@ def resolve_asciidoc_xrefs(base, stems, kind="AsciiDoc"):
     resolves that to the section's id, and Pandoc's reader (3.11) leaves
     the title as the fragment. <<crypto_review>> names an id that may
     now be in another chapter. Each such link goes to the heading or the
-    id, on whichever page holds it, when exactly one does. Returns the
-    number resolved."""
-    docs, ids, titles = {}, {}, {}
+    id, on whichever page holds it, when exactly one does.
+
+    xref:two.adoc[the next chapter] names a file, and xref:two.adoc#_later[]
+    or <<two#_later>> a place in it, which Asciidoctor makes a link to
+    two.html; the reader (3.14 and 3.15 alike) takes the whole for a place
+    on the same page. Each goes to the file's page, or, where the file is
+    no page of the book, to the file, which the run then looks for as any
+    other a page names. One with no words of its own, which the reader
+    gives the file's name, gets the page's title. Returns the number
+    resolved."""
+    docs, ids, titles, title_of = {}, {}, {}, {}
 
     def text(inlines):
         return " ".join("".join(i.get("c", " ") if i["t"] == "Str" else " "
@@ -4841,7 +4856,24 @@ def resolve_asciidoc_xrefs(base, stems, kind="AsciiDoc"):
         title = docs[stem].get("meta", {}).get("title")
         if title and title.get("t") == "MetaInlines":
             titles.setdefault(text(title["c"]), set()).add((stem, ""))
+            if not re.search('"(Link|Note)"', json.dumps(title["c"])):
+                title_of[stem] = title["c"]
     resolved = 0
+
+    def another_file(link, fragment):
+        """Whether fragment names another file, and link then goes to it."""
+        named = kind == "AsciiDoc" and OTHER_FILE.fullmatch(fragment)
+        if not named:
+            return False
+        name, extension, anchor = named.groups()
+        page = safe_stem(unquote(name)) if "/" not in name else None
+        if page not in docs and not extension or not (extension or anchor):
+            return False
+        anchor = anchor if anchor and anchor != "#" else ""
+        link["c"][2][0] = (page + ".html" if page in docs else name + extension) + anchor
+        if page in title_of and text(link["c"][1]) == fragment:
+            link["c"][1] = title_of[page]
+        return True
 
     def fix(node, stem):
         nonlocal resolved
@@ -4862,6 +4894,8 @@ def resolve_asciidoc_xrefs(base, stems, kind="AsciiDoc"):
                                          else page + ".html") + (
                                 "#" + anchor if anchor else "")
                             resolved += 1
+                        elif another_file(node, fragment):
+                            resolved += 1
             for value in node.values():
                 fix(value, stem)
         elif isinstance(node, list):
@@ -4876,7 +4910,7 @@ def resolve_asciidoc_xrefs(base, stems, kind="AsciiDoc"):
                 json.dump(doc, fh)
     if resolved:
         say(f"{resolved} {kind} cross-reference(s) resolved to the "
-            "section or id they name.")
+            "section, id, or page they name.")
     return resolved
 
 
@@ -7218,14 +7252,19 @@ def license_links(project, stem, source=None):
 
 
 PUBLISHER_PAGE = re.compile(r"^https?://[^/]+/books/[^/]+/pages/([^#?/]+)([#?].*)?$")
+# A source's name that no reader wants the file of, and a query after it,
+# which a file has no use for; the file, copied beside a Markdown or an
+# AsciiDoc copy, would take the page's place there. A Word file's is left,
+# which a book may give its readers to work in.
+PAGE_SOURCE = re.compile(r"^([^/#?:]+)\.(?:md|adoc|asciidoc)(?:\?[^#]*)?(#.*)?$")
 
 
 def rewrite_publisher_links(pages):
     """A link to one of this book's pages becomes a link to the page
-    here: from the publisher's site, or from a Markdown source naming
-    another source by file name. Runs on the filtered intermediates
-    before the split, so the split and the assembler treat it as any
-    other link between pages; a markdown target turns it back into a
+    here: from the publisher's site, or from a page naming another's
+    source by file name, two.md or two.adoc. Runs on the filtered
+    intermediates before the split, so the split and the assembler treat it
+    as any other link between pages; a markdown target turns it back into a
     link to the .md file when it merges."""
     stems = {os.path.basename(p)[:-len(INTERMEDIATE)] for p in pages}
     total = 0
@@ -7245,14 +7284,13 @@ def rewrite_publisher_links(pages):
                             + (m.group(2) or "")
                         count += 1
                     else:
-                        # A Markdown source naming another source: the
-                        # page is what a reader wants, in whatever the
-                        # target writes.
-                        local = re.match(r"^([^/#?:]+)\.md(#.*)?$", target)
-                        if local and safe_stem(local.group(1)) in stems:
-                            node["c"][2][0] = (safe_stem(local.group(1))
-                                               + ".html"
-                                               + (local.group(2) or ""))
+                        # A page naming another's source: the page is
+                        # what a reader wants, in whatever the target
+                        # writes.
+                        local = PAGE_SOURCE.match(target)
+                        stem = local and safe_stem(unquote(local.group(1)))
+                        if stem in stems:
+                            node["c"][2][0] = stem + ".html" + (local.group(2) or "")
                             count += 1
                 for value in node.values():
                     walk(value)
@@ -9153,7 +9191,7 @@ def deck_pdfs(target, stems, names, base, language):
     # that carries its own label, as for a book's PDF.
     env = dict(os.environ, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target), TITLE_BLOCK=str(target["title_block"]),
                DOWNSAMPLED=DOWNSAMPLED.get(target.name, ""),
-               **latexbuild.label_prefixes(target.resolved))
+               **latexbuild.label_prefixes(target.resolved), **players.labels(target))
     # A deck's tables are counted in characters, and its LaTeX says
     # nothing of it (pdf-target.lua's counted).
     env.pop("OER_MEASURES", None)
@@ -9436,7 +9474,7 @@ def deck_pptxs(target, stems, names, base, language, work):
         work, f"reference-{target.name}-{shape.replace(':', 'x')}-{slide_size}.pptx"),
         slide_size) for shape in sorted({job[3] for job in jobs if job[3]})}
     env = dict(os.environ, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target), TITLE_BLOCK=str(target["title_block"]),
-               DOWNSAMPLED=DOWNSAMPLED.get(target.name, ""))
+               DOWNSAMPLED=DOWNSAMPLED.get(target.name, ""), **players.labels(target))
     os.makedirs(target.output_dir, exist_ok=True)
 
     footers = deck_footers(target, stems)
@@ -9712,7 +9750,8 @@ def deck_presentations(target, stems, base, language):
         shape, why = decklib.aspect_ratio(doc.get("meta") or {}, ratio)
         jobs.append((stem, intermediate, level, shape, why))
     env = dict(os.environ, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target), TITLE_BLOCK=str(target["title_block"]),
-               MEDIA_SAFE="1", MEDIA_LOWERCASE="1" if target["media.lowercase"] else "")
+               MEDIA_SAFE="1", MEDIA_LOWERCASE="1" if target["media.lowercase"] else "",
+               **players.labels(target))
     os.makedirs(target.output_dir, exist_ok=True)
     notes = str(target["slides.notes"])
     footers = deck_footers(target, stems)
@@ -9900,7 +9939,8 @@ def render_markdown(target, pages, base, work, project, env, losses=None, left=(
     contents, each page a section under it. left: the pages a Word
     edition for an audience leaves out (edition_cut), which the book's
     tree is still read over, so the rest keep their numbers."""
-    env = dict(env, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target))
+    env = dict(env, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target),
+               **players.labels(target))
     every = pages
     pages = [p for p in pages if os.path.basename(p)[:-len(INTERMEDIATE)] not in left]
     os.makedirs(target.output_dir, exist_ok=True)
@@ -10188,7 +10228,8 @@ def number_page_headings(target, tree, titles, texts=None):
 def render_html(target, pages, base, fragments, language, env, project=None):
     env = dict(env, TARGET_NAME=target.name, TARGET_AUDIENCE=audience_env(target),
                TITLE_BLOCK=str(target["title_block"]), TITLE_WRITER="html",
-               MEDIA_SAFE="1", MEDIA_LOWERCASE="1" if target["media.lowercase"] else "")
+               MEDIA_SAFE="1", MEDIA_LOWERCASE="1" if target["media.lowercase"] else "",
+               **players.labels(target))
     """--lua-filter figures-and-tables ran already; what remains is the
     writer. -M lang sets the html lang attribute (WCAG 3.1.1), from the
     project's declared language, and target-blocks.lua sets the page's own

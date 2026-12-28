@@ -1979,6 +1979,70 @@ def case_lowercase_names(work):
     ]
 
 
+def case_deck_frame(work):
+    """A YouTube video's frame on a deck's slide: in the presentation a
+    frame whose address reveal.js loads as its slide is shown, where it was
+    a link, and stripped of what it gives another site as a page's is; on
+    the deck's page a frame; and in a PDF and a PowerPoint file a link
+    named as a video, beside a clip's description."""
+    old_reveal = too_old("REVEALJS_PANDOC", "a deck's reveal.js presentation")
+    old_pptx = too_old("PPTX_PANDOC", "a deck's PowerPoint file")
+    for problem, what in ((old_reveal, "presentation"), (old_pptx, "PowerPoint file")):
+        if problem:
+            print(f"  skip  {problem}; a frame in a {what} isn't checked")
+    problem = None if old_reveal else revealjs_ready()
+    if problem:
+        return [("a copy of reveal.js to build the presentations with: " + problem,
+                 lambda: False)]
+
+    def fail(message):
+        raise AssertionError(message)
+    deck = ('---\ntitle: One\n---\n\n# A frame\n\n<iframe width="560" height="315" '
+            'src="https://www.youtube.com/embed/abc?autoplay=1" title="How demand shifts" '
+            'allow="camera; autoplay" allowfullscreen></iframe>\n\n# A clip\n\n'
+            '![A dot crosses the screen.](clip.mp4)\n')
+    settings = ("targets:\n  pages:\n    format: html\n"
+                + ("" if old_reveal else "  show:\n    format: revealjs\n")
+                + ("" if old_pptx else "  powerpoint:\n    format: pptx\n"))
+    work = folder(work, settings, decks_given={"one.md": deck})
+    with open(place(work, "one.md").replace("one.md", "clip.mp4"), "wb") as fh:
+        fh.write(b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom" + b"\0" * 64)
+    result = convert(work, "--quick", "--active-content", "strip")
+    shown = {name: re.findall(r"<iframe[^>]*></iframe>", read(place(work, name, "one.html")))
+             if os.path.exists(place(work, name, "one.html")) else [] for name in ("pages", "show")}
+    report = os.path.join(work, "output", "reports", "slides", "output-check.csv")
+    noted = [row for row in read(report).splitlines() if "media-autoplay" in row] \
+        if os.path.exists(report) else []
+    checks = [
+        ("the deck's page has the frame, its address in src and its allow held to a player's",
+         lambda: result.returncode == 0 and len(shown["pages"]) == 1
+         and ' src="https://www.youtube.com/embed/abc?autoplay=1"' in shown["pages"][0]
+         and 'allow="autoplay"' in shown["pages"][0]
+         or fail(repr(shown) + result.stderr[-1500:])),
+    ]
+    if not old_reveal:
+        checks += [
+            ("and so has its presentation, its address where reveal.js loads it from as the slide "
+             "is shown, and nowhere a browser would load it at once",
+             lambda: len(shown["show"]) == 1 and ' src=' not in shown["show"][0]
+             and 'data-src="https://www.youtube.com/embed/abc?autoplay=1"' in shown["show"][0]
+             and 'allow="autoplay"' in shown["show"][0] or fail(repr(shown))),
+            ("which the output check reads as it reads a page's: each asks to play by itself",
+             lambda: len(noted) == 2 or fail(repr(noted) + result.stderr[-1500:])),
+        ]
+    if not old_pptx:
+        with zipfile.ZipFile(place(work, "powerpoint", "one.pptx")) as deck_file:
+            slides = " | ".join("".join(re.findall(r"<a:t>([^<]*)</a:t>",
+                                                   deck_file.read(name).decode("utf-8")))
+                                for name in sorted(deck_file.namelist())
+                                if re.fullmatch(r"ppt/slides/slide\d+\.xml", name))
+        checks.append((
+            "a PowerPoint file has a link named as a video, and a clip's description named so",
+            lambda: "Video: How demand shifts" in slides
+            and "Video: A dot crosses the screen." in slides or fail(slides)))
+    return checks
+
+
 def case_display_style(work):
     """A formula whose TeX opens with \\displaystyle is in display style in
     a deck's presentation, as on its page and in its PDF: its MathML in an
@@ -6787,6 +6851,7 @@ CASES = [("the pieces", case_pieces),
          ("a deck's license in every slide's footer", case_license_footer),
          ("a deck's colophon, on a target", case_deck_colophon),
          ("file names lowercased", case_lowercase_names),
+         ("a video's frame, and a clip, on a slide", case_deck_frame),
          ("a formula in display style", case_display_style),
          ("pictures scaled down to a set number of times the width shown", case_downsample),
          ("a photograph turned by its EXIF orientation", case_turned_pictures),

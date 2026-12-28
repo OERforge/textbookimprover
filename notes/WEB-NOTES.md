@@ -42,6 +42,14 @@ What browsers, Chromium under Playwright, MathJax, reveal.js, web archives, and 
 
 **A WebSocket doesn't go through a route.** Measured 2026-11-01 on the same page: with the page's scripts allowed, a WebSocket opened, and Chromium's net log shows it stopped only at name resolution (`-105`, `ERR_NAME_NOT_RESOLVED`), by the rule Chromium was started with, `--host-resolver-rules=MAP * ~NOTFOUND`, under which no name resolves. The Content Security Policy kept the socket from opening at all, and Playwright's `route_web_socket`, given a handler that never connects it, kept a socket out of Chromium's network stack; a handler that called `close()` on the socket instead left the page's load unfinished (with the sync API). That's why the route isn't the only layer: `lib/lockedbrowser.py` starts Chromium with that rule and with no proxy settings in its environment, and takes every WebSocket with `route_web_socket` and never connects it.
 
+### Pages opened from a folder
+
+**Chromium loads no `<track>` for a page opened from a folder** (`file:`): each file there is an origin of its own, and a track needs the page's or CORS. The player shows, without its captions button, and only the console says why. Measured with Chromium on the pages a run writes (2026-12-27); over HTTP the same page shows them.
+
+**A video's slider needs a server that sends part of a file.** Python's `http.server` answers a request with a `Range` with the whole file (200, not 206), and Chromium then can't seek past what it has. `util/contrib/serve-html.py` answers with the part. Measured in the same way (2026-12-27).
+
+**YouTube's player shows an error (153) where the request for it has no `Referer`** ([Google's help](https://support.google.com/youtube/answer/171780)), and Chromium sends none from a page opened from a folder, and the page's origin from one at `http://localhost` (both measured 2026-12-28, with a page standing in for YouTube's; not tried with YouTube's own).
+
 ### Scripts and Content Security Policy
 
 **A Content Security Policy sent with every response blocks a page's own scripts, and what Playwright evaluates isn't subject to it.** Measured 2026-11-01 with the policy below: none of these ran, the page's inline script and its `onload` handler, a script in a `srcdoc` frame, which inherits the policy, and a script from another site; and a `data:` frame wasn't loaded. axe-core, injected by Playwright, ran normally. Inline styles are allowed because every TextbookImprover page carries `page.css` in a `<style>` element. The policy is `POLICY` in `lib/lockedbrowser.py`:
@@ -95,6 +103,8 @@ default-src 'none'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src
 **A link to a place on the slide shown changes nothing.** `onSlidesClicked` routes a click on any `a[href^="#"]` inside the slides with `getIndicesFromHash`, which takes `#id` and `#/id` and finds the slide holding the element, and prevents the browser's own jump (read in reveal.js 6.0.2's source, 2026-10-12).
 
 **`keyboardCondition` returning false leaves a key to the browser, where a `null` binding still prevents its default.** With no vertical slides, navigation is linear, Up and Down going back and on, Home and End to the first and last slides. The overview opens only when `config.overview` allows, and closes whatever it says. `setupScrollPrevention` resets the wrapper's scroll every second (all read in reveal.js 6.0.2's source, 2026-10-12).
+
+**reveal.js loads a frame by its `data-src` as its slide is shown, and takes it away as the slide is left.** `load` in its slide content controller sets the `src` of each `iframe[data-src]` on the slide shown, and `unload` removes it; a frame with `src` alone is the browser's to load with the page, and on leaving its slide gets a `postMessage` to pause, only where its address holds `youtube.com/embed/` or `player.vimeo.com/`. It adds `enablejsapi=1` or `api=1` to those addresses, in `src` and `data-src`, as it starts (read in reveal.js 6.0.2's source, and the `data-src` frame's coming and going measured in Chromium, 2026-12-28).
 
 **reveal.js's right arrow goes past the slides of a vertical stack.** Pandoc's writer wraps a section's slides in a stack (PANDOC-NOTES, The HTML writer), and the right arrow went past them (reveal.js 6.0.2, 2026-10-12). `revealtarget.py`'s `flatten` takes the writer's stacks apart, so a section's slides are in one row.
 

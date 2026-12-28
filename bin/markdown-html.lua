@@ -119,6 +119,11 @@ local function read_html(html, inline)
     if block.t == 'Para' or block.t == 'Plain' then
       if i > 1 then out:insert(pandoc.Space()) end
       out:extend(block.content)
+    elseif block.t == 'Div' and block.classes:includes('embed') and #block.content == 1
+        and block.content[1].t == 'Para' then
+      -- An <iframe> within a sentence, which the HTML reader takes for a
+      -- block: html-raw.lua's, as it makes one that stands in a sentence.
+      out:insert(pandoc.Span(block.content[1].content, block.attr))
     else
       return nil                     -- a block where an inline was: leave it
     end
@@ -270,8 +275,11 @@ local function balance(list, inline)
           end
         end
         if not done and j then
+          -- What's between an <iframe>'s tags no browser shows.
           local middle = {}
-          for k = i + 1, j - 1 do middle[#middle + 1] = list[k] end
+          for k = i + 1, name == 'iframe' and i or j - 1 do
+            middle[#middle + 1] = list[k]
+          end
           local first, last
           middle, first, last = for_html(middle, inline)
           local html = el.text .. as_html(middle, inline) .. list[j].text

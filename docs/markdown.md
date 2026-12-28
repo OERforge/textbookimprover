@@ -82,6 +82,18 @@ A link keeps its title. Pandoc's writer writes a link whose text is its own addr
 
 A Markdown table with no marker gets no guess and no report: the table census, which makes the guess at a table's headers, reads Word, HTML, and LaTeX sources, and a Markdown table's own marker is the way to declare its headers.
 
+## Videos and sounds
+
+A video or a sound is written as a picture is, and one with captions as a span of class `player` that holds it and a link to its captions file:
+
+```markdown
+![A dot crosses the screen.](clip.mp4)
+
+[![A dot crosses the screen.](clip.mp4)[English](clip.vtt){.track kind=captions srclang=en}]{.player}
+```
+
+HTML's own `<video>` and `<audio>`, with a `<track>` for the captions, are read to the same player, and a YouTube or Vimeo video is the `<iframe>` its site gives you. [A video or a sound](formats.md#a-video-or-a-sound) has each form in full, what every target makes of it, and how to see a page's captions on your own computer, where Chrome shows none for a page opened from its folder.
+
 ## Raw HTML
 
 HTML written into a Markdown source gets what an HTML source's HTML gets. Pandoc's Markdown reader keeps it a tag at a time (`x<sup>2</sup>` is a raw `<sup>`, the text `2`, and a raw `</sup>`), so `markdown-html.lua` puts each opening tag back together with its closing tag and what lies between, and reads the whole with Pandoc's HTML reader: the superscript is a superscript, an `<img>` an image the media gate checks and the run copies, a `<table>` a table the header sidecar reaches. What comes back is cleaned by the same two filters an HTML source goes through, loaded from their own files: HTML's obsolete presentational attributes (`align`, `valign`, `bgcolor`, and their kind) go, an `href` on a `<span>` goes, a frame becomes an embed, a `<video>` or an `<audio>` a player in every target that can play it ([A video or a sound](formats.md#a-video-or-a-sound)), a tag with no element is dropped with what it wrapped kept, and `<details>` and `<summary>` are kept.

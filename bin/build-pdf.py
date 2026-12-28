@@ -2918,7 +2918,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
                    "--lua-filter", os.path.join(HERE, "pdf-target.lua")] + highlighting.ARGS
         environment = dict(os.environ, TARGET_NAME=name, TARGET_AUDIENCE=audience,
                            TITLE_BLOCK=str(resolved["title_block"]),
-                           **label_prefixes(resolved))
+                           **label_prefixes(resolved), **players.labels(resolved))
         # Pandoc's template, or the book's own (pdf.template), with the font
         # setting read before its faces (latexbuild.STATIC_FONTS), for the
         # LaTeX the PDF is made from; a book's own is measured with too.
@@ -3144,7 +3144,7 @@ def write_latex(base, name, resolved, project, document, out_dir, token="", file
                    "--lua-filter", os.path.join(HERE, "latex-target.lua")] + highlighting.ARGS
         environment = dict(os.environ, TARGET_NAME=name, TARGET_AUDIENCE="",
                            TITLE_BLOCK=str(resolved["title_block"]),
-                           **label_prefixes(resolved))
+                           **label_prefixes(resolved), **players.labels(resolved))
         # Measured as the PDF target measures its page, where TeX is here,
         # so that its tables are laid out alike; where it isn't, counted in
         # characters, as the LaTeX's opening comment says, and the run says

@@ -264,4 +264,9 @@ The distinction between the two matters more than either case. A table whose rea
 
 **The check-only run and the source audit** shipped as `audit.py` and `convert.py --check-only`; see [Auditing](docs/auditing.md). The full PDF report, with veraPDF's tests, came with the PDF target in v0.8.
 
-**Later: a transcript beside an embed.** A linked or embedded video or audio file (a YouTube frame, an `<audio>`) could name a local transcript, declared in a sidecar keyed on the media's URL, and the run would link it beside the embed in every target. Asked for while settling how iframes are carried.
+**Later: a video or a sound in a Word file.** Word plays only a video on a website that hosts it, YouTube or Vimeo say, and shows no captions for a file of the book's own, so a Word file has a clip's description. Two things could do more:
+
+- **An online video**, Word's own, where the page's video is one of those sites', shown in the document with the captions its site has.
+- **A transcript below the clip.** Its text could come from the captions file the page already names, or from one a sidecar names, keyed on the clip's address, for a YouTube frame, say. It would serve every target that can't play the clip, and a reader who'd sooner read, so a page and an EPUB could have it too.
+
+**Later: a video or a sound in a PDF**, a book's or a deck's, for someone who asks for it and never the default. PDF/UA-2 allows one with a description, as a rich media or a screen annotation, and no part of PDF/A does (PDF/A-4e takes rich media for 3D models alone), so it would be in a PDF that isn't PDF/A. The docs would have to give its shortcomings: Adobe Acrobat plays such a clip, and the PDF viewers in Chrome and Edge don't; and no way was found to give one a captions file, so its captions would have to be burned into the picture.

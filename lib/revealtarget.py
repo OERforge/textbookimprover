@@ -172,10 +172,12 @@ START_TOKEN = re.compile(r"""
 SCRIPT_ELEMENT = re.compile(r"<script(\s[^>]*)?>(.*?)</script[\s/>]", re.S | re.I)
 SCRIPT_SOURCE = re.compile(r"\ssrc\s*=", re.I)
 
-# An address the writer gives reveal.js to load when the slide is near.
-LAZY = re.compile(r"(<(?:img|video|audio|source|iframe)\b[^>]*?)\sdata-src=")
-# A picture an author has the browser load only once it's near, which a
-# slide reveal.js hides never is.
+# An address the writer gives reveal.js to load when the slide is near. Not
+# a frame's, which target-blocks.lua gives it: another site's page, loaded
+# when its slide is shown and gone when it's left, a video in it with it.
+LAZY = re.compile(r"(<(?:img|video|audio|source)\b[^>]*?)\sdata-src=")
+# A picture or a frame an author has the browser load only once it's near,
+# which a slide reveal.js hides never is.
 DEFERRED = re.compile(r'(<(?:img|iframe)\b[^>]*?)\sloading="lazy"')
 # A slide's section element, opening or closing, as the writer writes one.
 SECTION_TAG = re.compile(r"<section\b[^>]*>|</section>")

@@ -158,6 +158,10 @@ defaults:
     fix_names: true
     # Copy each file a page names under its name in lowercase.
     lowercase: false
+    # The word before a video's or a sound's description where it can't
+    # play, in a PDF, say, in the book's language.
+    video_label: "Video:"
+    audio_label: "Audio:"
 
   # Repairs to a Word source, decided once for the book.
   word:

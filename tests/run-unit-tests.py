@@ -21553,6 +21553,44 @@ def check_unread_settings():
     ]
 
 
+def check_settings_written():
+    """A string written into a settings file (oerconfig._scalar), as in
+    project-sample.yaml and what --init writes: read back as itself,
+    alone, in a list, and as a setting's value among others, in quotes
+    only where YAML would read it otherwise."""
+    import oerconfig
+    texts = ["Video:", "Book #2", "#2", "C#", "1:30", "0x1F", "1_000", "=", "<<", "---", "...",
+             "a\nb: c", "a\nproject:", "a\tb", "x\x07y", "a\x85b", "a\u2028b", "\ufeffa", "~",
+             ".inf", "yes", "Off", "%x", "a: b", "a:", "a]b", "a}", "{a}", "a, b", " a", "a ",
+             'say "x"', "a \\ b", "'q'", "007", "1e3", "2026-12-28", "2026-12-28T10:00:00Z", "é",
+             "Año: 1", "A title", "01-intro", "it's", "x" * 5000, ""]
+    wrong, bare = [], []
+    for text in texts:
+        written = oerconfig._scalar(text)
+        try:
+            read = [yaml.load(f"a: {written}\nb: 1\n", Loader=oerconfig.SafeLoader),
+                    yaml.load(f"[{written}, 1]", Loader=oerconfig.SafeLoader)]
+        except yaml.YAMLError as why:
+            wrong.append((text, written, str(why)))
+            continue
+        if [str(read[0]["a"]), read[0]["b"], str(read[1][0]), read[1][1]] != [text, 1, text, 1]:
+            wrong.append((text, written, repr(read)))
+        if not written.startswith('"'):
+            bare.append(text)
+    half = oerconfig._scalar("a\ud800b\0")
+    return [
+        ("each reads back as itself, alone, in a list, and with settings after it",
+         lambda: not wrong or fail(repr(wrong)[:3000])),
+        ("and is in quotes only where YAML would read it as something else",
+         lambda: bare == ["C#", 'say "x"', "a \\ b", "2026-12-28", "é", "A title", "01-intro",
+                          "it's", "x" * 5000]
+         or fail(repr(bare)[:900])),
+        ("a NUL and half of a surrogate pair, which no reader takes, are written as the mark for "
+         "what isn't a character",
+         lambda: half == '"a\\uFFFDb\\uFFFD"' or fail(half)),
+    ]
+
+
 def check_contents_settled():
     """The contents a settings file gives, made what their readers walk
     (oerconfig.settle_contents): a number or a day for a title its text,
@@ -27085,6 +27123,23 @@ def check_players():
                        "safe-media.lua", MEDIA_SAFE="0", MEDIA_LOWERCASE="1")
     small = filtered("Words ![w](a.mp3){width=8px} ![s](s.png){width=8px} here.",
                      "figures-and-tables.lua", SPACER_BELOW="0.2in", STRIP_SPACER="true")
+    held = read('<video src="c.mp4#t=1,2.5">w</video>', "epub3")[0]
+
+    def words(text, **env):
+        return read(f'<video src="c.mp4">{text}</video>', "plain", **env)[0]
+    said = {text: words(text) for text in (
+        "A dot.", "Video of a dot.", "VIDEO: a dot.", "Videos of dots.", "A browser opens a page.",
+        "How HTML5 tags nest.", "Your browser does not support the video tag.",
+        "Tu navegador no soporta v\u00eddeo HTML5.", "Votre navigateur ne prend pas en charge "
+        "la vid\u00e9o.", "Ihr Browser unterst\u00fctzt dieses Video nicht.",
+        "\u0412\u0430\u0448 \u0411\u0420\u0410\u0423\u0417\u0415\u0420 \u043d\u0435 "
+        "\u043f\u043e\u0434\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0435\u0442 "
+        "\u0432\u0438\u0434\u0435\u043e.", "")}
+    named_by = {label: words("Uma curva.", MEDIA_VIDEO_LABEL=label)
+                for label in ("V\u00eddeo:", "", "Clip \u2014", "...", " ")}
+    sound = read('<audio src="c.mp3">A bell.</audio>', "plain")[0]
+    far = read('<video src="https://example.org/c.mp4">A <em>far</em> dot.</video>')[0], read(
+        '<video src="https://example.org/c.mp4">A <em>far</em> dot.</video>', "markdown_strict")[0]
     build_pdf = load(os.path.join(ROOT, "bin", "build-pdf.py"), "build_pdf_players")
     played = {"blocks": [{"t": "Para", "c": [image("a.mp4"), image("https://example.org/b.mp3")]}]}
     return rows + [
@@ -27135,6 +27190,208 @@ def check_players():
          lambda: build_pdf.latex_images(played, ROOT, os.path.join(ROOT, "none")) is played),
         ("when it plays from and to is kept beside the file's name",
          lambda: 'src="c.mp4#t=1,2.5"' in timed or fail(timed)),
+        ("and beside it for an EPUB, where Pandoc looks for a file of the whole name",
+         lambda: 'data-oer-time="1,2.5"' in held and "#t=" not in held and 'c.mp4"' in held
+         or fail(held)),
+        ("where nothing plays, a description has the word for what it describes before it, once, "
+         "and so does a file's name in its place",
+         lambda: said["A dot."] == "Video: A dot." and said["Video of a dot."] == "Video of a dot."
+         and said["VIDEO: a dot."] == "VIDEO: a dot."
+         and said["Videos of dots."] == "Video: Videos of dots." and said[""] == "Video: c.mp4"
+         and sound == "Audio: A bell." or fail(repr(said) + sound)),
+        ("the word is the setting's, and none where that's empty",
+         lambda: named_by == {"V\u00eddeo:": "V\u00eddeo: Uma curva.", "": "Uma curva.",
+                              "Clip \u2014": "Clip \u2014 Uma curva.", "...": "... Uma curva.",
+                              " ": "Uma curva."} or fail(repr(named_by))),
+        ("a link to one on another server has it inside, and a page's player doesn't have it",
+         lambda: "[Video: A far dot.](https://example.org/c.mp4)" in far[1]
+         and "Video:" not in far[0] or fail(repr(far))),
+        ("a browser's usual words are no description, in the languages most often met, and words "
+         "that name a browser and say something else are one",
+         lambda: said["A browser opens a page."] == "Video: A browser opens a page."
+         and said["How HTML5 tags nest."] == "Video: How HTML5 tags nest."
+         and [text for text, out in said.items() if out == "Video: c.mp4"]
+         == list(said)[6:] or fail(repr(said))),
+    ]
+
+
+def check_frames():
+    """A frame (<iframe>) in each target (bin/target-blocks.lua, embed): in
+    a presentation with its address where reveal.js loads it from, as its
+    slide is shown (data-src), on a page in src, and nowhere with an
+    attribute a script reads; elsewhere a link to what it shows, named as a
+    video where the frame is YouTube's or Vimeo's and by no other name
+    that has theirs in it. In a sentence of a Markdown page as alone, and
+    in an AsciiDoc copy, read back."""
+    if not shutil.which("pandoc"):
+        return []
+
+    def run(text, reader, to, *names):
+        done = subprocess.run(
+            ["pandoc", "-f", reader, "-t", to, "--wrap=none"]
+            + [a for name in names for a in ("-L", os.path.join(ROOT, "bin", name))], input=text,
+            capture_output=True, text=True)
+        return " ".join(done.stdout.split())
+
+    def framed(tag, to):
+        return run(tag, "html+raw_html+epub_html_exts", to, "html-raw.lua", "target-blocks.lua")
+    given = ('<iframe src="https://www.youtube.com/embed/abc" title="A shift" width="560" '
+             'data-src="https://example.org/other" DATA-autoplay="1" onload="void(0)" '
+             'allowfullscreen></iframe>')
+    page, shown = framed(given, "html"), framed(given, "revealjs")
+    script = framed('<iframe src="javascript:void(0)" title="Bad"></iframe>', "revealjs")
+    own = framed('<iframe SRC="own.html" title="Own"></iframe>', "revealjs")
+    links = {src: framed(f'<iframe src="{src}" title="A shift"></iframe>', "plain") for src in (
+        "https://www.youtube.com/embed/abc", "//www.youtube-nocookie.com/embed/abc",
+        "https://player.vimeo.com/video/1", "https://youtu.be/abc", "HTTPS://YouTube.com/embed/abc",
+        "https://notyoutube.com/embed/abc", "https://youtube.com.example.org/embed/abc",
+        "https://example.org/youtube.com/", "own.html")}
+    twice = framed('<iframe src="https://player.vimeo.com/video/1" title="Video: a shift"></iframe>',
+                   "plain")
+    sentence = ('Before <iframe src="https://example.org/x?a=1&amp;b=2" title="T" width="5">Old '
+                '*words*</iframe>, after.\n')
+    among = run(sentence, "markdown", "html", "markdown-html.lua", "target-blocks.lua")
+    adoc = run(sentence, "markdown", "asciidoc", "markdown-html.lua", "target-blocks.lua",
+               "markdown-source.lua")
+    back = run(adoc, "asciidoc", "html", "markdown-html.lua", "target-blocks.lua")
+    return [
+        ("a presentation's has its address in data-src alone, and a page's in src, and neither a "
+         "handler or a data- attribute of its source's",
+         lambda: shown == '<iframe data-src="https://www.youtube.com/embed/abc" title="A shift" '
+         'width="560" allowfullscreen=""></iframe>'.replace('=""', "")
+         or 'data-src="https://www.youtube.com/embed/abc"' in shown and " src=" not in shown
+         and 'src="https://www.youtube.com/embed/abc"' in page and page.count("src=") == 1
+         and not any(bad in (page + shown).lower() for bad in ("example.org", "autoplay", "onload"))
+         or fail(page + shown)),
+        ("one of a script's address isn't written there either, and one of the book's own is",
+         lambda: "iframe" not in script and "javascript" not in script and "Bad" in script
+         and "own.html" in own and "<iframe" in own or fail(script + own)),
+        ("where it's a link, YouTube's and Vimeo's say it's a video, and no other site's does",
+         lambda: [out for out in links.values()] == ["Video: A shift"] * 5 + ["A shift"] * 4
+         and twice == "Video: a shift" or fail(repr(links) + twice)),
+        ("one in a sentence of a Markdown page is one, without what's between its tags",
+         lambda: among == '<p>Before <iframe src="https://example.org/x?a=1&amp;b=2" title="T" '
+         'width="5"></iframe>, after.</p>' or fail(among)),
+        ("and is in an AsciiDoc copy as HTML, which reads back to it",
+         lambda: "+++<iframe " in adoc and back == among or fail(adoc + back)),
+    ]
+
+
+def check_serve_html():
+    """util/contrib/serve-html.py: a folder's pages listed by title, its
+    files sent whole or in the part asked for, a page's captions as WebVTT;
+    and nothing hidden, outside the folder, by a name or by a link, or to
+    a request that names another host; nor a pipe opened."""
+    import http.client
+    import tempfile
+    script = os.path.join(ROOT, "util", "contrib", "serve-html.py")
+    work = tempfile.mkdtemp(prefix="unit-serve-")
+    book = os.path.join(work, "My book")
+    os.makedirs(os.path.join(book, "deck", ".hidden"))
+    os.makedirs(os.path.join(book, "sub"))
+    for name, data in {
+            "one.html": "<!DOCTYPE html><title class='x'>One &amp;\n &lt;b&gt;</title><p>1",
+            "two & <i>.htm": "<p>No title", "deck/three.html": "<TITLE>Three</TITLE>",
+            "deck/.hidden/four.html": "<title>Four</title>", ".five.html": "<title>Five</title>",
+            "clip.vtt": "WEBVTT\n", "clip.mp4": "0123456789", "empty.mp4": "",
+            "sub/index.html": "<title>Sub</title>", "../outside.txt": "Dummy words."}.items():
+        with open(os.path.join(book, name), "w", encoding="utf-8") as fh:
+            fh.write(data)
+    links = hasattr(os, "symlink") and os.name != "nt"
+    if links:
+        os.symlink(os.path.join(work, "outside.txt"), os.path.join(book, "out.txt"))
+        os.symlink(work, os.path.join(book, "up"))
+        os.symlink(os.path.join(book, ".five.html"), os.path.join(book, "seen.html"))
+        os.symlink(os.path.join(work, "outside.txt"), os.path.join(book, "out.html"))
+        os.symlink(os.path.join(book, "clip.vtt"), os.path.join(book, "same.vtt"))
+        os.mkfifo(os.path.join(book, "pipe.html"))
+    running = subprocess.Popen([sys.executable, script, book, "--port", "0"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    first = running.stdout.readline()
+    port = int(re.search(r"http://localhost:(\d+)/", first)[1])
+    got = {}
+
+    def ask(address, method="GET", host=None, **headers):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+        try:
+            connection.putrequest(method, address, skip_host=True)
+            connection.putheader("Host", host or f"localhost:{port}")
+            for name, value in headers.items():
+                connection.putheader(name, value)
+            connection.endheaders()
+            answer = connection.getresponse()
+            return answer.status, answer.read(), dict(answer.getheaders())
+        finally:
+            connection.close()
+    try:
+        top = ask("/")
+        whole, vtt = ask("/clip.mp4"), ask("/clip.vtt")
+        got = {asked: ask("/clip.mp4", Range=asked) for asked in (
+            "bytes=2-5", "bytes=7-", "bytes=-3", "bytes=0-99", "bytes=10-", "bytes=5-2", "bytes=-",
+            "bytes=0-1,3-4", "lines=1-2", "bytes=\u0661-2".encode("utf-8").decode("latin-1"))}
+        empty = ask("/empty.mp4", Range="bytes=0-")
+        head = ask("/clip.mp4", "HEAD")
+        named = ask("/two%20%26%20%3Ci%3E.htm")[1], ask("/sub/")[1], ask("/one.html?a=1#x")[1]
+        refused = {address: ask(address)[0] for address in (
+            "/../outside.txt", "/%2e%2e/outside.txt", "/..%2foutside.txt", "/deck/../one.html",
+            "/.five.html", "/deck/.hidden/four.html", "/%00", "/a%00.html", "/deck",
+            "/deck/", "/gone%0a.html", "/%ff") + ((
+                "/out.txt", "/up/outside.txt", "/seen.html", "/pipe.html") if links else ())}
+        within = ask("/same.vtt")[0] if links else 200
+        hosts = [ask("/one.html", host=host)[0] for host in (
+            "127.0.0.1", f"LOCALHOST:{port}", "example.org", f"example.org:{port}",
+            "localhost.example.org", "localhost:80:80", " ")]
+        posted = ask("/one.html", "POST")[0]
+        taken = subprocess.run([sys.executable, script, book, "--port", str(port)],
+                               capture_output=True, text=True, timeout=60)
+        no_folder = subprocess.run([sys.executable, script, os.path.join(work, "none")],
+                                   capture_output=True, text=True, timeout=60)
+    finally:
+        running.terminate()
+        lines = running.communicate(timeout=60)[0]
+        shutil.rmtree(work, ignore_errors=True)
+    listed = top[1].decode("utf-8")
+    return [
+        ("it says where it is, and lists the folder's pages by title, by the folder each is in, "
+         "each value a page gives escaped, and none it doesn't give out",
+         lambda: first.startswith(f"The pages in {book}: http://localhost:{port}/")
+         and re.findall(r'<a href="([^"]*)">(.*?)</a>', listed)
+         == [("/one.html", "One &amp; &lt;b&gt;"),
+             ("/two%20%26%20%3Ci%3E.htm", "two &amp; &lt;i&gt;.htm"),
+             ("/deck/three.html", "Three"), ("/sub/index.html", "Sub")]
+         and "<h2>deck</h2>" in listed and "default-src 'none'" in
+         top[2]["Content-Security-Policy"] or fail(first + listed)),
+        ("a file is sent whole, as its kind, a captions file as WebVTT",
+         lambda: whole[:2] == (200, b"0123456789") and whole[2]["Content-Type"] == "video/mp4"
+         and whole[2]["Accept-Ranges"] == "bytes" and vtt[1] == b"WEBVTT\n"
+         and vtt[2]["Content-Type"].startswith("text/vtt") and vtt[2]["X-Content-Type-Options"]
+         == "nosniff" and vtt[2]["Cross-Origin-Resource-Policy"] == "same-origin"
+         or fail(repr((whole, vtt)))),
+        ("a part of one is sent where it's asked for, as a video's slider does, a part past its "
+         "end refused, and the whole where the asking isn't for one part",
+         lambda: [got[k][:2] for k in ("bytes=2-5", "bytes=7-", "bytes=-3", "bytes=0-99")]
+         == [(206, b"2345"), (206, b"789"), (206, b"789"), (206, b"0123456789")]
+         and got["bytes=2-5"][2]["Content-Range"] == "bytes 2-5/10"
+         and got["bytes=10-"][0] == 416 and empty[0] == 416
+         and all(each[:2] == (200, b"0123456789") for each in list(got.values())[5:])
+         and head[0] == 200 and head[1] == b"" and head[2]["Content-Length"] == "10"
+         or fail(repr(got))),
+        ("a page is found by its name written in an address, and a folder by its index.html",
+         lambda: named == (b"<p>No title", b"<title>Sub</title>",
+                           b"<!DOCTYPE html><title class='x'>One &amp;\n &lt;b&gt;</title><p>1")
+         or fail(repr(named))),
+        ("nothing outside the folder is, nothing hidden, by a name or by a link, and no pipe is "
+         "opened",
+         lambda: set(refused.values()) == {404} and within == 200 or fail(repr(refused))),
+        ("a request that names another host is refused, and so is one to change anything",
+         lambda: hosts == [200, 200, 403, 403, 403, 403, 403] and posted == 501
+         or fail(repr(hosts) + str(posted))),
+        ("a name asked for that isn't there is said once, with no line break of its own",
+         lambda: lines.count("Not found: /gone\\x0a.html\n") == 1 or fail(lines)),
+        ("a port in use, and a folder that isn't there, are said in a line",
+         lambda: taken.returncode == 1 and f"port {port} can't be used" in taken.stderr
+         and "Traceback" not in taken.stderr and no_folder.returncode == 2
+         and "isn't a folder" in no_folder.stderr or fail(taken.stderr + no_folder.stderr)),
     ]
 
 
@@ -27150,7 +27407,11 @@ def check_embedded_players():
                '<iframe src=" HTTPS://example.org/v" title="v"></iframe>',
                '<iframe src="media/clip.html" title="Ours"></iframe>',
                '<iframe src="//example.org/v" title="No scheme"></iframe>']
+    # A presentation's, its address where reveal.js loads it from.
+    players.append('<iframe data-src="https://www.youtube.com/embed/x"></iframe>')
     others = ['<iframe src="http://example.org/v"></iframe>',
+              '<iframe data-src="javascript:void(0)"></iframe>',
+              '<iframe src="https://example.org/v" data-src="data:text/html,x"></iframe>',
               '<iframe src="javascript:void(0)"></iframe>',
               '<iframe src="data:text/html,x"></iframe>',
               '<iframe src="https://example.org/v" srcdoc="&lt;p&gt;x"></iframe>',
@@ -40001,6 +40262,8 @@ GROUPS = [
      check_built_pages),
     ("a video and a sound, read, written, and counted", check_players),
     ("a book's embedded player, kept under both options and listed", check_embedded_players),
+    ("a frame in each target, in a presentation and as a link", check_frames),
+    ("a folder's pages shown in a browser (serve-html.py)", check_serve_html),
     ("a frame's allow beyond a player's, a referrer policy that sends the whole address, and a "
      "ping found and held or taken off", check_frame_grants),
     ("a stranger's page read in time where the import drops, replaces, and finds elements",
@@ -40019,6 +40282,7 @@ GROUPS = [
     ("a PDF saved with an ID from its content, with an older pikepdf too",
      check_pdf_saved_steady),
     ("a settings file that isn't UTF-8, or holds half a character", check_unread_settings),
+    ("a string written into a settings file", check_settings_written),
     ("contents of a shape nothing can walk, and titles that are numbers", check_contents_settled),
     ("pages of one name told apart, and a name too long cut", check_names_told_apart),
     ("what the tools on their own say of a file they can't read", check_unread_by_tools),

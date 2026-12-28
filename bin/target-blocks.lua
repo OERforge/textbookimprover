@@ -131,7 +131,7 @@ local ON_PAGE = FORMAT:match('html') ~= nil or FORMAT == 'revealjs'
 local IN_EPUB = FORMAT:match('epub') ~= nil
 
 -- What a player is in this target, or nil where the Image is a picture;
--- and where it isn't one here, that it stands for one, and is a link.
+-- and where nothing plays here, the description it has in its place.
 local function played(img, links)
   if not players.kind(img) then return nil end
   if ON_PAGE or IN_EPUB then
@@ -141,25 +141,25 @@ local function played(img, links)
       return pandoc.Inlines({ pandoc.RawInline('html', markup) })
     end
   end
-  local text, label, linked = players.stand_in(img, links)
+  local text, label = players.stand_in(img, links)
   lost('medium', label ~= '' and label or players.name_of(img.src))
-  return text, true, linked
+  return text, label
 end
 
 -- A figure that holds a player and nothing else, where the target plays
 -- none: its description, and its caption where that says something else.
 -- A figure of words alone is one a PDF's reader has nothing to look at in.
 local function player_figure(fig, img, links)
-  local text, stands, linked = played(img, links)
+  local text, described = played(img, links)
   if text == nil then return nil end
-  if not stands then
+  if described == nil then
     fig.content = { pandoc.Plain(text) }
     return fig
   end
-  local blocks = pandoc.Blocks({})
-  local same = pandoc.utils.stringify(text) == pandoc.utils.stringify(fig.caption.long)
-  if linked or img.identifier ~= '' or not same then blocks:insert(pandoc.Para(text)) end
-  if #blocks == 0 or not same then blocks:extend(fig.caption.long) end
+  local blocks = pandoc.Blocks({ pandoc.Para(text) })
+  if described ~= pandoc.utils.stringify(fig.caption.long) then
+    blocks:extend(fig.caption.long)
+  end
   blocks = blocks:map(function(block)
     return block.t == 'Plain' and pandoc.Para(block.content) or block
   end)
@@ -444,15 +444,17 @@ end
 
 -- What a frame's <iframe> is written with of what its source gave it:
 -- no event handler (on...), whose value is a script, no srcdoc, which is
--- a whole page of its own, and no name HTML wouldn't read as one
--- attribute. Its address is an https: one, or one with no scheme (the
+-- a whole page of its own, no data- attribute, which reveal.js reads as
+-- an address to load (data-src) or as leave to start a video by itself
+-- (data-autoplay), and no name HTML wouldn't read as one attribute. Its
+-- address is an https: one, or one with no scheme (the
 -- book's own); a frame with another (javascript:, data:, http:) isn't
 -- written, only its link's text, since the page it shows would run in the
 -- book's.
 local function frame_attribute(name)
   local lower = name:lower()
   return name:match('^[%a_][%w_.:-]*$') ~= nil and not lower:match('^on')
-    and lower ~= 'srcdoc'
+    and lower ~= 'srcdoc' and not lower:match('^data%-')
 end
 
 -- An address's scheme as a browser reads it, lowercased, or nil, and the
@@ -490,23 +492,46 @@ local function script_address(address)
   return false
 end
 
+-- Whether a frame shows a video of one of the two sites whose embed code
+-- a book is likeliest to have, by its address's server: its link has a
+-- video's label where the frame isn't shown.
+local VIDEO_SITES = { 'youtube.com', 'youtube-nocookie.com', 'youtu.be', 'vimeo.com' }
+local function video_frame(src)
+  local _, address = scheme_of(src)
+  local host = address:match('^%a*:?//([^/?#:]+)')
+  if host == nil then return false end
+  for _, site in ipairs(VIDEO_SITES) do
+    if host == site or host:sub(-#site - 1) == '.' .. site then return true end
+  end
+  return false
+end
+
 local function embed(el, block)
   -- A source target keeps the frame, for its own filter to write.
   if FORMAT:match('markdown') or FORMAT:match('asciidoc') then return nil end
-  if not FORMAT:match('html') or FORMAT:match('epub') then
+  if not ON_PAGE or IN_EPUB then
     lost('frame', el.attributes['title'] or el.attributes['src'] or '')
+    local is_video = video_frame(el.attributes['src'])
     return el.content:walk({ Link = function(link)
-      if script_address(link.target) then return link.content end
+      if is_video then link.content = players.labeled('video', link.content) end
+      return script_address(link.target) and link.content or link
     end })
   end
   if not frame_address(el.attributes['src']) then
     lost('frame', el.attributes['title'] or '')
     return el.content:walk({ Link = function(link) return link.content end })
   end
+  -- In a presentation the address is reveal.js's to load, when the frame's
+  -- slide is shown, and to take away when it's left, which stops a video
+  -- there: one in src plays on behind the slides after it, but for the
+  -- address reveal.js knows to pause (youtube.com's, not
+  -- youtube-nocookie.com's), and every slide's is loaded at once.
   local parts = { '<iframe' }
   for _, pair in ipairs(el.attributes) do
     if frame_attribute(pair[1]) then
-      parts[#parts + 1] = (' %s="%s"'):format(pair[1], escape(pair[2]))
+      local name = pair[1]
+      if FORMAT == 'revealjs' and name:lower() == 'src' then name = 'data-src' end
+      parts[#parts + 1] = (' %s="%s"'):format(name, escape(pair[2]))
     end
   end
   local markup = table.concat(parts) .. '></iframe>'

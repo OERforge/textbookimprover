@@ -140,8 +140,20 @@ local function played_paragraph(block)
   if html then return passthrough(html), false end
 end
 
+-- A frame, which the AsciiDoc writer would reduce to the link inside: the
+-- <iframe> it came from, in a passthrough as well.
+local function frame_tag(el)
+  local parts = {}
+  for _, pair in ipairs(el.attributes) do
+    parts[#parts + 1] = ('%s="%s"'):format(pair[1],
+      pair[2]:gsub('&', '&amp;'):gsub('"', '&quot;'))
+  end
+  return '<iframe ' .. table.concat(parts, ' ') .. '></iframe>'
+end
+
 local function played_among(inline)
-  local html = played(inline)
+  local html = inline.t == 'Span' and inline.classes:includes('embed') and frame_tag(inline)
+    or played(inline)
   if html then return pandoc.RawInline('asciidoc', '+++' .. html .. '+++'), false end
 end
 
@@ -296,16 +308,7 @@ function Div(div)
   if ADOC and div.classes:includes('oer-footer') then
     return open_block('oer-footer', div.content)
   end
-  -- A frame, which the AsciiDoc writer would reduce to the link inside:
-  -- the <iframe> it came from, in a passthrough block.
-  if ADOC and div.classes:includes('embed') then
-    local parts = {}
-    for _, pair in ipairs(div.attributes) do
-      parts[#parts + 1] = ('%s="%s"'):format(pair[1],
-        pair[2]:gsub('&', '&amp;'):gsub('"', '&quot;'))
-    end
-    return passthrough('<iframe ' .. table.concat(parts, ' ') .. '></iframe>')
-  end
+  if ADOC and div.classes:includes('embed') then return passthrough(frame_tag(div)) end
   -- Any other div: the writer drops it and writes its blocks with blank
   -- lines between, which inside a list item leaves the later ones outside
   -- the item. Unwrapped here, they're the item's own blocks, joined as

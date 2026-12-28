@@ -117,6 +117,13 @@ Each `<w:del>` becomes ordinary runs with `<w:strike/>`, so the appearance is un
 
 `--track-changes=all` on the Pandoc call is the non-destructive alternative, but it only fixes this pipeline, leaves the document fragile for every other consumer, and emits `<span class="deletion">` needing CSS.
 
+## Contributed tools
+
+`util/contrib/` holds what's useful beside a conversion and no part of one: nothing in a run uses it, and it isn't held to staying the same from one version to the next.
+
+- **`serve-html.py`** shows a folder's web pages in a browser on your own computer, as a website would give them, where a page opened from its folder shows no captions in Chrome and no YouTube video ([Seeing it play on your own computer](formats.md#seeing-it-play-on-your-own-computer)). Run it in the folder, or name the folder after it; its first page lists the pages by their titles, and Ctrl-C stops it. It needs only Python. It answers only the computer it's on, and gives out only the folder's own files, none that's hidden and none a link in the folder leads out to. But while it runs, any program on the computer can ask it for them, another user's too, and so can a script in a page it shows, so run it in a folder of pages, `output/` say, and not in your home folder.
+- **`matrix-headers.lua`** and **`link-alt-text.lua`** are Pandoc filters kept for reference, from the textbook this project was built alongside: the first is where the `::: matrix` marker comes from, and the second carries a link's `aria-label` into a PDF.
+
 ## Files that aren't documents
 
 A glob of `*.docx` picks up things that aren't documents, and `untrack-deletions.py` skips them by name with a message rather than failing:

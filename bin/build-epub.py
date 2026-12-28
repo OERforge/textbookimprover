@@ -1301,6 +1301,13 @@ SECTION_ID = re.compile(r'<section id="([^"]+)"')
 
 TRACK = re.compile(r'<track\b[^>]*?\ssrc="([^">]*)"[^>]*>(?:\s*</track>)?')
 TRACK_OPENING = re.compile(r"<track\b")
+# A player's tag, and in it the time players.lua puts beside its address
+# (M.TIME_BESIDE) and the address.
+PLAYED = re.compile(r"<(?:video|audio|source)\b[^>]*>")
+PLAYED_OPENING = re.compile(r"<(?:video|audio|source)\b")
+PLAYED_FROM = ' data-oer-time="'
+PLAYED_TIME = re.compile(PLAYED_FROM + '([0-9.:,]+)"')
+PLAYED_SRC = re.compile(r'(\ssrc="[^"#]*)"')
 
 
 def add_captions(path, paths):
@@ -1308,12 +1315,15 @@ def add_captions(path, paths):
     writer puts there what a <video>, a <source>, and a poster name, and
     leaves a <track> naming a file that isn't there (RSC-007). One whose
     file can't be read, or isn't WebVTT, which is what a <track> plays, is
-    left out, and said so. Returns the number of files added."""
+    left out, and said so. And the part of a video that's played
+    (clip.mp4#t=10,20) put after its file's name, where players.lua wrote
+    it beside, the writer looking for a file of the whole name. Returns the
+    number of files added."""
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         texts = {n: bags.read_member(archive, n).decode("utf-8")
                  for n in names if "/text/" in n and n.endswith(".xhtml")}
-    if not any("<track" in text for text in texts.values()):
+    if not any("<track" in text or PLAYED_FROM in text for text in texts.values()):
         return 0
     opf = next(n for n in names if n.endswith(".opf"))
     folder = posixpath.dirname(opf)
@@ -1340,8 +1350,16 @@ def add_captions(path, paths):
         if held is None:
             return ""
         return m.group(0).replace('src="' + m.group(1), 'src="../' + held[0], 1)
-    changed = {n: htmlparse.opened_sub(TRACK, fix, text, None, TRACK_OPENING)
-               for n, text in texts.items() if "<track" in text}
+
+    def timed(m):
+        time = PLAYED_TIME.search(m.group(0))
+        if not time:
+            return m.group(0)
+        tag = m.group(0).replace(time.group(0), "", 1)
+        return PLAYED_SRC.sub(r'\1#t=%s"' % time.group(1), tag, count=1)
+    changed = {n: htmlparse.opened_sub(PLAYED, timed, htmlparse.opened_sub(
+                   TRACK, fix, text, None, TRACK_OPENING), None, PLAYED_OPENING)
+               for n, text in texts.items() if "<track" in text or PLAYED_FROM in text}
     for problem in problems:
         print(f"WARNING: a video's captions are left out of the EPUB: {problem}.",
               file=sys.stderr)
@@ -1651,7 +1669,8 @@ def build(paths, name, resolved, keep, intermediates=None):
             command += ["-V", "oer-footer=" + footer]
         environment = dict(os.environ, TARGET_NAME=name,
                            TARGET_AUDIENCE=" ".join(edition.audience or ()) if edition else "",
-                           TITLE_BLOCK=str(resolved["title_block"]))
+                           TITLE_BLOCK=str(resolved["title_block"]),
+                           **players.labels(resolved))
         # images.downsample and images.compress: smaller copies, which
         # Pandoc finds before the originals, the run's own or made here.
         plan, label = downsample.plan_for(resolved)

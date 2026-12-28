@@ -617,6 +617,70 @@ def case_asciidoc(work):
     ]
 
 
+def case_asciidoc_links(work):
+    """An AsciiDoc page's links to another of the book's files, in each way
+    AsciiDoc writes one, and a Markdown page's to an AsciiDoc one, go to
+    the page, and to the place in it; one to a file that's no page of the
+    book is a file's, and a fragment never becomes an address."""
+    files = {
+        "one.adoc": "= One\n\nSee a xref:two.adoc[a], b xref:two.adoc#_later[b], c xref:two.adoc#[c], "
+                    "d xref:two.adoc[], e xref:two.adoc#_later[], f <<two.adoc#_later,f>>, "
+                    "g <<two#_later,g>>, h <<two#>>, i link:two.adoc#_later[i], j link:two.adoc[], "
+                    "k xref:my%20page.adoc[k], l xref:three.md[l], m xref:my%20page.adoc[], u xref:next%20page.adoc[].\n\n"
+                    "n xref:javascript:x.adoc[n], o xref:own.adoc[o], p <<two.adoc,p>>.\n\n"
+                    "[[own.adoc]]\n== Own\n\nWords.\n",
+        "two.adoc": "= Two, *the* next\n\n== Later\n\nWords.\n",
+        "next page.adoc": "= Next\n\nWords.\n",
+        "my page.adoc": "= My page footnote:[Mine.]\n\nWords.\n",
+        "three.md": "# Three\n\nq [q](two.adoc), r [r](two.adoc#_later), s [s](my%20page.adoc), "
+                    "t [t](one.adoc?x#own).\n",
+        "gone/four.adoc": "= Four\n",
+    }
+    for name, text in files.items():
+        os.makedirs(os.path.dirname(place(work, name)), exist_ok=True)
+        with open(place(work, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    result = convert(work, "targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
+                           "  adoc:\n    format: asciidoc\n", fixtures=())
+
+    def links(name):
+        text = " ".join(read(work, "html", name).split()) if exists(work, "html", name) else ""
+        return {letter: (target, re.sub("<[^>]+>", "", words)) for letter, target, words in
+                re.findall(r'\b([a-u]) <a href="([^"]*)"[^>]*>(.*?)</a>', text)}
+    one, three = links("one.html"), links("three.html")
+    path = os.path.join(work, "output", "adoc", "one.adoc")
+    copy = read(path) if os.path.exists(path) else ""
+    return [
+        ("xref: and << >> naming another file, with a place in it or none, go to its page",
+         lambda: result.returncode == 0 and {k: one[k] for k in "abcfgkl"} == {
+             "a": ("two.html", "a"), "b": ("two.html#_later", "b"), "c": ("two.html", "c"),
+             "f": ("two.html#_later", "f"), "g": ("two.html#_later", "g"),
+             "k": ("my-page.html", "k"), "l": ("three.html", "l")}
+         or fail(repr(one) + result.stderr[-1500:])),
+        ("one with no words has the page's title, but for a title with a note in it",
+         lambda: {k: one[k] for k in "dehmu"} == {
+             "d": ("two.html", "Two, the next"), "e": ("two.html#_later", "Two, the next"),
+             "h": ("two.html", "Two, the next"), "m": ("my-page.html", "my%20page.adoc"),
+             "u": ("next-page.html", "Next")}
+         or fail(repr(one))),
+        ("link: does too, and so does a Markdown page's link to an AsciiDoc file, in a name "
+         "with a space",
+         lambda: one["i"] == ("two.html#_later", "i") and one["j"] == ("two.html", "two.adoc")
+         and three["q"] == ("two.html", "q") and three["r"] == ("two.html#_later", "r")
+         and three["s"] == ("my-page.html", "s") and three["t"] == ("one.html#own", "t")
+         or fail(repr(one) + repr(three))),
+        ("a fragment that would be an address with a scheme stays one, and a page's own id that "
+         "looks like a file's name is the page's",
+         lambda: one["n"] == ("#javascript:x.adoc", "n") and one["o"] == ("#own.adoc", "o")
+         or fail(repr(one))),
+        ("the AsciiDoc copy links to the page as its other links do",
+         lambda: "link:two.html#_later[b]" in copy and "xref:" not in copy or fail(copy)),
+        ("and the run counts them",
+         lambda: "AsciiDoc cross-reference(s) resolved to the section, id, or page they name."
+         in result.stdout + result.stderr),
+    ]
+
+
 def case_tree_layout(work):
     """A book laid out with its sources in src/book/ and its sidecars in
     sidecars/book/ builds and writes only under output/; the same book
@@ -10578,6 +10642,9 @@ A remote badge: <img src="https://example.invalid/badge.png" alt="A badge">
 <iframe src="https://www.youtube-nocookie.com/embed/videoseries?list=PL123"
 title="A playlist"></iframe>
 
+In a line, <iframe src="https://player.vimeo.com/video/5" title="A clip" onload="void(0)">Old
+*words*</iframe>, and on.
+
 Code stays: `<p align="center">` and
 
 ```
@@ -10596,9 +10663,15 @@ def case_markdown_html(work):
         fh.write(RAW_MD)
     result = convert(work, "targets:\n  html:\n    format: html\n"
                            "  md:\n    format: markdown\n"
-                           "  epub:\n    format: epub3\n", arguments=("--allow-remote-pictures",), fixtures=())
+                           "  epub:\n    format: epub3\n"
+                           "  word:\n    format: docx\n", arguments=("--allow-remote-pictures",), fixtures=())
     page = read(work, "html", "raw.html") if exists(
         work, "html", "raw.html") else ""
+    word = ""
+    if exists(work, "word", "raw.docx"):
+        with zipfile.ZipFile(place(work, "word", "raw.docx")) as book:
+            word = "".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>",
+                                      book.read("word/document.xml").decode("utf-8")))
     chapter, epub_text = "", ""
     for name in (os.listdir(place(work, "epub"))
                  if exists(work, "epub") else []):
@@ -10637,6 +10710,14 @@ def case_markdown_html(work):
              'href="https://www.youtube.com/watch?v=abc123&amp;t=30s"',
              'href="https://vimeo.com/76979871"',
              'href="https://www.youtube.com/playlist?list=PL123"'))),
+        ("a frame within a sentence is one too, with none of its handlers and nothing of the "
+         "words between its tags, and a link named as a video in an EPUB and a Word file, which "
+         "had lost it",
+         lambda: 'In a line, <iframe src="https://player.vimeo.com/video/5" title="A clip">'
+         '</iframe>, and on.' in " ".join(page.split())
+         and '<a href="https://vimeo.com/5">Video: A clip</a>, and on.' in " ".join(
+             epub_text.split()) and "In a line, Video: A clip, and on." in word
+         and "Old" not in page or fail(word)),
         ("code is left exactly as written",
          lambda: "<code>&lt;p align=&quot;center&quot;&gt;</code>" in page
          or '<code>&lt;p align="center"&gt;</code>' in page),
@@ -10665,7 +10746,7 @@ In a line, <audio src="talk.mp3">a talk</audio>, and a sound with no description
 ![A square turns.](clip2.mp4)
 """
 PLAYED_HTML = ('<!DOCTYPE html>\n<html lang="en"><head><title>Two</title></head><body><h1>Two</h1>'
-               '<figure id="dot"><video src="clip2.mp4" controls>A dot.</video><figcaption>'
+               '<figure id="dot"><video src="clip2.mp4#t=1,2.5" controls>A dot.</video><figcaption>'
                'Figure 1. The dot.</figcaption></figure><p>See <a href="#dot">it</a>.</p>'
                '</body></html>\n')
 PLAYED_ADOC = "= Three\n\nWords.\n\nvideo::clip2.mp4[width=200,poster=\"A still.png\"]\n"
@@ -10698,8 +10779,10 @@ def case_players(work):
                               "four.adoc": "= Four\n:imagesdir: media\n\nWords.\n\n"
                               "video::clip3.mp4[poster=still3.png]\n"}))
     pdf_too = shutil.which("lualatex") is not None
+    klip = '    media:\n      video_label: "Klip:"\n'
     done = convert(work, "targets:\n" + "".join(
-        f"  {name}:\n    format: {kind}\n" for name, kind in (
+        f"  {name}:\n    format: {kind}\n" + (klip if name in ("tex", "pdf") else "")
+        for name, kind in (
             ("html", "html"), ("md", "markdown"), ("adoc", "asciidoc"), ("epub", "epub3"),
             ("docx", "docx"), ("tex", "latex")) + ((("pdf", "pdf"),) if pdf_too else ())),
         fixtures=())
@@ -10795,7 +10878,7 @@ def case_players(work):
          'square turns.</span></figcaption> </figure>' in one or fail(one[-1500:])),
         ("an HTML page's, in a figure, keeps its place, its caption, and the figure's id; and "
          "AsciiDoc's video macro has its size and its poster, both under its imagesdir",
-         lambda: '<figure id="dot"> <video controls aria-label="A dot." src="clip2.mp4"><a '
+         lambda: '<figure id="dot"> <video controls aria-label="A dot." src="clip2.mp4#t=1,2.5"><a '
          'href="clip2.mp4">A dot.</a></video> <figcaption>Figure 1. The dot.</figcaption>' in two
          and '<video controls width="200" poster="A-still.png" src="clip2.mp4">' in three
          and '<video controls poster="media/still3.png" src="media/clip3.mp4">'
@@ -10821,19 +10904,27 @@ def case_players(work):
          and 'href="media/captions0.vtt" media-type="text/vtt"' in opf
          and "<a href" not in "".join(re.findall(r"<video.*?</video>", chapters, re.S))
          and not problems or fail(chapters[-1500:] + repr(problems))),
+        ("and one played from a time to another is played so there, the time after the name the "
+         "EPUB gives the file, and in no other player's",
+         lambda: len(re.findall(r'src="\.\./media/file\d+\.\w+#t=1,2\.5"', chapters)) == 1
+         and chapters.count("#t=") == 1 and "data-oer-time" not in chapters
+         or fail("\n".join(re.findall(r"<video[^>]*>", chapters)))),
         ("and claims no more than it knows: its hazards unknown, text alone not enough",
          lambda: "accessibilityHazard\">unknown<" in opf and "accessMode\">auditory<" in opf
          and "accessModeSufficient\">textual,visual,auditory<" in opf
          and "It plays 6 videos and 2 sound recordings, 1 with captions." in opf
          or fail(opf[:3000])),
-        ("a Word file has each one's description, or its file's name, and no file; fidelity.csv "
-         "names each",
-         lambda: "A dot &quot;crosses&quot; the screen." in word and "a talk, and a sound" in word
-         and "talk.mp3" in word and not any(n.endswith((".mp4", ".mp3")) for n in word_names)
+        ("a Word file has each one's description, or its file's name, after a word for what it "
+         "describes, and no file; fidelity.csv names each",
+         lambda: "Video: A dot &quot;crosses&quot; the screen." in word
+         and "In a line, Audio: a talk, and a sound" in word
+         and "Audio: talk.mp3" in word and "Video: A square turns." in word
+         and word.count("A square turns.") == 1 and not any(n.endswith((".mp4", ".mp3")) for n in word_names)
          and "docx,one,medium," in fidelity.replace('"', "") or fail(word + fidelity)),
         ("LaTeX has its description, with no \\includegraphics, which stopped a PDF, nor the "
          "file beside it; and the run says so",
-         lambda: "A square turns." in latex and "includegraphics" not in "".join(
+         lambda: "Klip: A square turns." in latex and "Audio: talk.mp3" in latex
+         and "includegraphics" not in "".join(
              re.findall(r".*(?:mp4|mp3).*", latex))
          and not glob.glob(os.path.join(place(work, "tex"), "**", "*.mp4"), recursive=True)
          and "WARNING: the tex target can't play a video or a sound: each is its description "
@@ -10842,7 +10933,7 @@ def case_players(work):
         ("skip: a PDF needs LuaLaTeX", lambda: True) if not pdf_too else
         ("a PDF is built, and has its description",
          lambda: exists(work, "pdf", "org.example.fixtures.pdf")
-         and (shutil.which("pdftotext") is None or "A square turns." in subprocess.run(
+         and (shutil.which("pdftotext") is None or "Klip: A square turns." in subprocess.run(
              ["pdftotext", place(work, "pdf", "org.example.fixtures.pdf"), "-"],
              capture_output=True, text=True).stdout)
          and "WARNING: the pdf target can't play" in done.stderr),
@@ -10859,7 +10950,8 @@ def case_players(work):
                  "//example.org/far.vtt")) and allowed.returncode == 0
          and '<video controls aria-label="A far dot." poster="https://example.org/far.png" '
          'src="https://example.org/far.mp4"><track kind="captions" src="//example.org/far.vtt"'
-         in allowed_page and '<a href="https://example.org/far.mp4">A far dot.</a>' in allowed_epub
+         in allowed_page
+         and '<a href="https://example.org/far.mp4">Video: A far dot.</a>' in allowed_epub
          and "<video" not in allowed_epub or fail(remote_said[-600:] + allowed_epub[-600:])),
         ("one at a script's address, and one never closed, is left out, its words kept, and each "
          "is said",
@@ -21822,6 +21914,7 @@ CASES = [
     ("two books' pages, each with its own license entry", case_two_books_licenses),
     ("an HTML source", case_html_source),
     ("an AsciiDoc source", case_asciidoc),
+    ("an AsciiDoc page's links to other files", case_asciidoc_links),
     ("two files, one page", case_stem_collisions),
     ("a file left out for how its extension is written", case_extension_unread),
     ("file names lowercased", case_lowercase_names),

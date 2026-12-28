@@ -58,6 +58,10 @@
   width: auto;
   max-width: 100%;
 }
+.reveal .slides section iframe {
+  max-height: calc(var(--slide-height, 720px) * 0.6);
+  max-width: 100%;
+}
 .reveal figure {
   margin: 0.4em 0;
 }
