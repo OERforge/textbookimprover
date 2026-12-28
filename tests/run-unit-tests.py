@@ -6063,7 +6063,10 @@ def check_apart_kept():
     folder the program wrote next, and nothing ended a process the program
     had left behind, which bubblewrap's namespace does. The program here
     is a stand-in that leaves a child in a session of its own, the
-    program's output let go of, which writes a dummy file a second on."""
+    program's output let go of, which goes on adding to a dummy file for
+    as long as it's left to: whether it was ended is read from the file
+    no longer growing, and not from a file that's to stay unwritten for
+    a second, which a busy machine can take longer than to end it."""
     import sandbox
     if not sandbox.landlock_version():
         return [("a program run apart under Landlock, ended with what it started",
@@ -6080,16 +6083,28 @@ def check_apart_kept():
             program = os.path.join(folder, "program.py")
             with open(program, "w") as fh:
                 fh.write("import os, sys, time\\n"
+                         "late = os.path.join(sys.argv[1], 'late.txt')\\n"
                          "if os.fork() == 0:\\n"
                          "    os.setsid()\\n"
                          "    os.close(1)\\n"
                          "    os.close(2)\\n"
-                         "    time.sleep(1)\\n"
-                         "    with open(os.path.join(sys.argv[1], 'late.txt'), 'w') as fh:\\n"
-                         "        fh.write('written late')\\n"
+                         "    for _ in range(600):\\n"
+                         "        with open(late, 'a') as fh:\\n"
+                         "            fh.write('written late\\\\n')\\n"
+                         "        time.sleep(0.1)\\n"
                          "    os._exit(0)\\n"
+                         "for _ in range(200):\\n"
+                         "    if os.path.exists(late) and os.path.getsize(late):\\n"
+                         "        break\\n"
+                         "    time.sleep(0.05)\\n"
                          "print('its own words', file=sys.stderr, flush=True)\\n"
                          "time.sleep(float(sys.argv[2]))\\n")
+
+            def size():
+                try:
+                    return os.path.getsize(os.path.join(folder, "late.txt"))
+                except OSError:
+                    return 0
             began = time.monotonic()
             try:
                 got = list(sandbox.python_apart(
@@ -6098,10 +6113,9 @@ def check_apart_kept():
             except subprocess.TimeoutExpired:
                 got = "out of time"
             took = time.monotonic() - began
-            at_once = os.path.exists(os.path.join(folder, "late.txt"))
+            at_once = size()
             time.sleep(1.5)
-            print(json.dumps([got, round(took, 1), at_once,
-                              os.path.exists(os.path.join(folder, "late.txt"))]))
+            print(json.dumps([got, round(took, 1), at_once, size()]))
             """))
 
     def apart(name, stays, timeout):
@@ -6118,11 +6132,11 @@ def check_apart_kept():
         ("a process that a program run apart left behind is ended before the caller has "
          "the program's exit and words, and writes nothing in its folder afterwards",
          lambda: isinstance(ended, list) and ended[0] == [0, "its own words\n"]
-         and ended[2:] == [False, False] or fail(repr(ended))),
+         and ended[2] > 0 and ended[3] == ended[2] or fail(repr(ended))),
         ("a program run apart that's out of time is ended with what it started, the "
          "caller told so at once",
          lambda: isinstance(late, list) and late[0] == "out of time" and late[1] < 10
-         and late[2:] == [False, False] or fail(repr(late))),
+         and late[3] == late[2] or fail(repr(late))),
     ]
 
 
@@ -6179,13 +6193,49 @@ def check_sandbox_kept():
             fh.write("# A\n")
         return base
 
+    written = ("inside.txt", "child.txt", "detached.txt")
+
+    def ticks(name):
+        """A shell's loop that adds a line to the file name ten times a
+        second, for a minute at most."""
+        return (f"i=0; while [ $i -lt 600 ]; do echo $i >> {shlex.quote(name)}; "
+                "i=$((i+1)); sleep 0.1; done")
+
     def stays(folder):
-        """A program that stays two seconds, with a child and a process
-        that has detached, each of which then writes a file in folder."""
-        return (f"cd {shlex.quote(folder)} && (sleep 2; echo child > child.txt) & "
-                f"(setsid sh -c 'sleep 2; echo detached > {shlex.quote(folder)}/detached.txt' &); "
-                f"echo began > {shlex.quote(folder)}/began.txt; sleep 2; "
-                f"echo inside > {shlex.quote(folder)}/inside.txt")
+        """A program that stays, with a child and a process that has
+        detached, each adding to a file of its own in folder for as long
+        as it's left to (ticks). Whether each was ended is read from its
+        file no longer growing, however long this suite takes to get to
+        it. Each wrote one file two seconds on, before: where the cases
+        that are runs took two seconds longer to start than the
+        unpacker's, on a busy machine, that one's files were written
+        before it was killed, and its check failed (2026-12-28)."""
+        child, detached, inside = (ticks(os.path.join(folder, name))
+                                   for name in ("child.txt", "detached.txt", "inside.txt"))
+        return f"({child}) & (setsid sh -c {shlex.quote(detached)} &); {inside}"
+
+    def sizes(folder):
+        """How much each of stays' three has written in folder."""
+        found = []
+        for name in written:
+            try:
+                found.append(os.path.getsize(os.path.join(folder, name)))
+            except OSError:
+                found.append(0)
+        return found
+
+    def growing(folders, most=30, still=1.5):
+        """For each of folders, which of stays' files are still being
+        added to: their sizes read twice, still seconds apart, and again
+        until none has grown or most seconds have gone."""
+        ends = time.monotonic() + most
+        while True:
+            before = [sizes(folder) for folder in folders]
+            time.sleep(still)
+            found = [[name for name, was, now in zip(written, old, sizes(folder)) if now != was]
+                     for folder, old in zip(folders, before)]
+            if not any(found) or time.monotonic() > ends:
+                return found
 
     def start(how, base, *commands):
         return subprocess.Popen([sys.executable, launcher, lib, how, base, *commands],
@@ -6207,9 +6257,16 @@ def check_sandbox_kept():
         while not os.path.exists(name) and time.monotonic() < ends:
             time.sleep(0.05)
         return os.path.exists(name)
-    # Four that stay, each killed a different way once what's inside has
-    # begun: the run's own process, its process group, its keeper alone,
-    # and an unpacker's starter.
+
+    def wait_all(folder, most=60):
+        """Whether each of stays' three has written in folder, waited for."""
+        ends = time.monotonic() + most
+        while not all(sizes(folder)) and time.monotonic() < ends:
+            time.sleep(0.05)
+        return all(sizes(folder))
+    # Four that stay, each killed a different way once all three inside
+    # are writing: the run's own process, its process group, its keeper
+    # alone, and an unpacker's starter.
     cases = {}
     for name, how in (("by-pid", "run"), ("by-group", "run"), ("keeper", "run"),
                       ("unpacker", "unpack")):
@@ -6218,7 +6275,7 @@ def check_sandbox_kept():
         cases[name] = [start(how, base, stays(folder)), folder, None]
     for name, case in cases.items():
         started, folder, _ = case
-        case[2] = wait_for(os.path.join(folder, "began.txt"))
+        case[2] = wait_all(folder)
         if name == "by-group":
             os.killpg(started.pid, signal.SIGKILL)
         elif name == "keeper":
@@ -6228,13 +6285,17 @@ def check_sandbox_kept():
         else:
             os.kill(started.pid, signal.SIGKILL)
     # One that's told to stop as a run is, and one whose keeper alone is
-    # sent the signals a run is stopped by.
+    # sent the signals a run is stopped by, which finishes once it's let
+    # go, after them: with a second and a half of its own it could be
+    # over, on a busy machine, before its keeper was looked for.
     told_base, deaf_base = project("told"), project("deaf")
     told = start("told", told_base,
                  "trap 'echo told > output/told.txt; exit 0' TERM; echo began > output/began.txt; "
                  "sleep 30 & wait")
-    deaf = start("run", deaf_base, "echo began > output/began.txt; sleep 1.5; "
-                                   "echo finished > output/finished.txt")
+    deaf = start("run", deaf_base,
+                 "echo began > output/began.txt; i=0; "
+                 "while [ ! -e output/go.txt ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); "
+                 "done; echo finished > output/finished.txt")
     wait_for(os.path.join(told_base, "output", "began.txt"))
     told_at = time.monotonic()
     told.terminate()
@@ -6243,17 +6304,23 @@ def check_sandbox_kept():
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         if deaf_keeper:
             os.kill(deaf_keeper, number)
+    with open(os.path.join(deaf_base, "output", "go.txt"), "w", encoding="utf-8") as fh:
+        fh.write("go\n")
     told_out = told.communicate(timeout=60)[0]
     told_took = time.monotonic() - told_at
     deaf_out = deaf.communicate(timeout=60)[0]
     # What's inside, as it's started and as it ends; and a file of this
     # suite's that no sandbox shows (the launcher's own folder is shown,
-    # as Python's path).
+    # as Python's path). The shell waits for its processor time: the limit
+    # is set on a program just after it starts (lib/limits.py), so one
+    # that reads its own at once can read none on a busy machine.
     plain_base = project("plain")
     outside = os.path.join(scratch("sandbox-kept-outside-"), "outside.txt")
     with open(outside, "w", encoding="utf-8") as fh:
         fh.write("outside\n")
     plain = start("run", plain_base, "exit 0", "exit 7", "kill -TERM $$", "kill -KILL $$",
+                  "i=0; while [ \"$(ulimit -t)\" = unlimited ] && [ $i -lt 50 ]; do "
+                  "sleep 0.1; i=$((i+1)); done; "
                   "ulimit -t > output/time.txt; pwd > output/where.txt; "
                   "ls /proc/self/fd > output/open.txt; "
                   "echo $$ $(cut -d' ' -f6 /proc/$$/stat) > output/session.txt; "
@@ -6267,8 +6334,9 @@ def check_sandbox_kept():
         except OSError:
             return None
     # The keeper alone, with no run above it to end what it leaves: a
-    # process that detaches and would write two seconds on; and one whose
-    # lifeline closes before it's told what to start.
+    # process that detaches and goes on writing, the program ending once
+    # that has begun; and one whose lifeline closes before it's told what
+    # to start.
     alone_base = project("alone")
     readable, writable, shown = sandbox.landlock_paths(alone_base, [])
     rules = json.dumps({"cwd": os.path.realpath(alone_base), "readable": readable,
@@ -6288,14 +6356,19 @@ def check_sandbox_kept():
             started.wait(timeout=60)
         os.close(held)
         return started.wait(timeout=60)
-    alone = keeper("(setsid sh -c 'sleep 2; echo detached > output/detached.txt' &); exit 3",
-                   rules)
-    untold = keeper("echo started > output/untold.txt", "")
+    alone_folder = os.path.join(os.path.realpath(alone_base), "output")
+    alone_file = os.path.join(alone_folder, "detached.txt")
+    alone = keeper(f"(setsid sh -c {shlex.quote(ticks(alone_file))} &); i=0; "
+                   f"while [ ! -s {shlex.quote(alone_file)} ] && [ $i -lt 200 ]; do "
+                   "sleep 0.05; i=$((i+1)); done; exit 3", rules)
+    # By its whole name: the keeper isn't told the folder either, so a
+    # program it started all the same would write wherever this suite is.
+    untold = keeper("echo started > "
+                    + shlex.quote(os.path.join(alone_folder, "untold.txt")), "")
     by_hand = subprocess.run([sys.executable, os.path.join(lib, "sandbox.py")],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    time.sleep(3)
-    left = {name: sorted(n for n in os.listdir(folder) if n.endswith(".txt"))
-            for name, (_, folder, _) in cases.items()}
+    left = dict(zip(list(cases) + ["alone"],
+                    growing([folder for _, folder, _ in cases.values()] + [alone_folder])))
     for started, _, _ in cases.values():
         try:
             os.killpg(started.pid, signal.SIGKILL)
@@ -6307,11 +6380,11 @@ def check_sandbox_kept():
         raise AssertionError(message)
 
     def nothing_after(name):
-        return cases[name][2] and left[name] == ["began.txt"] \
-            or fail(f"began: {cases[name][2]}; written: {left[name]}")
+        return cases[name][2] and not left[name] \
+            or fail(f"began: {cases[name][2]}; still written to: {left[name]}")
     return [
         ("a run under Landlock killed outright takes what's inside with it: the program "
-         "inside, a child of it, and a process that had detached each write nothing after",
+         "inside, a child of it, and a process that had detached each stop writing",
          lambda: nothing_after("by-pid")),
         ("and so where its process group is killed, the keeper being in a session of its own",
          lambda: nothing_after("by-group")),
@@ -6347,8 +6420,9 @@ def check_sandbox_kept():
                                                     "session.txt", "outside.txt")]))),
         ("the keeper alone ends what its program left behind, with nothing above it to, "
          "and ends as the program did",
-         lambda: alone == 3 and read(alone_base, "detached.txt") is None
-         or fail(f"{alone}, {read(alone_base, 'detached.txt')!r}")),
+         lambda: alone == 3 and read(alone_base, "detached.txt") and not left["alone"]
+         or fail(f"{alone}, {(read(alone_base, 'detached.txt') or '')[-20:]!r}, "
+                 f"{left['alone']}")),
         ("a keeper whose lifeline closes before it's told what to start starts nothing, "
          "and lib/sandbox.py run by hand says whose it is and ends other than well",
          lambda: untold == 1 and read(alone_base, "untold.txt") is None
@@ -22894,8 +22968,13 @@ def check_unpackers_confined():
     killed.kill()
     killed.wait()
     killed.stderr.close()
-    time.sleep(2)
+    # Gone as soon as it's seen to be, and failing only where it isn't in
+    # twenty seconds: two were too few to count on, on a busy machine.
+    gone_by = time.monotonic() + 20
     after = inside_still()
+    while after and time.monotonic() < gone_by:
+        time.sleep(0.1)
+        after = inside_still()
     for pid in after:
         os.kill(pid, signal.SIGKILL)
     os.remove(os.path.join(probe, "hold"))
