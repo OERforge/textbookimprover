@@ -358,7 +358,7 @@ What a run does with a name in the sources that doesn't name its file as every r
 
 **`media.video_label`**—`string`; default `Video:`
 
-The word before a video's description where nothing plays, so that a reader knows what the words describe: in a PDF, a Word file, LaTeX, and a PowerPoint file, and before a link to one on another server or in a YouTube or Vimeo frame. In the book's language; an empty one leaves it off. A description that opens with the word itself doesn't get it twice.
+The word before a video's description where nothing plays, so that a reader knows what the words describe: in a PDF, a Word file, and LaTeX, in a PowerPoint file for one it can't play, and before a link to one on another server or in a YouTube or Vimeo frame. In the book's language; an empty one leaves it off. A description that opens with the word itself doesn't get it twice.
 
 **`media.audio_label`**—`string`; default `Audio:`
 

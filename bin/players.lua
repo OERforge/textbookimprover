@@ -595,6 +595,34 @@ function M.stand_in(img, links)
   return text, label
 end
 
+-- The picture lib/pptxmedia.py gives a video or a sound a PowerPoint file
+-- will play, to be laid out in its place: an Image of it with the
+-- medium's description, which medium it stands for, and its file's name;
+-- or nil. By attributes whose names end in a word made for the run, so
+-- that a page can't give one, and with it a picture of any file.
+local KEY = os.getenv('DECK_MEDIA_KEY')
+local function marked(img, what)
+  return KEY and KEY ~= '' and img.attributes['oer-' .. what .. '-' .. KEY] or nil
+end
+function M.still(img)
+  local still = marked(img, 'still')
+  if not still then return nil end
+  local shown = pandoc.Image(img.caption, still, img.title, pandoc.Attr(img.identifier))
+  for _, what in ipairs({ 'medium', 'name' }) do
+    shown.attributes['oer-' .. what .. '-' .. KEY] = marked(img, what)
+  end
+  return shown
+end
+
+-- Which medium an Image M.still made stands for, video-1 or audio-2, or
+-- nil; and what's written where it can't be a picture, as M.stand_in's.
+function M.medium(img)
+  local medium = marked(img, 'medium')
+  if not medium then return nil end
+  local text = #img.caption > 0 and img.caption or words(marked(img, 'name') or '')
+  return medium, M.labeled(medium:match('^%a+'), text)
+end
+
 M.name_of = name_of
 
 return M

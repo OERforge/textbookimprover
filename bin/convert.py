@@ -8988,8 +8988,8 @@ def deck_intermediate(target, stem):
 
 
 def say_not_played(target, stems):
-    """A word of the decks' videos and sounds, where a deck's PDF or
-    PowerPoint file has each one's description in its place."""
+    """A word of the decks' videos and sounds, where a deck's PDF has each
+    one's description in its place."""
     decks = []
     for stem in stems:
         with open(deck_intermediate(target, stem), encoding="utf-8") as fh:
@@ -9384,6 +9384,7 @@ def deck_pptxs(target, stems, names, base, language, work):
     import zipfile
     from collections import Counter
     import decks as decklib
+    import pptxmedia
     import pptxparse
     import pptxtarget
     version = subprocess.run(pandocrun.VERSION, capture_output=True,
@@ -9457,7 +9458,6 @@ def deck_pptxs(target, stems, names, base, language, work):
                 "first), and a deck's PowerPoint file needs rsvg-convert to make each a PNG, "
                 "which PowerPoint shows beside it: sudo apt install librsvg2-bin (see "
                 "docs/installation.md).")
-    say_not_played(target, stems)
     jobs, spoken = [], {}
     for stem in stems:
         intermediate = deck_intermediate(target, stem)
@@ -9586,8 +9586,20 @@ def deck_pptxs(target, stems, names, base, language, work):
                if counts["notes_colors"] else "")
             + (f", {counts['hidden']} slide(s) of the slides and sections headed "
                "{.hidden} hidden, as PowerPoint hides one" if counts["hidden"] else "")
+            + (f", {counts['video']} video(s) and {counts['audio']} sound(s) put in the files, "
+               f"{counts['media_captioned']} with captions"
+               if counts["video"] or counts["audio"] else "")
             + (f", {counts['repaired']} repair(s) of XML PowerPoint can't read as Pandoc "
                "wrote it" if counts["repaired"] else "") + ".")
+    said = pptxmedia.said_left(target.name, [
+        one for _job, result in results if result["ok"] for one in result["media_left"]])
+    if said:
+        say(said)
+    problems = sorted({one for _job, result in results for one in result["media_problems"]})
+    if problems:
+        say(f"WARNING: {len(problems)} file(s) a deck's videos name are left out of the "
+            "PowerPoint files, the video there without: " + "; ".join(problems[:5])
+            + (f"; and {len(problems) - 5} more" if len(problems) > 5 else "") + ".")
     if found["cut"]:
         added = sum(n for _, n in found["cut"])
         say(f"NOTE: {len(found['cut'])} deck(s) have slides cut into more in the PowerPoint "

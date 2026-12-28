@@ -141,6 +141,10 @@ local function played(img, links)
       return pandoc.Inlines({ pandoc.RawInline('html', markup) })
     end
   end
+  -- In a PowerPoint file that will play it, the picture shown before it
+  -- does, for lib/pptxtarget.py to put it behind.
+  local still = FORMAT == 'pptx' and players.still(img)
+  if still then return pandoc.Inlines({ still }) end
   local text, label = players.stand_in(img, links)
   lost('medium', label ~= '' and label or players.name_of(img.src))
   return text, label

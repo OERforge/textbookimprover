@@ -27215,6 +27215,199 @@ def check_players():
     ]
 
 
+def mp4(width, height, seconds, turned=False, long=False):
+    """An MP4 with nothing to play: its brand, and the boxes that say its
+    length and the sizes of its tracks, a sound's of none and a small
+    picture's before its own, in the longer form those boxes have too
+    (long)."""
+    def box(kind, *held):
+        data = b"".join(held)
+        return struct.pack(">I", 8 + len(data)) + kind + data
+    matrix = (0, 1, 0, -1, 0, 0, 0, 0, 1) if turned else (1, 0, 0, 0, 1, 0, 0, 0, 1)
+    matrix = struct.pack(">9i", *(n << (30 if at == 8 else 16) for at, n in enumerate(matrix)))
+    times = (struct.pack(">QQIQ", 0, 0, 600, seconds * 600) if long
+             else struct.pack(">IIII", 0, 0, 600, seconds * 600))
+    version = b"\x01\0\0\0" if long else b"\0\0\0\0"
+    track = (struct.pack(">QQIIQ", 0, 0, 1, 0, 0) if long
+             else struct.pack(">IIIII", 0, 0, 1, 0, 0)) + b"\0" * 16 + matrix
+    return (box(b"ftyp", b"mp42\0\0\0\0mp42isom") + box(b"free", b"\0" * 40) + box(
+        b"moov", box(b"mvhd", version, times, b"\0" * 80),
+        *(box(b"trak", box(b"tkhd", version, track, struct.pack(">II", across << 16, down << 16)))
+          for across, down in ((0, 0), (64, 36), (width, height)))))
+
+
+def check_pptx_media():
+    """lib/pptxmedia.py: a video's size and length read from its file,
+    whatever the file is; the picture drawn for one with none; where it's
+    put on a slide, and what of it is played; its node in a slide's timing;
+    and which of a deck's a PowerPoint file can hold."""
+    from xml.etree import ElementTree
+    import pptxmedia
+    top = tempfile.mkdtemp(prefix="unit-media-")
+    work = os.path.join(top, "part")
+    os.mkdir(work)
+    with open(os.path.join(top, "x.mp4"), "wb") as fh:
+        fh.write(mp4(640, 360, 10))
+
+    def movie(data):
+        path = os.path.join(work, "m.mp4")
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return pptxmedia.movie(path)
+    whole = mp4(640, 360, 10)
+    grown = whole.replace(b"\0\0\0\x30free", b"\0\0\0\x01free", 1)
+    read = {"plain": movie(whole), "long": movie(mp4(640, 360, 10, long=True)),
+            "turned": movie(mp4(640, 360, 10, turned=True)), "none": movie(b""),
+            "words": movie(b"Dummy words." * 9), "cut": movie(whole[:-60]), "grown": movie(grown),
+            "zeros": movie(whole[:24] + b"\0" * 5000)}
+    started = time.process_time()
+    many = movie(whole[:24] + b"\0\0\0\x08free" * 400000 + whole[24:])
+    spent = time.process_time() - started
+
+    def picture(kind, size):
+        path = os.path.join(work, "p.png")
+        said = pptxmedia.still(kind, size, path)
+        with open(path, "rb") as fh:
+            data = fh.read()
+        rows = zlib.decompress(data[41:41 + int.from_bytes(data[33:37], "big")])
+        return said, struct.unpack(">II", data[16:24]), len(rows), set(rows)
+    drawn = [picture(*given) for given in (("video", (640, 360)), ("video", (360, 640)),
+                                           ("video", (9000, 1)), ("video", None), ("audio", None))]
+    for name in ("clip.mp4", "talk.wav", "clip.webm", "clip.ogv", "bad.vtt", "still.bmp"):
+        with open(os.path.join(work, name), "wb") as fh:
+            fh.write(whole if name == "clip.mp4" else b"Dummy.")
+    with open(os.path.join(work, "large.mp4"), "wb") as fh:
+        fh.truncate(pptxmedia.LARGEST + 1)          # no more of the disk than its name
+    with open(os.path.join(work, "good.vtt"), "w", encoding="utf-8") as fh:
+        fh.write("\ufeffWEBVTT\n")
+
+    def image(src, *attributes):
+        return {"t": "Image", "c": [["", [], [list(a) for a in attributes]],
+                                    [{"t": "Str", "c": "Words."}], [src, ""]]}
+
+    def player(src, *links):
+        return {"t": "Span", "c": [["", ["player"], []], [image(src)] + [
+            {"t": "Link", "c": [["", [kind], said], [{"t": "Str", "c": "A"}, {"t": "Space"},
+                                                     {"t": "Str", "c": '"name"'}], [target, ""]]}
+            for kind, target, said in links]]}
+    tracks = player("clip.webm", ("source", "clip.mp4", []),
+                    ("track", "good.vtt", [["kind", "captions"], ["srclang", "en"]]),
+                    ("track", "bad.vtt", []), ("track", "gone.vtt", []),
+                    ("track", "good.vtt", [["kind", "chapters"]]))
+    linked = {"t": "Link", "c": [["", [], []], [image("clip.mp4")], ["https://example.org", ""]]}
+    spoken = {"t": "Div", "c": [["", ["notes"], []], [{"t": "Para", "c": [image("clip.mp4")]}]]}
+    named = image("clip.mp4", ("oer-still", "/dummy"), ("poster", "still.bmp"), ("loop", "loop"),
+                  ("time", "1,0:02.5"))
+    doc = {"blocks": [{"t": "Para", "c": [tracks, named, image("talk.wav"), image("a.png")]},
+                      {"t": "Para", "c": [linked, image("clip.ogv"), image("gone.mp4"),
+                                          image("//example.org/far.mp4"), image("../x.mp4"),
+                                          image("large.mp4")]},
+                      spoken, {"t": "Div", "c": [["", [], [["targets", "web"]]], [
+                          {"t": "Para", "c": [image("clip.ogv")]}]]}]}
+
+    class Project:
+        """The path module's object, for a folder that's all a part may read."""
+        def referenced(self, name):
+            return os.path.join(work, name)
+
+        def unreadable(self, path, _part=None):
+            return None if path.startswith(os.path.realpath(work) + os.sep) else "outside"
+    media, left, problems, word = pptxmedia.mark(doc, "show", Project(), work,
+                                                   lambda *_: None)
+    given = [dict(node["c"][0][2]) for node in (tracks["c"][1][0], named)]
+    clip = media.get("video-2")
+    shape = ('<p:pic><p:nvPicPr><p:cNvPr id="4" name="Picture 1" descr="A &gt; b" /><p:cNvPicPr/>'
+             '<p:nvPr /></p:nvPicPr></p:pic>')
+    made = pptxmedia.as_medium(shape, media["video-1"], "rId3", "rId4", ["rId5"], "slide1") \
+        if media else ""
+    again = pptxmedia.as_medium(shape, media["video-1"], "rId3", "rId4", ["rId5"], "slide2") \
+        if media else ""
+    slide = "<p:sld><p:cSld>%s</p:cSld>%s<p:extLst/></p:sld>"
+    lists = ('<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" '
+             'nodeType="tmRoot"><p:childTnLst><p:seq><p:cTn id="7"><p:childTnLst>a</p:childTnLst>'
+             "</p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>")
+    timed = [pptxmedia.timed(slide % (made, timing), [("rId4", clip)]) for timing in ("", lists)] \
+        if clip else ["", ""]
+    square = pptxmedia.Medium("a", os.path.join(work, "clip.mp4"), "video")
+    square.size, square.poster_size = (640, 360), (400, 400)
+    placed = pptxmedia.fitted((100, 200, 4000, 4000), square)
+    square.poster_size = (1280, 721)
+    near = pptxmedia.fitted((0, 0, 1280, 721), square)
+    sound = pptxmedia.fitted((0, 0, 4000000, 2000000), media["audio-3"]) if len(media) > 2 else None
+
+    def part(start, end, seconds):
+        square.start, square.end, square.seconds = start, end, seconds
+        return pptxmedia._trimmed(square)
+    trims = [part(1, 3.5, 10), part(None, 3, 10), part(2, None, None), part(2, 5, None),
+             part(12, None, 10), part(5, 3, 10), part(None, None, 10), part(None, 11, 10)]
+    clocks = {text: pptxmedia.clock(text) for text in ("10", "1:05.5", "1:00:01", "", "1:", ":1",
+                                                       "9" * 9, "1.2.3", "\u0661")}
+    shutil.rmtree(top, ignore_errors=True)
+    return [
+        ("a video's size and length are its file's, a quarter turn and the longer boxes taken "
+         "into account, and nothing where it says nothing",
+         lambda: read["plain"] == read["long"] == ((640, 360), 10)
+         and read["turned"] == ((360, 640), 10) and all(
+             read[name] == (None, None) for name in ("none", "words", "zeros", "grown"))
+         and read["cut"] == (None, None) or fail(repr(read))),
+        ("a file of four hundred thousand boxes is read no further than it needs",
+         lambda: spent < 2 and many == (None, None) or fail(f"{spent} {many}")),
+        ("the picture drawn for one is a PNG in its proportions, or in no more than five to one",
+         lambda: [each[0] for each in drawn] == [(960, 540), (540, 960), (960, 192), (960, 540),
+                                                 (192, 192)]
+         and all(said == shown and rows == (shown[0] + 1) * shown[1] and {0x2B, 0xFF} <= tones
+                 for said, shown, rows, tones in drawn) or fail(repr([d[:3] for d in drawn]))),
+        ("each one PowerPoint plays is marked, by the first file it plays on Windows and a Mac "
+         "alike, and no other is: not "
+         "one of another kind, on another server, or that isn't there, outside the part, "
+         "larger than a zip's part can be, in a link, in the notes, or in a passage for another "
+         "target",
+         lambda: list(media) == ["video-1", "video-2", "audio-3"]
+         and media["video-1"].path.endswith("clip.mp4")
+         and [name for name, _why in left] == ["clip.ogv", "gone.mp4", "far.mp4", "x.mp4",
+                                                "large.mp4"]
+         and [why for _name, why in left][2::2] == [pptxmedia.REMOTE, pptxmedia.LARGE]
+         and "oer-" not in json.dumps([linked, spoken]) or fail(repr((list(media), left)))),
+        ("the marks' names end in a word a page can't know",
+         lambda: len(word) == 24 and given[0][f"oer-medium-{word}"] == "video-1"
+         and given[1]["oer-still"] == "/dummy" and given[1][f"oer-still-{word}"].endswith(
+             "video-2.png") and given[0][f"oer-name-{word}"] == "clip.webm" or fail(repr(given))),
+        ("its captions are the WebVTT files of its captions and subtitles, and a file that isn't, "
+         "or isn't there, and a poster of a kind PowerPoint doesn't show, are said",
+         lambda: [(label, language) for label, language, _p in media["video-1"].tracks]
+         == [('A "name"', "en")] and [p.split(",")[0] for p in problems]
+         == ["bad.vtt", "gone.vtt", "still.bmp"] or fail(repr(problems))),
+        ("a picture is made the medium: PowerPoint's own markup for one, its description kept, "
+         "its captions named, each track's id its own in the file",
+         lambda: 'descr="A &gt; b" name="clip"><a:hlinkClick r:id="" action="ppaction://media"/>'
+         "</p:cNvPr>" in made and '<p:nvPr><a:videoFile r:link="rId4"/>' in made
+         and 'r:embed="rId3"' in made and 'label="A &quot;name&quot;" lang="en" r:embed="rId5"/>' in made
+         and re.search(r'track id="(\{[-0-9A-F]{36}\})"', made)[1] not in again
+         and ElementTree.fromstring("<r xmlns:p='p' xmlns:a='a' xmlns:r='r'>" + made + "</r>")
+         is not None or fail(made)),
+        ("it waits in the slide's timing to be clicked, and loops where its page has it loop, "
+         "after a list's steps where the slide has them",
+         lambda: '</p:cSld><p:timing><p:tnLst><p:par><p:cTn id="1"' in timed[0]
+         and timed[0].endswith("</p:timing><p:extLst/></p:sld>")
+         and '<p:cTn id="2" repeatCount="indefinite" fill="hold" display="0">' in timed[0]
+         and '<p:spTgt spid="4"/>' in timed[0] and '<p:cTn id="8" ' in timed[1]
+         and "</p:seq><p:video>" in timed[1] and timed[1].count("tmRoot") == 1
+         or fail("\n".join(timed))),
+        ("a video is in its own proportions in the room its poster has, the poster cut and not "
+         "stretched, and a sound an inch square",
+         lambda: placed == ((100, 1075, 4000, 2250), '<a:srcRect t="21875" b="21875"/>')
+         and near == ((0, 0, 1280, 721), None)
+         and sound == ((1542800, 542800, 914400, 914400), None)
+         or fail(repr((placed, near, sound)))),
+        ("the part of it a page plays is what's played, where that's a part",
+         lambda: trims == ['<p14:trim st="1000" end="6500"/>', '<p14:trim end="7000"/>',
+                           '<p14:trim st="2000"/>', '<p14:trim st="2000"/>', "", "", "", ""]
+         and clocks == {"10": 10, "1:05.5": 65.5, "1:00:01": 3601, "": None, "1:": None,
+                        ":1": None, "9" * 9: None, "1.2.3": None, "\u0661": None}
+         or fail(repr(trims) + repr(clocks))),
+    ]
+
+
 def check_frames():
     """A frame (<iframe>) in each target (bin/target-blocks.lua, embed): in
     a presentation with its address where reveal.js loads it from, as its
@@ -27283,7 +27476,6 @@ def check_serve_html():
     and nothing hidden, outside the folder, by a name or by a link, or to
     a request that names another host; nor a pipe opened."""
     import http.client
-    import tempfile
     script = os.path.join(ROOT, "util", "contrib", "serve-html.py")
     work = tempfile.mkdtemp(prefix="unit-serve-")
     book = os.path.join(work, "My book")
@@ -40262,6 +40454,7 @@ GROUPS = [
      check_built_pages),
     ("a video and a sound, read, written, and counted", check_players),
     ("a book's embedded player, kept under both options and listed", check_embedded_players),
+    ("a deck's videos and sounds in its PowerPoint file", check_pptx_media),
     ("a frame in each target, in a presentation and as a link", check_frames),
     ("a folder's pages shown in a browser (serve-html.py)", check_serve_html),
     ("a frame's allow beyond a player's, a referrer policy that sends the whole address, and a "

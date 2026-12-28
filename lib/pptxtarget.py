@@ -155,6 +155,7 @@ import pandocrun
 import docxtarget
 import downsample
 import highlighting
+import pptxmedia
 import pptxorder
 import pptxparse
 import pptxremediate
@@ -572,12 +573,16 @@ def build(intermediate, base, out, *, filters, reference, level, language, title
     footer placeholder, whose slides have no footer; warnings, the
     writer's others;
     record, what the filter recorded; finish's counts and notes; slides;
-    overlaps, the numbers of the slides whose shapes overlap."""
+    overlaps, the numbers of the slides whose shapes overlap; media_left,
+    the videos and sounds the file doesn't hold, and why, and
+    media_problems, what's wrong with a poster or a captions file
+    (pptxmedia.mark)."""
     with open(intermediate, encoding="utf-8") as fh:
         doc = json.load(fh)
     result = {"ok": False, "log": "", "svg_failed": [], "not_rendered": [], "layouts": [],
               "warnings": [], "record": {}, "counts": {}, "notes": [], "slides": 0,
-              "overlaps": [], "pptx": out, "footerless": []}
+              "overlaps": [], "pptx": out, "footerless": [], "media_left": [],
+              "media_problems": []}
     work = projectpaths.mkdtemp(prefix="deck-pptx-")
     try:
         if " ".join(str(footer or "").split()):
@@ -586,8 +591,17 @@ def build(intermediate, base, out, *, filters, reference, level, language, title
         svgs, result["svg_failed"] = svgs_to_png(doc, base, work)
         if result["svg_failed"]:
             return result
+
+        def poster(address, folder):
+            """An SVG that's a video's poster, made a PNG in folder."""
+            os.makedirs(folder, exist_ok=True)
+            made, _ = svgs_to_png({"blocks": [{"t": "Image", "c": [
+                ["", [], []], [], [address, ""]]}]}, base, folder)
+            return next(iter(made), None)
+        media, result["media_left"], result["media_problems"], word = pptxmedia.mark(
+            doc, (env or os.environ).get("TARGET_NAME") or "", P(base), work, poster)
         source = intermediate
-        if svgs:
+        if svgs or media:
             source = os.path.join(work, "deck.json")
             with open(source, "w", encoding="utf-8") as fh:
                 json.dump(doc, fh)
@@ -606,7 +620,8 @@ def build(intermediate, base, out, *, filters, reference, level, language, title
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         done = pandocrun.captured(command, cwd=P(base).run_dir(),
                                   env=dict(env or os.environ, DECK_PPTX_RECORD=record_path,
-                                           DECK_SLIDE_LEVEL=str(level), DECK_NOTES=str(notes)))
+                                           DECK_SLIDE_LEVEL=str(level), DECK_NOTES=str(notes),
+                                           **{pptxmedia.KEY: word}))
         if done.returncode:
             result["log"] = projectpaths.pandoc_said(done.stderr, command)
             return result
@@ -652,6 +667,8 @@ def build(intermediate, base, out, *, filters, reference, level, language, title
         result["warnings"] = sorted({" ".join(str(entry.get("pretty", "")).split())[:160]
                                      for entry in kept_log if entry.get("verbosity") == "WARNING"
                                      and entry.get("type") != "PowerpointTemplateWarning"})
+        result["media_left"] += [(os.path.basename(media[which].path), pptxmedia.INLINE)
+                                 for which in result["record"].get("inline_media") or []]
         # The writer copies a page's raw OpenXML, and the reference
         # document's parts, as they are, and a number so copied can be one
         # Python won't read (more than 4,300 digits, or a word where a
@@ -660,7 +677,7 @@ def build(intermediate, base, out, *, filters, reference, level, language, title
         # finishing it ended the run with a traceback.
         try:
             result["counts"] = finish(out, result["record"], language=language, title=title,
-                                      svgs=svgs, notes=result["notes"])
+                                      svgs=svgs, notes=result["notes"], media=media)
             deck = pptxparse.read(out)
             result["slides"] = len(deck.slides)
             result["overlaps"] = overlapping(deck)
@@ -960,15 +977,17 @@ def _next_rid(rels):
     return "rId%d" % (max(numbers, default=0) + 1)
 
 
-def slide_tree(xml, record, svgs, add_svg, counts, size=18, height=5143500, caption_size=24):
+def slide_tree(xml, record, svgs, add_svg, counts, size=18, height=5143500, caption_size=24,
+               add_medium=None):
     """A slide's shape tree put right: each picture's description or mark,
     a caption that repeats its picture's alt text marked decorative, each
     table's marker out and its header column flagged, a table's caption
     above it, a caption as tall as its text (caption_size: the points it's
     set in), and a table too tall for its slide set smaller (size: the
     points its text is set in; height: the slide's, in EMU). add_svg(path)
-    gives the relationship id of an SVG added to the slide. Returns the
-    slide's XML."""
+    gives the relationship id of an SVG added to the slide, and
+    add_medium(which) the video or the sound a picture stands for and what
+    pptxmedia.as_medium takes after it. Returns the slide's XML."""
     tree = pptxorder.TREE.search(xml)
     if tree is None or tree.group(2):
         return xml
@@ -1003,6 +1022,17 @@ def slide_tree(xml, record, svgs, add_svg, counts, size=18, height=5143500, capt
                 pieces[i], pieces[i + 1], taller = caption_room(pieces[i], pieces[i + 1],
                                                                 caption_size)
                 counts["captions_taller"] += 1 if taller else 0
+            if facts.get("medium") and add_medium:
+                medium, *relations = add_medium(facts["medium"])
+                place = _place(pieces[i])
+                if place:
+                    (x, y, cx, cy), cut = pptxmedia.fitted(place, medium)
+                    pieces[i] = _resized(pieces[i], x=x, y=y, cx=cx, cy=cy)
+                    if cut:
+                        pieces[i] = pieces[i].replace("<a:stretch>", cut + "<a:stretch>", 1)
+                pieces[i] = pptxmedia.as_medium(pieces[i], medium, *relations)
+                counts[medium.kind] += 1
+                counts["media_captioned"] += 1 if medium.tracks else 0
         mark = TABLE_MARK.search(piece) if name == "p:graphicFrame" else None
         if mark:
             facts = tables.get(mark.group(1), {})
@@ -2377,11 +2407,16 @@ def app_properties(xml, titles, notes, hidden=0):
     return xml
 
 
-def finish(path, record, *, language, title, svgs=None, notes=None):
+# What's added to a file is, by its part's extension.
+ADDED_TYPES = dict([("svg", "image/svg+xml"), ("vtt", "text/vtt"), *pptxmedia.PLAYED.values()])
+
+
+def finish(path, record, *, language, title, svgs=None, notes=None, media=None):
     """What the writer wrote, put right in place (see the module's
     docstring). record: what deck-pptx.lua recorded; language: the deck's;
     title: the file's title for a deck with none; svgs: {PNG's path: SVG's
-    path} for the pictures made from SVGs; notes, a list, told (what, the
+    path} for the pictures made from SVGs; media: {which: the video or the
+    sound a picture stands for} (pptxmedia.mark); notes, a list, told (what, the
     slide's number) of each slide whose table or text is still too much for
     it at the smallest ("overflow") or whose text is shrunk below half its
     size ("small"). Returns counts."""
@@ -2393,7 +2428,8 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
               "bars": 0, "math_fallbacks": 0, "ids": 0, "animations": 0, "repaired": 0,
               "svgs": 0, "properties": 0, "displays": 0, "spaces": 0, "notes_bullets": 0,
               "notes_links": 0, "list_bullets": 0, "link_titles": 0, "properties_ordered": 0,
-              "notes_colors": 0, "animations_unsearched": 0, "hidden": 0}
+              "notes_colors": 0, "animations_unsearched": 0, "hidden": 0,
+              "video": 0, "audio": 0, "media_captioned": 0}
     with zipfile.ZipFile(path) as zin:
         infos = zin.infolist()
         parts = {info.filename: bags.read_member(zin, info.filename) for info in infos}
@@ -2404,7 +2440,8 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
             texts[name] = pptxparse.part_text(parts[name])[0]
         return texts[name]
 
-    added = {}      # media part: SVG's path
+    added = {}      # media part: SVG's path, or a captions file's
+    clips = {}      # media part: a video's or a sound's path
     master = next((text(n) for n in sorted(parts)
                    if re.match(r"ppt/slideMasters/slideMaster\d+\.xml$", n)), "")
     styles = text_styles(master)
@@ -2462,13 +2499,42 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
                     "</Relationships>", '<Relationship Id="%s" Type="%s" Target="../media/%s"/>'
                     "</Relationships>" % (rid, IMAGE_RELATIONSHIP, media.rsplit("/", 1)[1]), 1)
                 return rid
+            played = []
+
+            def add_medium(which, rels_name=rels_name, played=played, name=name):
+                medium = media[which]
+
+                def related(path, kinds, held, stem, extension):
+                    """The ids of the slide's relationships, one of each kind, to
+                    the file at path, a part of the package once."""
+                    part = next((p for p, s in held.items() if s == path), None)
+                    if part is None:
+                        part = "ppt/media/oer-%s%d.%s" % (stem, len(held) + 1, extension)
+                        held[part] = path
+                    ids = []
+                    for kind in kinds:
+                        rels = text(rels_name)
+                        ids.append(_next_rid(rels))
+                        texts[rels_name] = rels.replace(
+                            "</Relationships>", '<Relationship Id="%s" Type="%s" '
+                            'Target="../media/%s"/></Relationships>' % (
+                                ids[-1], pptxmedia.TYPES[kind], part.rsplit("/", 1)[1]), 1)
+                    return ids
+                held_id, link_id = related(medium.path, ("media", medium.kind), clips, "media",
+                                           medium.extension)
+                tracks = [related(path, ("track",), added, "track", "vtt")[0]
+                          for _label, _language, path in medium.tracks]
+                played.append((link_id, medium))
+                return medium, held_id, link_id, tracks, name
             before = counts["tables_overflow"]
-            xml = slide_tree(xml, record, svgs, add_svg, counts, size, height, caption_size)
+            xml = slide_tree(xml, record, svgs, add_svg, counts, size, height, caption_size,
+                             add_medium if media else None)
             if counts["tables_overflow"] > before:
                 notes.append(("overflow", slide_parts.index(name) + 1))
             xml, n = unique_ids(xml)
             counts["ids"] += n
             xml = animation_targets(xml, counts, animation_work)
+            xml = pptxmedia.timed(xml, played)
             xml = paragraph_spacing(xml, counts, spaces, body_levels, top_inset(name))
         else:
             xml = notes_bullets(xml, bullets, other_margins, counts)
@@ -2488,11 +2554,13 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
                 texts[name] = relanguage(text(name), language)[0]
         xml, _ = relanguage(text("ppt/presentation.xml"), language)
         texts["ppt/presentation.xml"] = pptxremediate.set_default_language(xml, language)[0]
-    if added:
+    kinds = {part.rsplit(".", 1)[1] for part in [*added, *clips]}
+    for extension in sorted(kinds):
         types = text("[Content_Types].xml")
-        if not re.search(r'<Default\b[^>]*\sExtension="svg"', types, re.I):
+        if not re.search(r'<Default\b[^>]*\sExtension="%s"' % extension, types, re.I):
             texts["[Content_Types].xml"] = types.replace(
-                "</Types>", '<Default Extension="svg" ContentType="image/svg+xml"/></Types>', 1)
+                "</Types>", '<Default Extension="%s" ContentType="%s"/></Types>' % (
+                    extension, ADDED_TYPES[extension]), 1)
     if "docProps/core.xml" in parts:
         core = text("docProps/core.xml")
         own = record.get("core_title") or None
@@ -2534,12 +2602,14 @@ def finish(path, record, *, language, title, svgs=None, notes=None):
         texts["docProps/app.xml"] = app_properties(
             text("docProps/app.xml"), [slide_title(s) for s in deck.slides], len(notes_parts),
             counts["hidden"])
-    _write(path, infos, parts, texts, added)
+    _write(path, infos, parts, texts, added, clips)
     return counts
 
 
-def _write(path, infos, parts, texts, added):
-    """The package with the parts changed and the SVGs added."""
+def _write(path, infos, parts, texts, added, clips=()):
+    """The package with the parts changed and the SVGs and the captions
+    added, and the videos and sounds (clips), which are packed already, as
+    they are."""
     handle, temporary = projectpaths.mkstemp(suffix=".pptx", dir=os.path.dirname(os.path.abspath(path)))
     os.close(handle)
     try:
@@ -2552,6 +2622,8 @@ def _write(path, infos, parts, texts, added):
                 # Dated SOURCE_DATE_EPOCH's moment where it's set, as
                 # Pandoc dates the parts it wrote.
                 archivedates.write_file(zout, svg, media)
+            for part in clips:
+                archivedates.write_file(zout, clips[part], part, compress=zipfile.ZIP_STORED)
         projectpaths.as_written(temporary)
         os.replace(temporary, path)
     except BaseException:

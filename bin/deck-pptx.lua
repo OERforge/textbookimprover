@@ -138,10 +138,15 @@ local TABLE_OPEN, TABLE_CLOSE = '\u{E000}oer-tbl-', '\u{E001}'
 local hidden = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
                                          'deck-hidden.lua' }))
 
+-- A video or a sound the file will play, laid out as its picture
+-- (players.lua's still).
+local players = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                          'players.lua' }))
+
 local KEPT_DIVS = { 'notes', 'columns', 'column', 'incremental', 'nonincremental' }
 
 local record = {
-  pictures = {}, tables = {}, inline_images = 0, pauses = 0, languages = 0,
+  pictures = {}, tables = {}, inline_images = 0, inline_media = {}, pauses = 0, languages = 0,
   retargeted = 0, unlinked = 0, notes = 0, institute = false, cut = 0, added = 0,
   continued = 0, column_blocks = 0, spaces = {}, notes_links = {}, notes_unlinked = 0,
   notes_math = 0, notes_tex = 0, notes_tex_formulas = {},
@@ -241,6 +246,7 @@ local function picture(img, caption)
   record.pictures[tostring(pictures)] = {
     alt = alt, decorative = mark, caption = own ~= '',
     repeats = caption ~= nil and repeats_alt(caption, alt),
+    medium = players.medium(img),
   }
   img.title = PICTURE .. pictures
   img.caption = own ~= '' and caption or pandoc.Inlines({})
@@ -1178,6 +1184,13 @@ function Pandoc(doc)
     end,
     Image = function(img)
       if img.title:sub(1, #PICTURE) ~= PICTURE then
+        -- A medium the writer makes no picture of is its description, as
+        -- in a PDF: the run says which.
+        local medium, words = players.medium(img)
+        if medium then
+          table.insert(record.inline_media, medium)
+          return words
+        end
         record.inline_images = record.inline_images + 1
       end
     end,

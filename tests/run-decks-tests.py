@@ -2037,10 +2037,100 @@ def case_deck_frame(work):
                                 for name in sorted(deck_file.namelist())
                                 if re.fullmatch(r"ppt/slides/slide\d+\.xml", name))
         checks.append((
-            "a PowerPoint file has a link named as a video, and a clip's description named so",
-            lambda: "Video: How demand shifts" in slides
-            and "Video: A dot crosses the screen." in slides or fail(slides)))
+            "a PowerPoint file has a link named as a video",
+            lambda: "Video: How demand shifts" in slides or fail(slides)))
     return checks
+
+
+def case_pptx_media(work):
+    """A deck's videos and sounds in its PowerPoint file (lib/pptxmedia.py):
+    each embedded once, laid out as a picture is, its captions with it; one
+    PowerPoint doesn't play, or that's in a line of text, its description,
+    and said; and what a page writes of its own never taken for a mark."""
+    unready = too_old("PPTX_PANDOC", "a deck's PowerPoint file")
+    if unready:
+        print(f"  skip  {unready}; a deck's videos in its PowerPoint file aren't checked")
+        return []
+
+    def fail(message):
+        raise AssertionError(message)
+    captions = "WEBVTT\n\n00:00.000 --> 00:02.000\nDummy words.\n"
+    deck = ('---\ntitle: One\n---\n\n# A clip\n\n'
+            '[![A dot crosses.](a.mp4){poster="img/chart.png"}[English](a.vtt){.track '
+            'kind=captions srclang=en}]{.player}\n\n# A figure\n\n![A dot returns.](a.mp4)\n\n'
+            '# A sound\n\n![A bell.](b.wav)\n\n'
+            '# Steps\n\n::: incremental\n- One\n- Two\n:::\n\n![After them.](a.mp4)\n\n'
+            '# In words\n\n- See ![a listed dot](a.mp4) here.\n\n![An open one.](c.ogv)\n\n'
+            '::: {targets=pages}\n- ![Elsewhere](a.mp4)\n:::\n\n'
+            '# Its own\n\n![Mine.](d.png){oer-still="img/chart.png" oer-medium="video-1"}\n\n'
+            '![](a.mp4){oer-still="img/chart.png" oer-medium="video-1"}\n')
+    work = folder(work, "targets:\n  powerpoint:\n    format: pptx\n"
+                        "    media:\n      video_label: \"Clip:\"\n", decks_given={"one.md": deck})
+    sources = os.path.dirname(place(work, "one.md"))
+    png(os.path.join(sources, "d.png"), 1, 2, 3)
+    kept = b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom" + b"\0" * 64
+    for name, data in (("a.mp4", kept), ("a.vtt", captions.encode()),
+                       ("b.wav", b"RIFF\x24\0\0\0WAVEfmt " + b"\0" * 28),
+                       ("c.ogv", b"OggS\0\2" + b"\0" * 60)):
+        with open(os.path.join(sources, name), "wb") as fh:
+            fh.write(data)
+    result = convert(work, "--quick", "--active-content", "refuse")
+    path = place(work, "powerpoint", "one.pptx")
+    if not os.path.exists(path):
+        return [("the deck's PowerPoint file is written", lambda: fail(result.stderr[-2500:]))]
+    parts = pptx_parts(path)
+    slides = pptx_slides(parts)
+    with zipfile.ZipFile(path) as z:
+        stored = z.getinfo("ppt/media/oer-media1.mp4").compress_type \
+            if "ppt/media/oer-media1.mp4" in parts else None
+    read = [shape for slide in pptx_deck(path).slides for shape in slide.shapes if shape.media]
+    found = [f.kind if hasattr(f, "kind") else str(f) for f in pptx_findings(path)]
+    convert(work, "--quick", "--rebuild")
+    again = pptx_parts(path)
+    texts = ["".join(re.findall(r"<a:t>([^<]*)</a:t>", slide)) for slide in slides]
+    steps = next((s for s, text in zip(slides, texts) if "Two" in text), "")
+    own = next((s for s in slides if 'descr="Mine."' in s), "")
+    return [
+        ("each is in it once, as its file is, not packed again, and its kind named in the "
+         "package",
+         lambda: result.returncode == 0 and parts.get("ppt/media/oer-media1.mp4") == kept
+         and stored == zipfile.ZIP_STORED and "ppt/media/oer-media2.wav" in parts
+         and sum(n.endswith((".mp4", ".wav", ".ogv")) for n in parts) == 2
+         and all(f'Extension="{kind}"' in parts["[Content_Types].xml"]
+                 for kind in ("mp4", "wav", "vtt")) or fail(repr(sorted(parts)))),
+        ("each is a video or a sound to PowerPoint's own markup, its description its alt text",
+         lambda: [(shape.media, shape.descr) for shape in read] == [
+             ("video", "A dot crosses."), ("video", "A dot returns."), ("audio", "A bell."),
+             ("video", "After them."), ("video", "")]
+         or fail(repr([(shape.media, shape.descr) for shape in read]))),
+        ("the one with captions has them, by the name and in the language its page gives, and the "
+         "checks find the others without",
+         lambda: [(label, language, cues) for _p, label, language, cues in read[0].tracks]
+         == [("English", "en", 1)] and parts["ppt/media/oer-track1.vtt"] == captions.encode()
+         and not any(shape.tracks for shape in read[1:]) or fail(repr(read[0].tracks))),
+        ("a figure's caption is under it, marked decorative where it says the same",
+         lambda: any("A dot returns." in text and "adec:decorative" in slide
+                     for slide, text in zip(slides, texts)) or fail(repr(texts))),
+        ("one after a list shown in steps waits with them, each node's number its own",
+         lambda: steps.count("tmRoot") == 1 and "<p:video>" in steps and (
+             lambda ids: len(ids) == len(set(ids)) and len(ids) > 3)(
+                 re.findall(r'<p:cTn\b[^>]*?\sid="(\d+)"', steps)) or fail(steps[-3000:])),
+        ("one in a list, and a kind PowerPoint doesn't play, are their descriptions, by the "
+         "target's own word, and the run says which and why",
+         lambda: any("See Clip: a listed dot here." in text and "Clip: An open one." in text
+                     for text in texts)
+         and "2 video(s) or sound(s) aren't in the powerpoint target's files" in result.stderr
+         and "c.ogv (of a kind PowerPoint doesn't play)" in result.stderr
+         and "a.mp4 (in a line of text, a list, or a table)" in result.stderr
+         and "4 video(s) and 1 sound(s) put in the files, 1 with captions" in result.stderr
+         or fail(repr(texts) + result.stderr[-2500:])),
+        ("a page's own attributes of the marks' names make no picture a medium",
+         lambda: own and "videoFile" not in own.split('descr="Mine."')[1].split("</p:pic>")[0]
+         or fail(own)),
+        ("and the file built again is the same, but for its dates",
+         lambda: [n for n in parts if parts[n] != again.get(n) and n != "docProps/core.xml"] == []
+         or fail(repr([n for n in parts if parts[n] != again.get(n)]))),
+    ]
 
 
 def case_display_style(work):
@@ -6852,6 +6942,7 @@ CASES = [("the pieces", case_pieces),
          ("a deck's colophon, on a target", case_deck_colophon),
          ("file names lowercased", case_lowercase_names),
          ("a video's frame, and a clip, on a slide", case_deck_frame),
+         ("videos and sounds in a PowerPoint file", case_pptx_media),
          ("a formula in display style", case_display_style),
          ("pictures scaled down to a set number of times the width shown", case_downsample),
          ("a photograph turned by its EXIF orientation", case_turned_pictures),

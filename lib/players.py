@@ -12,6 +12,7 @@ JSON:
     each(blocks, target)   [(node, whether it has captions)]
     held(blocks, target)   {"video": 2, "audio": 0, "captioned": 1}
     not_played(blocks, target)   what a PDF has in place of each, or None
+    name_of(address)       the name of the file an address names
     labels(settings)       bin/players.lua's words before a description
 
 Copyright 2026 Robert Szarka
@@ -87,6 +88,13 @@ def files(node):
         return []
 
 
+def name_of(address):
+    """The name of the file an address names, for a person."""
+    if address.lstrip()[:5].lower() == "data:":
+        return "data:"
+    return unquote(re.split(r"[?#]", address, maxsplit=1)[0].rstrip("/").rsplit("/", 1)[-1])
+
+
 def each(blocks, target):
     """[(Image, whether it has captions)] of every video and sound in a
     page for the target, in order: not one in a passage the target leaves
@@ -132,16 +140,10 @@ def labels(settings):
 
 def not_played(blocks, target):
     """A warning of what a target whose files can't play a video or a sound
-    (a PDF, LaTeX, a PowerPoint file) has in place of each, or None where
-    the book has none. A Word file's and an EPUB's are in fidelity.csv."""
-    names = []
-    for node, _captioned in each(blocks, target):
-        address = node["c"][2][0]
-        if address.lstrip()[:5].lower() == "data:":
-            names.append("data:")
-        else:
-            names.append(unquote(re.split(r"[?#]", address, maxsplit=1)[0].rstrip("/")
-                                 .rsplit("/", 1)[-1]))
+    (a PDF, LaTeX) has in place of each, or None where the book has none. A
+    Word file's and an EPUB's are in fidelity.csv, and pptxmedia.py says
+    which a PowerPoint file doesn't have."""
+    names = [name_of(node["c"][2][0]) for node, _captioned in each(blocks, target)]
     if not names:
         return None
     names = list(dict.fromkeys(names))
