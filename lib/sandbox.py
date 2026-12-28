@@ -1401,7 +1401,14 @@ def unpacker_shown(given, also=(), home=None):
     return sorted(paths), sorted(set(left))
 
 
-def unpack_inside(kind, command, out, paths, named=()):
+def is_shown(name, paths):
+    """Whether what name leads to is one of paths (unpacker_shown's), or
+    in one."""
+    real = os.path.realpath(name)
+    return any(_under(real, path) for path in paths)
+
+
+def unpack_inside(kind, command, out, paths, named=(), variables=None):
     """Run command, an unpacker started again (a list), inside the sandbox
     kind, in the folder this process is in, and wait: its exit code.
     Inside it sees the system's programs and paths (unpacker_shown's),
@@ -1413,7 +1420,7 @@ def unpack_inside(kind, command, out, paths, named=()):
     through a link, which bubblewrap shows under that name too, since the
     links of the folders above aren't inside. The environment is the kept
     one (kept_environment), with the limits' own variables, which a run
-    gave the unpacker, and INSIDE.
+    gave the unpacker, variables (a dictionary), and INSIDE.
 
     As a run's (run): a session of its own, so the unpacker can't type
     into the terminal and a Ctrl-C there reaches this process alone,
@@ -1429,6 +1436,7 @@ def unpack_inside(kind, command, out, paths, named=()):
     for name in ("GHCRTS", limits.TIME_VARIABLE, "XDG_CACHE_HOME"):
         if os.environ.get(name):
             env[name] = os.environ[name]
+    env.update(variables or {})
     env[INSIDE] = kind
     work = projectpaths.mkdtemp(prefix="textbookimprover-unpack-")
     try:

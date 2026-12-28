@@ -421,7 +421,7 @@ def started_inside(args):
     return bool(getattr(args, "inside", False)) and sandbox.within() is not None
 
 
-def confined(script, args, given, out, also=(), outside=None):
+def confined(script, args, given, out, also=(), outside=None, variables=None):
     """An unpacker reads what may be anyone's with Python's and libxml2's
     parsers, and starts Pandoc on it, so it does its work in a sandbox, by
     hand and in a run, which unpacks a part before it starts its own:
@@ -433,7 +433,8 @@ def confined(script, args, given, out, also=(), outside=None):
     exit code of the unpacker inside, or None to go on here: inside
     already, its own sandbox or a run's; given --no-sandbox, which a run
     without one gives it; or outside, a sentence on why this unpacking
-    can't be made inside, which is said. Where no sandbox can be had it
+    can't be made inside, which is said. variables are the environment's
+    besides those the sandbox keeps. Where no sandbox can be had it
     stops, as a run does. out is made where it isn't there, since the
     sandbox shows a folder that is, and taken away again where the
     unpacker inside left it empty; None is an unpacker that writes
@@ -483,14 +484,16 @@ def confined(script, args, given, out, also=(), outside=None):
     made = bool(out) and not os.path.lexists(out)
     if made:
         os.makedirs(out)
-    # A name that goes through a link, which bubblewrap shows too.
+    # A name that goes through a link, which bubblewrap shows too; of also,
+    # only what's shown, since what can't be is left out without a word.
     named = [(os.path.abspath(name), os.path.realpath(name))
              for name in list(given) + ([out] if out else [])
+             + [name for name in also if sandbox.is_shown(name, paths)]
              if os.path.exists(name) and os.path.abspath(name) != os.path.realpath(name)]
     try:
         return sandbox.unpack_inside(
             kind, [sys.executable, os.path.abspath(script), "--inside"] + sys.argv[1:],
-            out, paths, named if kind == "bwrap" else ())
+            out, paths, named if kind == "bwrap" else (), variables)
     except sandbox.Unavailable as error:
         sys.exit(f"{error}. Nothing was unpacked.")
     finally:

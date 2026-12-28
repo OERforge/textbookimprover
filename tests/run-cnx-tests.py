@@ -2322,6 +2322,43 @@ url="#exercise/{code}"/></para></problem></exercise>""" for n, code in enumerate
            + "</section>")
 
 
+def case_cache_shown(work):
+    """What the unpacker in its sandbox reads of the cache is what one
+    with no sandbox reads: a cache reached through a link, one that's
+    named and the default's folder, and the exercises fetched with a
+    token, kept apart, though the token itself isn't inside."""
+    repo = os.path.join(work, "osbooks-cached")
+    tiny_repository(repo, codes=("TEST_C1",))
+    answer = json.dumps(bank_item("TEST_C1", "Which shop?", ["This", "That"], 0, "This."))
+    disk = os.path.join(work, "a disk")
+    for folder in (os.path.join("named", "public"), os.path.join("cnx-exercises", "public"),
+                   os.path.join("tokened", "with-token")):
+        write(os.path.join(disk, folder, "nickname", "TEST_C1.json"), answer)
+    os.symlink(os.path.join(disk, "named"), os.path.join(work, "a-link"))
+    os.makedirs(os.path.join(work, "xdg"))
+    os.symlink(disk, os.path.join(work, "xdg", "textbookimprover"))
+
+    def unpacked(name, *arguments, **variables):
+        env = dict(os.environ)
+        env.pop("OPENSTAX_EXERCISES_TOKEN", None)
+        done = sandboxsaid.without(subprocess.run(
+            ["python3", os.path.join(BIN, "unpack-cnx.py"), repo, "-o",
+             os.path.join(work, name), "--offline", *arguments], capture_output=True, text=True,
+            stdin=subprocess.DEVNULL, env=dict(env, **variables)))
+        return done.returncode == 0 and "1 exercise(s) from OpenStax's exercise bank (cache: " \
+            in done.stdout and "WARNING" not in done.stderr or print(done.stdout, done.stderr)
+    named = unpacked("by-name", "--exercises-cache", os.path.join(work, "a-link"))
+    default = unpacked("by-default", XDG_CACHE_HOME=os.path.join(work, "xdg"))
+    tokened = unpacked("by-token", "--exercises-cache", os.path.join(disk, "tokened"),
+                       OPENSTAX_EXERCISES_TOKEN="t0ken")
+    return [
+        ("a cache named by a link is read in the unpacker's sandbox", lambda: named),
+        ("so is the default cache, where a folder on the way to it is a link", lambda: default),
+        ("and the exercises fetched with a token are found where there's one, which isn't "
+         "itself shown to the unpacker", lambda: tokened),
+    ]
+
+
 def case_not_a_file(work):
     """A named pipe where the unpacker reads a file, which a repository
     that isn't a clone, or a cache, can hold, is said and never waited on;
@@ -5399,6 +5436,7 @@ CASES = [
     ("exercises whose names no file can have, and what a fetch of them keeps",
      case_exercise_names),
     ("bin/fetch-project.py, on a book that keeps exercises in the bank", case_fetch_project),
+    ("the exercises' cache, as the unpacker in its sandbox sees it", case_cache_shown),
     ("a named pipe where a file is read", case_not_a_file),
     ("the bank's TeX, in LaTeX's forms", case_texforms),
     ("the bank's decorative pictures, as the pages show them",

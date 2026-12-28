@@ -87,7 +87,7 @@ except ImportError:
     sys.exit("unpack-cnx.py needs lxml: sudo apt install python3-lxml "
              "(or pip install lxml).")
 try:
-    from cnx.exercises import Bank, cache_named, default_cache
+    from cnx.exercises import TOKEN_VARIABLE, Bank, cache_named, default_cache
     from cnx.repo import Repo
     from cnx.unpack import unpack
     import unpacking
@@ -193,9 +193,13 @@ def main():
             outside = ("the project's folder is named after the book, which is read first. "
                        "Name it with -o to unpack in a sandbox.")
     cache = args.exercises_cache or default_cache()
+    # Which of the cache's folders is read goes by whether there's a token,
+    # which itself is for the bank alone.
+    token = {TOKEN_VARIABLE: "one"} if os.environ.get(TOKEN_VARIABLE) else None
     code = unpacking.confined(__file__, args, [args.repository],
                               None if args.list else args.output,
-                              also=[cache] if os.path.isdir(cache) else [], outside=outside)
+                              also=[cache] if os.path.isdir(cache) else [], outside=outside,
+                              variables=token)
     if code is not None:
         return code
     try:
