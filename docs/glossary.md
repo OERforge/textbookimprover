@@ -14,7 +14,7 @@ These pages lean on a small vocabulary of TextbookImprover's own, on the names o
 
 **Run.** One go of `convert.py` in a project's folder, from reading the sources to checking what it wrote. "The run says" and "the run warns" mean a line it prints on the terminal. A slides run is a run on a folder of decks.
 
-**The sandbox.** What a run starts Pandoc, LuaLaTeX, and its other programs in, bubblewrap or Landlock: they see the project, their own files, and `output/`, and have no network ([The sandbox](layout.md#the-sandbox)).
+**The sandbox.** What a run starts Pandoc, LuaLaTeX, and its other programs in, bubblewrap or Landlock: they see the project, their own files, and `output/`, and have no network. An unpacker reads what it's given in one of its own ([The sandbox](layout.md#the-sandbox)).
 
 **Trust level.** How much of the LaTeX a book supplies a build takes, given on the command line with `--trust-latex`: `yes` (the default for a project's folder), `onlysafe`, `onlymath`, or `no` ([How far a book's LaTeX is trusted](layout.md#how-far-a-books-latex-is-trusted)).
 

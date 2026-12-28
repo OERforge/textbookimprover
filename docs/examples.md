@@ -279,6 +279,7 @@ python3 $T/bin/unpack-site.py ~/warcs/dcic/dcic.warc.gz -o dcic
 ```
 
 ```
+Unpacking in a sandbox (bubblewrap): the unpacker and the programs it starts see what you gave it, the system's programs, and nothing else of yours, write only the project's folder, and have no network.
 80 page(s) written to dcic/src/book/, a part of the project dcic/
 ...
 Details in dcic/output/reports/book/unpack-report.csv.

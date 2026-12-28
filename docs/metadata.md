@@ -74,7 +74,7 @@ In the test book, a person's affiliation and name's parts were written only to t
 
 ### An EPUB
 
-In addition to the rows of the table, the package document contains values the run computes: `dcterms:modified`, the moment of the build ([Dates](#dates)); the schema.org accessibility properties (`accessMode`, `accessModeSufficient`, `accessibilityFeature`, `accessibilityHazard`), each asserted only where the run found evidence for it; and `accessibilitySummary`, which is `epub.accessibility_summary` or, where that setting is empty, a sentence the run generates from the same findings. A cover is `cover.image`, described by `cover.alt`, or by the title where that's empty ([A cover](configuration.md#a-cover)). Each content document's head has its page's title and a `<link rel="license">` to the deed of each license its pages have. [EPUB](epub.md) describes the target in full.
+In addition to the rows of the table, the package document contains values the run computes: `dcterms:modified`, the moment of the build ([Dates](#dates)); the schema.org accessibility properties (`accessMode`, `accessModeSufficient`, and `accessibilityFeature`, each asserted only where the run found evidence for it, and `accessibilityHazard`, which is `none`, or `unknown` in a book with a video or a sound, and isn't checked); and `accessibilitySummary`, which is `epub.accessibility_summary` or, where that setting is empty, a sentence the run generates from the same findings. A cover is `cover.image`, described by `cover.alt`, or by the title where that's empty ([A cover](configuration.md#a-cover)). Each content document's head has its page's title and a `<link rel="license">` to the deed of each license its pages have. [EPUB](epub.md) describes the target in full.
 
 ### A PDF
 
