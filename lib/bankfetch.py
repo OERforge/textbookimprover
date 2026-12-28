@@ -26,7 +26,9 @@ Both steps run util/fetch-exercises.py in the fetch step's sandbox
   - finding what's lacking puts the book together, which may be anyone's,
     so it has no network, and isn't given the bank's token;
   - the fetch has the network, and sees a list of exercises, and the
-    pictures the cache has, and not the book: it asks exercises.openstax.org
+    pictures the cache has (its own folder of them, never what a link in
+    that folder's place leads to), and not the book: it asks
+    exercises.openstax.org
     for each, and for each picture the host the bank's answer names, held to
     cnx.exercises.open_url's rules (no address off the public internet, a
     size, five redirects), and may write one folder;
@@ -362,15 +364,19 @@ def fetch(part, wanted, environ=None, sandboxed=True, update=False, told=None):
             if _readable(os.path.join(kept, _answer(kind, code))):
                 _copy(os.path.join(kept, _answer(kind, code)),
                       os.path.join(fresh, _answer(kind, code)))
-        # Nor is a picture the cache has, which the fetch is shown.
-        pictures = os.path.realpath(os.path.join(kept, "images"))
-        shown = [pictures] if os.path.isdir(pictures) else []
+        # Nor is a picture the cache has, which the fetch is shown: the
+        # cache's own folder of them, not what a link in its place leads
+        # to, since what's shown is shown to a program that has the network.
+        pictures = os.path.join(os.path.realpath(kept), "images")
+        shown = [pictures] if os.path.isdir(pictures) and not os.path.islink(pictures) else []
 
         def newer():
             said = _told(saying, wanted)
+            if not update:
+                said["updated"] = {}    # none was asked for, whatever it says
             if told is not None:
                 told.update(said)
-            return said["updated"] if update else ()
+            return said["updated"]
         late = False
         try:
             code, _, err = _run([f"--list={listing}", f"--exercises-cache={fresh}",

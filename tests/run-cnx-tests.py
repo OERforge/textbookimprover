@@ -2462,10 +2462,18 @@ def answer(top, code, version):
         json.dumps({"items": [{"version": version}]}))
 answer(kept, "K1", 1)
 answer(kept, "K2", 1)
-put(os.path.join(kept, "images", "0123456789abcdef.png"), "a picture")
-pictures = []
+if how == "pictures-linked":
+    # The cache's folder of pictures a link to a folder that isn't its own.
+    put(os.path.join(work, "elsewhere", "private.txt"), "a dummy file, no picture")
+    os.symlink(os.path.join(work, "elsewhere"), os.path.join(kept, "images"))
+else:
+    put(os.path.join(kept, "images", "0123456789abcdef.png"), "a picture")
+pictures, shown = [], []
 def run(arguments, folder, *rest, **more):
     given = dict(a[2:].split("=", 1) for a in arguments if "=" in a)
+    # What the program is shown besides, and whether it has the network.
+    shown.append([bool(more.get("network")),
+                  sorted(os.path.realpath(one) for one in more.get("also", ()))])
     if "write-list" in given:
         put(given["write-list"], "".join(f"r\\tb\\tnickname\\t{c}\\n" for c in ("K1", "K2", "K3")))
         return 0, "", ""
@@ -2495,11 +2503,12 @@ def run(arguments, folder, *rest, **more):
         bankfetch._copy = copy
     return 0, "", ""
 bankfetch._run = run
-became = bankfetch.for_book(work, "b", kept, True)
+became = bankfetch.for_book(work, "b", kept, how != "unasked")
 print(json.dumps([became, {c: json.load(open(os.path.join(kept, "public", "nickname", c)))
                            ["items"][0]["version"]
                            for c in sorted(os.listdir(os.path.join(kept, "public", "nickname")))},
-                  pictures == [os.path.realpath(os.path.join(kept, "images"))]]))
+                  pictures == [os.path.realpath(os.path.join(kept, "images"))],
+                  pictures, shown]))
 """
 
 
@@ -2572,13 +2581,16 @@ def case_by_hand_in_sandbox(work):
     good = os.path.join(work, "good-name")
     write(good, "tiny-hand")
     kept = {}
-    for how in ("said", "late", "shapeless", "linked", "unkept"):
+    for how in ("said", "late", "shapeless", "linked", "unkept", "unasked", "pictures-linked"):
         folder = os.path.join(work, "book-" + how)
         os.makedirs(folder)
         done = subprocess.run(["python3", "-c", BOOK_KEPT, ROOT, folder, how],
                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
         kept[how] = json.loads(done.stdout.splitlines()[-1]) if done.returncode == 0 \
-            else [done.stderr[-900:], {}, None]
+            else [done.stderr[-900:], {}, None, None, None]
+    # The folders of the stand-in's book and cache, as a program is shown them.
+    book_shown = os.path.realpath(os.path.join(work, "book-said"))
+    cache_shown = os.path.join(book_shown, "cache")
 
     def unopened(done):
         return done.stderr.rstrip().endswith("OPENED []")
@@ -2638,6 +2650,20 @@ def case_by_hand_in_sandbox(work):
          or print(kept["said"])),
         ("the fetch is given the pictures the cache has, which it needn't fetch again",
          lambda: kept["said"][2] is True or print(kept["said"])),
+        ("what finds the book's exercises is shown the book and the cache and has no "
+         "network; what has the network is shown the cache's pictures, and nothing of the "
+         "book or the rest of the cache",
+         lambda: kept["said"][4] == [[False, sorted([book_shown, cache_shown])],
+                                     [True, [os.path.join(cache_shown, "images")]]]
+         or print(kept["said"][4])),
+        ("a link in the place of the cache's folder of pictures isn't followed: the program "
+         "that has the network is given no pictures and shown nothing",
+         lambda: kept["pictures-linked"][3] == [None]
+         and kept["pictures-linked"][4][-1] == [True, []] or print(kept["pictures-linked"])),
+        ("without --update-exercises, an exercise the fetch says is newer isn't written "
+         "over the cache's, and none is said to have been",
+         lambda: kept["unasked"][1] == {"K1.json": 1, "K2.json": 1}
+         and kept["unasked"][0]["updated"] == [] or print(kept["unasked"])),
         ("where it says nothing that can be read, its words through a link among them, or its "
          "time runs out, the cache's own are kept, each with a reason",
          lambda: all(kept[how][1] == {"K1.json": 1, "K2.json": 1}

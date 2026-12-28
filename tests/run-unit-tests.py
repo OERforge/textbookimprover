@@ -22759,7 +22759,7 @@ def check_unpackers_confined():
             # its starter's environment.
             "if os.environ.get('TEXTBOOKIMPROVER_SANDBOX') \\\n"
             "        and '--keep' not in getattr(sys, 'argv', [])[1:2]:\n"
-            "    secret, given, system = %r, %r, %r\n"
+            "    secret, given, system, named = %r, %r, %r, %r\n"
             "    held = os.path.exists(os.path.join(os.path.dirname(__file__), 'hold'))\n"
             "    print('PROBE ' + json.dumps({\n"
             "        'read': tried(lambda: open(secret).read()),\n"
@@ -22768,12 +22768,15 @@ def check_unpackers_confined():
             "        'tcp': tried(connect),\n"
             "        'given': tried(lambda: open(given, 'rb').read(4)),\n"
             "        'system': tried(lambda: open(system or secret, 'rb').read(4)),\n"
+            "        'named': tried(lambda: open(named, 'ab').close()),\n"
+            "        'token': os.environ.get('OPENSTAX_EXERCISES_TOKEN', ''),\n"
             "        'limits': os.environ.get('GHCRTS', '')}, sort_keys=True), file=sys.stderr,\n"
             "          flush=True)\n"
             "    if held:\n"
             "        import time\n"
             "        time.sleep(60)\n"
-            % (listener.getsockname()[1], secret, os.path.join(work, "book.epub"), system))
+            % (listener.getsockname()[1], secret, os.path.join(work, "book.epub"), system,
+               os.path.join(work, "by-link", "linked.epub")))
     import limits
     environment = {name: value for name, value in os.environ.items()
                    if name not in (limits.TIME_VARIABLE, "GHCRTS", sandbox.INSIDE)}
@@ -22819,6 +22822,11 @@ def check_unpackers_confined():
     gone = tool("unpack-epub", "gone.epub", "-o", "gone-out")
     linked = tool("unpack-epub", os.path.join("by-link", "linked.epub"), "-o",
                   os.path.join("by-link", "out"))
+    # The same package by its link, the project's folder somewhere else:
+    # what's shown under a link's name is no more to write than it is
+    # under its own.
+    linked_apart = tool("unpack-epub", os.path.join("by-link", "linked.epub"), "-o",
+                        "linked-apart")
     # The other unpackers, each on something small: a cartridge that isn't
     # there, a folder of one saved page, and a Jekyll site of one page.
     for folder, name, page in (("saved", "index.html", "<!DOCTYPE html><html lang='en'><head>"
@@ -22846,6 +22854,11 @@ def check_unpackers_confined():
     unnamed = tool("unpack-cnx", "gone-repository", "--offline")
     offline = tool("unpack-cnx", "gone-repository", "-o", "cnx-offline", "--offline")
     listed = tool("unpack-cnx", "gone-repository", "--list")
+    # With the bank's token set: the unpacker inside is told that there's
+    # one, by which it knows which of the cache's folders to read, and not
+    # what it is.
+    tokened = tool("unpack-cnx", "gone-repository", "-o", "cnx-token", "--offline",
+                   env=dict(environment, OPENSTAX_EXERCISES_TOKEN="a-dummy-token"))
     left = sorted(name for name in os.listdir(work)
                   if name in ("gone-out", "from-home", "cnx-bank", "cnx-offline"))
     # An unpacker killed outright while the one inside is at work, which
@@ -22943,10 +22956,21 @@ def check_unpackers_confined():
          and os.path.isfile(os.path.join(work, "of-jekyll", "src", "book", "index.md"))
          and not os.path.exists(os.path.join(work, "of-cartridge"))
          or fail(repr({name: got[:3] for name, got in others.items()}))),
-        ("a package and a project's folder named through a link are found inside",
+        ("a package and a project's folder named through a link are found inside, and the "
+         "package can't be written by the link's name, whether the project's folder is "
+         "behind the same link or somewhere else",
          lambda: linked[0] == 0 and len(linked[1]) == 1
          and sorted(os.listdir(os.path.join(work, "real", "out", "src", "book")))
-         == ["big.png", "one.html", "two.html"] or fail(repr(linked[:3]))),
+         == ["big.png", "one.html", "two.html"] and linked[1][0]["named"] != "done"
+         and linked_apart[0] == 0 and len(linked_apart[1]) == 1
+         and linked_apart[1][0]["named"] != "done" and pages("linked-apart")
+         or fail(repr((linked[:3], linked_apart[:3])))),
+        ("the CNX unpacker inside is told that the bank's token is set, not what it is, "
+         "and no unpacker is told anything of it where it isn't",
+         lambda: len(tokened[1]) == 1 and tokened[1][0]["token"] == "one"
+         and "a-dummy-token" not in tokened[2] + tokened[3]
+         and by_hand[1][0]["token"] == "" and offline[1][0]["token"] == ""
+         or fail(repr((tokened[1], by_hand[1], offline[1])))),
         ("a folder that can't be shown, the home folder, stops the unpacker with a line, "
          "nothing unpacked",
          lambda: at_home[0] != 0 and at_home[1] == [] and "Traceback" not in at_home[2]
