@@ -74,7 +74,7 @@ PLEX_SERIF = {"mainfont": "IBMPlexSerif",
 PLEX_FILES = ",".join(PLEX_SERIF["mainfontoptions"])
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
-from checkprint import print  # noqa: A004,E402
+from checkprint import RAISED, print, why  # noqa: A004,E402
 import laidout  # noqa: E402
 import sandboxsaid  # noqa: E402
 
@@ -5959,15 +5959,15 @@ def main():
             print(f"\n{label}")
             try:
                 checks = case(os.path.join(work, label.replace(" ", "-")))
-            except Exception as exc:
-                print(f"  ERROR {label}: {exc}")
+            except RAISED as exc:
+                print(f"  ERROR {label}: {why(exc)}")
                 failed += 1
                 continue
             for name, predicate in checks:
                 try:
                     ok = predicate()
-                except Exception as exc:
-                    ok, name = False, f"{name}  ({exc})"
+                except RAISED as exc:
+                    ok, name = False, f"{name}  ({why(exc)})"
                 print(("  ok    " if ok else "  FAIL  ") + name)
                 failed += not ok
     finally:

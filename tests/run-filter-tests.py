@@ -71,7 +71,7 @@ FIXTURES = os.path.join(HERE, "fixtures")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import pandocversion  # noqa: E402
 
-from checkprint import print  # noqa: A004,E402
+from checkprint import RAISED, print, why  # noqa: A004,E402
 
 NEEDED = ("metadata", "tables", "tables-b", "math", "media-a", "media-b")
 
@@ -1662,15 +1662,15 @@ def main():
             directory = os.path.join(work, re.sub(r"[^\w-]+", "-", label))
             try:
                 checks = case(directory)
-            except Exception as exc:
-                print(f"  ERROR {label}: {exc}")
+            except RAISED as exc:
+                print(f"  ERROR {label}: {why(exc)}")
                 failed += 1
                 continue
             for name, predicate in checks:
                 try:
                     passed = predicate()
-                except Exception as exc:
-                    passed, name = False, f"{name}  ({exc})"
+                except RAISED as exc:
+                    passed, name = False, f"{name}  ({why(exc)})"
                 print(("  ok    " if passed else "  FAIL  ") + name)
                 failed += not passed
     finally:

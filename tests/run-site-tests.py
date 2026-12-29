@@ -53,7 +53,7 @@ ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
-from checkprint import print  # noqa: A004,E402
+from checkprint import RAISED, print  # noqa: A004,E402
 import laidout  # noqa: E402
 import sandboxsaid  # noqa: E402
 
@@ -2444,14 +2444,14 @@ def main():
             try:
                 checks = case(os.path.join(work, label.replace(" ", "-")
                                            .replace("'", "")))
-            except Exception as exc:
+            except RAISED as exc:
                 print(f"  ERROR {label}: {exc!r}")
                 failed += 1
                 continue
             for name, predicate in checks:
                 try:
                     ok = predicate()
-                except Exception as exc:
+                except RAISED as exc:
                     ok, name = False, f"{name}  ({exc!r})"
                 print(("  ok    " if ok else "  FAIL  ") + name)
                 failed += not ok

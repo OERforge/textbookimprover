@@ -1,6 +1,6 @@
 """
 checkprint.py -- print() for the suites, a message's later lines under
-its first.
+its first, and what a check raises that's a failure of its own.
 
 A suite's output is read a line at a time, by run-all.sh and by
 progress.py: a check's own line begins with ok, skip, FAIL, or ERROR, at
@@ -15,6 +15,19 @@ check of its own. So each suite's print is this one:
 
 Every line of what's printed at once, after the first that isn't empty,
 is set eight spaces in.
+
+And a check can end otherwise than by passing or failing. TextbookImprover's
+own functions refuse a file, a project, or an option by ending the program
+(SystemExit, which projectpaths.Refused is, and sys.exit and argparse raise),
+and Python's Exception doesn't take that in. A suite that caught Exception
+alone ended at such a check: those after it never ran, and where the
+program had ended itself with nothing wrong, status 0, the suite passed. So
+a suite's loop catches RAISED, and says why:
+
+    except RAISED as exc:
+        ok, name = False, f"{name}  ({why(exc)})"
+
+A person's Ctrl-C still ends the suite, being neither.
 
 Copyright 2026 Robert Szarka
 
@@ -37,6 +50,9 @@ import re
 
 UNDER = " " * 8
 
+# What a check or a case raises that fails it, and not the suite.
+RAISED = (Exception, SystemExit)
+
 
 def under(text):
     """text with every line after its first set under it, a line break it
@@ -49,3 +65,11 @@ def under(text):
 def print(*values, sep=" ", **rest):  # noqa: A001
     text = (" " if sep is None else sep).join(map(str, values))
     builtins.print(under(text), **rest)
+
+
+def why(raised):
+    """What a check's own line says of what it raised: its words, and of a
+    program that ended itself without any, its exit status."""
+    if isinstance(raised, SystemExit) and not isinstance(raised.code, str):
+        return f"it ended the program, exit status {raised.code or 0}"
+    return str(raised)

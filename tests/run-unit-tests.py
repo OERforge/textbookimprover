@@ -73,7 +73,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 import bookcontents  # noqa: E402
 # The suites' own modules, beside this file, however the suite was started.
 sys.path.insert(0, HERE)
-from checkprint import print  # noqa: A004,E402
+from checkprint import RAISED, print, why  # noqa: A004,E402
 import browserwhy  # noqa: E402
 import pdftext  # noqa: E402
 from pdftext import skip_pikepdf  # noqa: E402
@@ -39368,7 +39368,7 @@ def check_failed_lines():
     with open(os.path.join(HERE, "run-all.sh"), encoding="utf-8") as fh:
         patterns = re.findall(r"grep -E '([^']+)' \"\$output\"", fh.read())
     found = [[line for line in whole.split("\n") if re.search(p, line)] for p in patterns]
-    named = re.compile(r"^from checkprint import print\b", re.M)
+    named = re.compile(r"^from checkprint import (?:\w+, )*print\b", re.M)
     without = []
     for name in sorted(os.listdir(HERE)):
         if re.match(r"run-.*\.py$", name):
@@ -39389,6 +39389,128 @@ def check_failed_lines():
          == ["", "\n", f"\na\n{deep}b", f"a\n\n{deep} b\n", "a"]
          or fail("a line isn't where it should be")),
         ("every suite prints with it", lambda: not without or fail(", ".join(without))),
+    ]
+
+
+def check_suite_goes_on():
+    """A check, or a case, that ends the program (SystemExit, by which
+    TextbookImprover's own functions refuse a file or a project) fails by
+    itself, and its suite goes on: on each suite's own loop, given cases
+    that end so; and for the suites whose cases aren't a list of their
+    own, by their text. One that ended itself with status 0 ended its
+    suite as if everything had passed."""
+    import ast
+    import checkprint
+    work = scratch()
+    launcher = os.path.join(work, "launch.py")
+    with open(launcher, "w", encoding="utf-8") as fh:
+        fh.write(textwrap.dedent("""\
+            import contextlib, importlib.util, io, json, os, sys
+            here = sys.argv[1]
+            sys.path[:0] = [here]
+
+            def refused(*_):
+                sys.exit("a case's own refusal")
+
+            def ends(*_):
+                return [("ends", lambda: sys.exit(0)), ("refuses", lambda: sys.exit("no")),
+                        ("goes on", lambda: True)]
+
+            def ends_as_it_goes(*_):
+                yield "goes on", True, None
+                sys.exit(0)
+
+            def last(*_):
+                return [("the last", lambda: True)]
+            said = {}
+            for name in sys.argv[2:]:
+                spec = importlib.util.spec_from_file_location(
+                    name[:-3].replace("-", "_"), os.path.join(here, name))
+                suite = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(suite)
+                cases = [("one", refused), ("two", ends), ("three", last)]
+                if name == "run-slides-tests.py":
+                    cases = [("one", refused), ("two", ends_as_it_goes),
+                             ("three", lambda _: iter([("the last", True, None)]))]
+                out, sys.argv = io.StringIO(), [name]
+                streams = sys.stdout, sys.stderr
+                try:
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                        if hasattr(suite, "run_cases"):
+                            more = suite.run_cases.__code__.co_argcount - 1
+                            code = suite.run_cases(cases, *[False] * more)
+                        else:
+                            setattr(suite, "GROUPS" if hasattr(suite, "GROUPS") else "CASES",
+                                    cases)
+                            code = suite.main()
+                except SystemExit as stopped:
+                    code = f"ended: {stopped.code}"
+                sys.stdout, sys.stderr = streams
+                said[name] = [code, out.getvalue()]
+            print(json.dumps(said))
+            """))
+    # Every suite's text, for what its loop catches, and which has a list.
+    listed, unlisted, narrow = [], [], []
+    called = {"case", "check", "checks", "group", "predicate", "build_books"}
+    for name in sorted(os.listdir(HERE)):
+        if not re.match(r"run-.*\.py$", name):
+            continue
+        with open(os.path.join(HERE, name), encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        loops = 0
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Try) or not called & {
+                    call.func.id for part in node.body for call in ast.walk(part)
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)}:
+                continue
+            caught = [ast.unparse(h.type) for h in node.handlers if h.type is not None]
+            loops += "RAISED" in caught
+            if "Exception" in caught:
+                narrow.append(f"{name}:{node.lineno}")
+        has = any(isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ("CASES", "GROUPS")
+                  for n in tree.body)
+        if loops:
+            (listed if has else unlisted).append(name)
+    done = subprocess.run([sys.executable, launcher, HERE] + listed, capture_output=True,
+                          text=True, stdin=subprocess.DEVNULL, cwd=work)
+    try:
+        said = json.loads(done.stdout.splitlines()[-1])
+    except (IndexError, ValueError):
+        said = {}
+
+    def right(name):
+        """Whether the suite's loop failed the case and the two checks and
+        ran the rest."""
+        code, text = said.get(name, [None, ""])
+        lines = [line for line in text.split("\n") if re.match(r" {0,2}(ok|FAIL|ERROR)\b", line)]
+        kinds = [line.split()[0] for line in lines]
+        wanted = ["ERROR", "ok", "ERROR", "ok"] if name == "run-slides-tests.py" \
+            else ["ERROR", "FAIL", "FAIL", "ok", "ok"]
+        return kinds == wanted and "a case's own refusal" in lines[0] \
+            and "the last" in lines[-1] and code not in (0, None) and "ended" not in str(code)
+
+    def unable(name):
+        """Whether the suite didn't come to its cases, for want of a Pandoc
+        or a parser it asks for first."""
+        code, text = said.get(name, [None, ""])
+        return re.match(r"ended: pandoc\b", str(code), re.I) or text.startswith("skip ")
+    wrong = [name for name in listed if not unable(name) and not right(name)]
+    return [
+        ("a case or a check that ends the program fails, whatever its exit status, and the "
+         "suite goes on to the next, in each suite with a list of cases",
+         lambda: len(listed) >= 12 and len(listed) - sum(map(bool, map(unable, listed))) >= 6
+         and not wrong or fail(
+             "\n".join([", ".join(wrong or listed), done.stderr[-600:]]
+                       + [repr(said.get(name)) for name in wrong[:2]]))),
+        ("and in the others by what they catch, no suite's loop catching Exception alone",
+         lambda: not narrow and set(unlisted) == {
+             "run-audit-tests.py", "run-check-tests.py", "run-pdf-tests.py"}
+         or fail(f"{narrow} {unlisted}")),
+        ("its line says the words it ended with, or its exit status",
+         lambda: [checkprint.why(raised) for raised in (
+             SystemExit("no"), SystemExit(2), SystemExit(), ValueError("x"))]
+         == ["no", "it ended the program, exit status 2", "it ended the program, exit status 0",
+             "x"] or fail("what a check says of what it raised")),
     ]
 
 
@@ -41118,6 +41240,7 @@ GROUPS = [
     ("the filled-in samples of project.yaml and conversion.yaml", check_filled_in_samples),
     ("run-all.sh, on stand-ins for its suites", check_run_all),
     ("what a failed check says, shown whole", check_failed_lines),
+    ("a check that ends the program fails alone, its suite going on", check_suite_goes_on),
     ("Playwright's virtual environment, for run-all.sh and --wcag", check_playwright_env),
     ("lib/playwrightenv.py, an environment someone else could put a program in",
      check_playwright_env_others),
@@ -41176,19 +41299,19 @@ def main():
         print(f"{label}:")
         try:
             checks = group()
-        except Exception as exc:
+        except RAISED as exc:
             if pdftext.lacks_pikepdf(exc):
                 skip_pikepdf(label)
                 continue
-            print(f"  ERROR building the checks: {exc}")
+            print(f"  ERROR building the checks: {why(exc)}")
             failed += 1
             continue
         for name, predicate in checks:
             try:
                 passed = predicate()
-            except Exception as exc:
+            except RAISED as exc:
                 passed = pdftext.lacks_pikepdf(exc) and skip_pikepdf(name)
-                name = name if passed else f"{name}  ({exc})"
+                name = name if passed else f"{name}  ({why(exc)})"
             print(("  ok    " if passed else "  FAIL  ") + name)
             failed += not passed
     sys.stdout, sys.stderr = streams

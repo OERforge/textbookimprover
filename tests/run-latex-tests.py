@@ -74,7 +74,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin")
 sys.path.insert(0, HERE)
-from checkprint import print  # noqa: A004,E402
+from checkprint import RAISED, print, why  # noqa: A004,E402
 import laidout  # noqa: E402
 import parallel  # noqa: E402
 import pdftext  # noqa: E402
@@ -11939,11 +11939,11 @@ def run_cases(cases, keep):
             before = failed
             try:
                 checks = case(directory)
-            except Exception as exc:
+            except RAISED as exc:
                 if pdftext.lacks_pikepdf(exc):
                     pdftext.skip_pikepdf(label)
                     continue
-                print(f"  ERROR {label}: {exc}")
+                print(f"  ERROR {label}: {why(exc)}")
                 print("\n".join(["        the case's runs:"] + runs_said()))
                 failed += 1
                 continue
@@ -11953,13 +11953,13 @@ def run_cases(cases, keep):
                 try:
                     with contextlib.redirect_stdout(said):
                         passed = bool(predicate())
-                except Exception as exc:
+                except RAISED as exc:
                     passed = pdftext.lacks_pikepdf(exc)
                     if passed:
                         with contextlib.redirect_stdout(said):
                             skip(pdftext.no_pikepdf("the PDF"))
                     else:
-                        name = f"{name}  ({exc})"
+                        name = f"{name}  ({why(exc)})"
                 print(("  FAIL  " if not passed else "  skip  " if SKIPS[0] > skips
                        else "  ok    ") + name)
                 sys.stdout.write(said.getvalue())

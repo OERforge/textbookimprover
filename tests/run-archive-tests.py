@@ -57,7 +57,7 @@ import bags  # noqa: E402
 import buildrecord  # noqa: E402
 import crate  # noqa: E402
 
-from checkprint import print  # noqa: A004,E402
+from checkprint import RAISED, print, why  # noqa: A004,E402
 
 EPOCH = "1764000000"          # 2025-11-24, a moment the suite's packing is dated by
 SKIPS = []
@@ -4856,18 +4856,18 @@ def main():
             print(f"\n{label}")
             try:
                 checks = case(os.path.join(work, label.replace(" ", "-")))
-            except Exception as exc:
+            except RAISED as exc:
                 import traceback
                 print("  " + traceback.format_exc().rstrip())
-                print(f"  ERROR {label}: {exc}")
+                print(f"  ERROR {label}: {why(exc)}")
                 failed += 1
                 continue
             for name, predicate in checks:
                 before = len(SKIPS)
                 try:
                     ok = predicate()
-                except Exception as exc:
-                    ok, name = False, f"{name}  ({exc})"
+                except RAISED as exc:
+                    ok, name = False, f"{name}  ({why(exc)})"
                 if ok is None and len(SKIPS) > before:
                     print(f"  skip  {SKIPS[-1]}")
                     skipped += 1

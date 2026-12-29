@@ -83,7 +83,7 @@ import outputcheck  # noqa: E402
 import pdfcheck  # noqa: E402
 import pdfparagraphs  # noqa: E402
 sys.path.insert(0, HERE)
-from checkprint import print  # noqa: A004,E402
+from checkprint import RAISED, print, why  # noqa: A004,E402
 import parallel  # noqa: E402
 import laidout  # noqa: E402
 import pdftext  # noqa: E402
@@ -9680,22 +9680,22 @@ def main():
     try:
         try:
             built = build_books(work, arguments.jobs)
-        except Exception as exc:
-            print(f"  ERROR building the book: {exc}")
+        except RAISED as exc:
+            print(f"  ERROR building the book: {why(exc)}")
             return 1
         # The checks read the PDFs here, in this process, about a minute
         # of it: one of the run's workers too.
         with parallel.slot():
             try:
                 items = checks(work, built)
-            except Exception as exc:
-                print(f"  ERROR building the book: {exc}")
+            except RAISED as exc:
+                print(f"  ERROR building the book: {why(exc)}")
                 return 1
             for name, predicate in items:
                 try:
                     passed = predicate()
-                except Exception as exc:
-                    passed, name = False, f"{name}  ({exc})"
+                except RAISED as exc:
+                    passed, name = False, f"{name}  ({why(exc)})"
                 print(("  ok    " if passed else "  FAIL  ") + name)
                 failed += not passed
     finally:

@@ -68,7 +68,7 @@ ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin")
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from checkprint import print  # noqa: A004,E402
+from checkprint import RAISED, print  # noqa: A004,E402
 import laidout  # noqa: E402
 import parallel  # noqa: E402
 import browserwhy  # noqa: E402
@@ -6997,14 +6997,14 @@ def run_cases(cases):
             directory = place(work, re.sub(r"[^\w-]+", "-", label))
             try:
                 checks = case(directory)
-            except Exception as exc:
+            except RAISED as exc:
                 print(f"  ERROR {label}: {type(exc).__name__}: {exc}")
                 failed += 1
                 continue
             for name, predicate in checks:
                 try:
                     ok = predicate()
-                except Exception as exc:
+                except RAISED as exc:
                     ok, name = False, f"{name}  ({type(exc).__name__}: {exc})"
                 print(("  ok    " if ok else "  FAIL  ") + name)
                 failed += not ok

@@ -42,7 +42,7 @@ BIN = os.path.join(ROOT, "bin")
 FIXTURES = os.path.join(HERE, "fixtures")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
-from checkprint import print  # noqa: A004,E402
+from checkprint import RAISED, print, why  # noqa: A004,E402
 import browserwhy  # noqa: E402
 import findings as fl  # noqa: E402
 import laidout  # noqa: E402
@@ -1875,15 +1875,15 @@ def main():
         print(f"\n{name}")
         try:
             checks = case()
-        except Exception as exc:                # noqa: BLE001
-            print(f"  ERROR {name}: {exc}")
+        except RAISED as exc:
+            print(f"  ERROR {name}: {why(exc)}")
             failed += 1
             continue
         for label, check in checks:
             try:
                 ok = bool(check())
-            except Exception as exc:            # noqa: BLE001
-                ok, label = False, f"{label}  ({exc})"
+            except RAISED as exc:
+                ok, label = False, f"{label}  ({why(exc)})"
             print(f"  {'ok  ' if ok else 'FAIL'}  {label}")
             failed += 0 if ok else 1
     if not keep:

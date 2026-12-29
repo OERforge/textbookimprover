@@ -58,7 +58,7 @@ ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin")
 FIXTURES = os.path.join(HERE, "fixtures")
 sys.path.insert(0, HERE)
-from checkprint import print  # noqa: A004,E402
+from checkprint import RAISED, print, why  # noqa: A004,E402
 import parallel  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import pandocversion  # noqa: E402
@@ -22075,18 +22075,18 @@ def run_cases(cases):
             directory = place(work, re.sub(r"[^\w-]+", "-", label))
             try:
                 checks = case(directory)
-            except Exception as exc:
+            except RAISED as exc:
                 if pdftext.lacks_pikepdf(exc):
                     pdftext.skip_pikepdf(label)
                     continue
-                print(f"  ERROR {label}: {exc}")
+                print(f"  ERROR {label}: {why(exc)}")
                 failed += 1
                 continue
             for name, predicate in checks:
                 try:
                     ok = predicate()
-                except Exception as exc:
-                    ok, name = False, f"{name}  ({exc})"
+                except RAISED as exc:
+                    ok, name = False, f"{name}  ({why(exc)})"
                 print(("  ok    " if ok else "  FAIL  ") + name)
                 failed += not ok
     finally:

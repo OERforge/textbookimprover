@@ -83,7 +83,7 @@ BIN = os.path.join(ROOT, "bin")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
 import deckrun  # noqa: E402
-from checkprint import print  # noqa: A004,E402
+from checkprint import RAISED, print  # noqa: A004,E402
 import laidout  # noqa: E402
 import pptxcheck  # noqa: E402
 import pptxfonts  # noqa: E402
@@ -8606,7 +8606,7 @@ def main():
                     print("  FAIL  %s" % name)
                     if detail:
                         print("          %s" % str(detail)[:400])
-        except Exception as exc:              # a case that breaks is a failure, not a stop
+        except RAISED as exc:                 # a case that breaks is a failure, not a stop
             failures += 1
             total += 1
             print("  ERROR %s: %s: %s" % (label, type(exc).__name__, exc))

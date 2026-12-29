@@ -70,7 +70,7 @@ os.environ["TEXTBOOKIMPROVER_ISBN_RANGES"] = os.path.join(HERE, "fixtures", "isb
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import downsample  # noqa: E402
-from checkprint import print  # noqa: A004,E402
+from checkprint import RAISED, print, why  # noqa: A004,E402
 import laidout  # noqa: E402
 import parallel  # noqa: E402
 import projectpaths  # noqa: E402
@@ -1314,15 +1314,15 @@ def run_cases(cases, keep):
             directory = os.path.join(work, re.sub(r"[^\w-]+", "-", label))
             try:
                 checks = case(directory)
-            except Exception as exc:
-                print(f"  ERROR {label}: {exc}")
+            except RAISED as exc:
+                print(f"  ERROR {label}: {why(exc)}")
                 failed += 1
                 continue
             for name, predicate in checks:
                 try:
                     passed = predicate()
-                except Exception as exc:
-                    passed, name = False, f"{name}  ({exc})"
+                except RAISED as exc:
+                    passed, name = False, f"{name}  ({why(exc)})"
                 print(("  ok    " if passed else "  FAIL  ") + name)
                 failed += not passed
     finally:

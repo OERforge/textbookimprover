@@ -48,7 +48,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
-from checkprint import print  # noqa: A004,E402
+from checkprint import RAISED, print, why  # noqa: A004,E402
 import browserwhy  # noqa: E402
 import pdftext  # noqa: E402
 import fakeverapdf  # noqa: E402
@@ -537,8 +537,8 @@ def main():
         for label, predicate in cases:
             try:
                 ok = predicate()
-            except Exception as exc:
-                ok, label = False, f"{label}  ({exc})"
+            except RAISED as exc:
+                ok, label = False, f"{label}  ({why(exc)})"
             print(("  ok    " if ok else "  FAIL  ") + label)
             failed += not ok
     finally:
