@@ -28275,7 +28275,9 @@ def check_default_page():
     person to read and copy. The two agree, comments and all; and so do
     the page for WCAG 1.4.8 (AAA), bin/pdf-layout-wcag-aaa.yaml, and its
     copy there. That page is the default with larger type and more space:
-    every field the default sets, the same paper and margins."""
+    every field the default sets, the same paper and margins. And a link's
+    blue is one color in a book's PDF, a deck's PDF, and a presentation,
+    written in each."""
     page = open(os.path.join(ROOT, "docs", "configuration.md"), encoding="utf-8").read()
     section = page.split("\n### The PDF's page\n", 1)[-1].split("\n### ", 1)[0]
     blocks = re.findall(r"```yaml\n(.*?)```", section, re.S)
@@ -28284,6 +28286,12 @@ def check_default_page():
     with open(os.path.join(ROOT, "bin", "pdf-layout-wcag-aaa.yaml"), encoding="utf-8") as fh:
         aaa = fh.read()
     fields, aaa_fields = yaml.safe_load(default), yaml.safe_load(aaa)
+    blues = []
+    for name, pattern in (("build-pdf.py", r"\{oerlink\}\{HTML\}\{(\w+)\}"),
+                          ("ltx-talk.latex", r"\{oerlink\}\{HTML\}\{(\w+)\}"),
+                          ("oer-reveal.css", r"--r-link-color: #(\w+);")):
+        with open(os.path.join(ROOT, "bin", name), encoding="utf-8") as fh:
+            blues.append([found.lower() for found in re.findall(pattern, fh.read())])
     return [
         ("the configuration page shows bin/pdf-layout.yaml as it is",
          lambda: "\n### The PDF's page\n" in page and blocks and blocks[0] == default),
@@ -28292,6 +28300,8 @@ def check_default_page():
         ("which sets every field the default does, on the default's paper and margins",
          lambda: set(fields) <= set(aaa_fields)
          and all(aaa_fields[k] == fields[k] for k in ("papersize", "geometry"))),
+        ("a link's blue is the same in a book's PDF, a deck's PDF, and a presentation",
+         lambda: blues == [["005ac8"]] * 3 or fail(repr(blues))),
     ]
 
 

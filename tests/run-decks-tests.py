@@ -3731,8 +3731,8 @@ def case_pdf(work):
         ("a formula's MathML is in the structure", lambda: math_elements(flat) >= 1),
         ("no empty paragraph element is left", lambda: empty_paragraphs(flat) == 0
          and empty_paragraphs(sectioned) == 0),
-        ("a link is in the blue told apart from text",
-         lambda: any(re.fullmatch(rb"0(?:\.0)? 0\.4 0\.8", c) for c in colors(sectioned, 2))),
+        ("a link is in the blue told apart from text, #005AC8",
+         lambda: any(re.fullmatch(rb"0(?:\.0)? 0\.3529\d* 0\.7843\d*", c) for c in colors(sectioned, 2))),
         ("an SVG picture named with a space is made a PDF, its alt text kept",
          lambda: not svg or "A dark bar" in figures(sectioned)),
         ("a code block's spaces are characters in the PDF, its indentation kept",
@@ -6648,9 +6648,9 @@ def case_revealjs(work):
          lambda: linked.get("note") == ["LI", "fn1", True, "none", "opening"]
          and linked.get("back") == ["A", "fnref1", False, "solid", "opening"]
          and linked.get("slide") == ["H3", "Steps", True, "none", "steps"]),
-        ("links in #0066CC, underlined, the arrow back as plain as the arrow on, and no slide "
+        ("links in #005AC8, underlined, the arrow back as plain as the arrow on, and no slide "
          "moving with reduced motion asked for, nor its background fading in",
-         lambda: browsed.get("link") == ["rgb(0, 102, 204)", "underline"]
+         lambda: browsed.get("link") == ["rgb(0, 90, 200)", "underline"]
          and len(set(browsed.get("arrows", []))) == 1 and browsed["arrows"][0] != "0.3"
          and browsed.get("motion") == ["0s", "0s"]),
         ("a slide too tall is set closer and smaller to fit, as PowerPoint shrinks text, once "

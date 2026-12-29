@@ -455,10 +455,10 @@ $endif$
 }
 \makeatother
 % Links look like links: ltx-talk hides them (hidelinks). The default blue
-% has 3.8:1 against black text and 5.6:1 against white, as WCAG's G183
-% asks of a link told apart by its color alone; a deck's own linkcolor and
-% urlcolor win.
-\definecolor{oerlink}{HTML}{0066CC}
+% is a book's PDF's (build-pdf.py's LINK_COLOR): it has 3.3:1 against
+% black text, as WCAG's G183 asks of a link told apart by its color alone,
+% and 6.4:1 against white; a deck's own linkcolor and urlcolor win.
+\definecolor{oerlink}{HTML}{005AC8}
 \hypersetup{colorlinks=true,
   linkcolor={$if(linkcolor)$$linkcolor$$else$oerlink$endif$},
   urlcolor={$if(urlcolor)$$urlcolor$$else$oerlink$endif$}}
