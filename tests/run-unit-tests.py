@@ -37850,7 +37850,10 @@ def check_sandbox_python_quiet():
     """In each sandbox this machine has, the system's Python and this one
     start with nothing said: Debian's and Ubuntu's reads a file in
     /etc/python3.12, by a link in /usr/lib, and said an error under
-    Landlock, which refused it."""
+    Landlock, which refused it. And so does a Python run apart
+    (sandbox.python_apart). A Python opens that file only where the
+    compiled copy beside it has to be checked against it, so each is asked
+    for it by name too."""
     import sandbox
     base = os.path.join(scratch("python-quiet-"), "project")
     os.makedirs(os.path.join(base, "output"))
@@ -37858,7 +37861,18 @@ def check_sandbox_python_quiet():
     pythons = dict.fromkeys([sys.executable] + [
         found for found in ("/usr/bin/python3", shutil.which("python3"))
         if found and os.path.exists(found)])
-    script = "; ".join(f"'{python}' -c 'print(\"success\")'" for python in pythons)
+    asks = os.path.join(base, "src", "book", "asks.py")
+    with open(asks, "w", encoding="utf-8") as fh:
+        fh.write("import glob, sys\n"
+                 "for name in glob.glob('/usr/lib/python3*/sitecustomize.py'):\n"
+                 "    try:\n"
+                 "        open(name).close()\n"
+                 "    except FileNotFoundError:\n"
+                 "        pass\n"
+                 "    except OSError as error:\n"
+                 "        print(error, file=sys.stderr)\n"
+                 "print('success', file=sys.stderr)\n")
+    script = "; ".join(f"'{python}' src/book/asks.py" for python in pythons)
     kinds = (["bwrap"] if sandbox.bwrap_works() is None else []) + (
         ["landlock"] if sandbox.landlock_version() else [])
     said = {}
@@ -37869,7 +37883,16 @@ def check_sandbox_python_quiet():
                     paths)
         with open(os.path.join(base, "output", "said.txt"), encoding="utf-8") as fh:
             said[kind] = fh.read()
+    apart = {}
+    for kind in kinds:
+        work = scratch("python-apart-")
+        shutil.copy(asks, work)
+        apart[kind] = sandbox.python_apart(
+            [os.path.realpath(sys.executable), os.path.join(work, "asks.py")], work, kind, 60)
     return [
+        ("a Python run apart starts with nothing said" + ("" if kinds else " (no sandbox here "
+                                                          "to try)"),
+         lambda: all(got == (0, "success\n") for got in apart.values()) or fail(repr(apart))),
         ("in each sandbox here, the system's Python and this one start with nothing said"
          + ("" if kinds else " (no sandbox here to try)"),
          lambda: all(text == "success\n" * len(pythons) for text in said.values())

@@ -1110,19 +1110,26 @@ def _read_layer(paths):
 VAR_READ = ("/var/spool/libreoffice",)
 
 
-def landlock_reads():
-    """What a program reads under Landlock that a link in /usr leads to
-    and bubblewrap doesn't show, where such a link leads nowhere and is
-    passed over: VAR_READ, and the folder Debian's and Ubuntu's Python
-    has its sitecustomize.py in (/etc/python3.12). Refused that file,
-    each Python started inside said "Error in sitecustomize" and went on
-    (measured, 2026-12-28)."""
+def python_startup():
+    """The folders of /etc that Debian's and Ubuntu's Python has its
+    sitecustomize.py in (/etc/python3.12), which a link in /usr/lib leads
+    to, read by any Python started under Landlock. Refused that file, each
+    said "Error in sitecustomize" and went on (measured, 2026-12-28),
+    wherever Python opens it: where the compiled copy beside the link is
+    one Python checks against its source each time, as py_compile makes it
+    with SOURCE_DATE_EPOCH set, or is older than the source."""
     try:
         names = sorted(os.listdir("/etc"))
     except OSError:
         names = []
-    return [p for p in VAR_READ if os.path.exists(p)] \
-        + [os.path.join("/etc", n) for n in names if re.fullmatch(r"python3\.[0-9]+", n)]
+    return [os.path.join("/etc", n) for n in names if re.fullmatch(r"python3\.[0-9]+", n)]
+
+
+def landlock_reads():
+    """What a program reads under Landlock that a link in /usr leads to
+    and bubblewrap doesn't show, where such a link leads nowhere and is
+    passed over: VAR_READ, and Python's startup file (python_startup)."""
+    return [p for p in VAR_READ if os.path.exists(p)] + python_startup()
 
 
 # Where LibreOffice makes the socket by which a second LibreOffice finds
@@ -1262,7 +1269,7 @@ def python_apart(command, work, kind, timeout, also=()):
         done = apart(command, shown, work, env, timeout)
         return done.returncode, done.stderr
     read = ["/usr", "/dev/urandom", "/dev/random"] \
-        + [os.path.join(os.sep, n) for n in TOP_SYSTEM] + etc_shown() + shown
+        + [os.path.join(os.sep, n) for n in TOP_SYSTEM] + etc_shown() + python_startup() + shown
     writable = [os.path.realpath(work), "/dev/null"]
     return _said_kept(command, env, {"cwd": work, "readable": read, "writable": writable},
                       timeout)
