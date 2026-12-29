@@ -304,6 +304,19 @@ def media_type(head):
     return MEDIA_TYPES.get(sniff(head))
 
 
+def linked_folder(top, below):
+    """The first folder on the way down from top to below, a relative path,
+    that's a link, given as it's reached from top, or None: what's written
+    there would go wherever the link leads. top itself may be reached
+    through one."""
+    at = ""
+    for name in below.split(os.sep):
+        at = os.path.join(at, name)
+        if os.path.islink(os.path.join(top, at)):
+            return at
+    return None
+
+
 def special(path):
     """Why path, a name a person gave a program for a file, is none it can
     read, or None for a file, a folder, or a name that isn't there: a

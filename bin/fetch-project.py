@@ -382,7 +382,12 @@ def fetch_exercises(parts, sandboxed, known):
                 print(bankfetch.said(part, wanted), flush=True)
         if not wanted:
             continue
-        there, pictures, failures = bankfetch.fetch(part, wanted, sandboxed=sandboxed)
+        try:
+            there, pictures, failures = bankfetch.fetch(part, wanted, sandboxed=sandboxed)
+        except fetching.Stop as error:
+            print(f"The part {part.name}'s exercises: {error}", file=sys.stderr)
+            whole = False
+            continue
         print(f"The part {part.name}'s exercises: {there} of {len(wanted)} in the cache now, with "
               f"{pictures} new picture(s).")
         if failures:

@@ -1503,6 +1503,13 @@ url="#ost/api/ex/test-f2"/></para></problem></exercise></section>""")
     given, given_asked = run("given", "--list", listing, "--exercises-cache",
                              os.path.join(work, "cache3"), "--pictures",
                              os.path.join(cache, "images"))
+    linked_at, elsewhere = linked_cache(work, "linked", "public")
+    linked, linked_asked = run("linked", "--list", listing, "--exercises-cache", linked_at)
+    # Past the stop, the bank's reader itself writes nothing through a link.
+    from cnx.exercises import Bank
+    bank_in = Bank(cache=linked_at, token="")
+    bank_in._fetch = lambda url, auth=True: json.dumps(first).encode("utf-8")
+    refused = bank_in.get("nickname", "TEST_F1"), dict(bank_in.failures), os.listdir(elsewhere)
     shot = hashlib.sha1(picture.encode("utf-8")).hexdigest()[:16] + ".png"
     return [
         ("--write-list lists each exercise the book embeds, by nickname and by tag, "
@@ -1547,6 +1554,14 @@ url="#ost/api/ex/test-f2"/></para></problem></exercise></section>""")
         ("a picture in the folder of pictures it's given, the cache's as the fetch step gives "
          "it, isn't fetched again",
          lambda: given.returncode == 0 and len(given_asked) == 2 and picture not in given_asked),
+        ("a link in place of one of the cache's own folders ends it before the bank is asked, "
+         "and the bank's reader, past that, writes nothing through it",
+         lambda: linked.returncode == 1 and not linked_asked
+         and f"public is a link (to {elsewhere})" in linked.stderr
+         and "Traceback" not in linked.stderr
+         and refused == (None, {("nickname", "TEST_F1"): "couldn't be kept in the cache: its "
+                                                         "folder public is a link"}, [])
+         or print(linked.stderr, linked_asked, refused)),
         ("a book no repository named has is refused",
          lambda: nosuch.returncode != 0
          and "No repository named has a book called no-such-book" in nosuch.stderr),
@@ -1569,6 +1584,16 @@ def by_hand_apart(stand_in, bank, *arguments, kind="any", token="", env=None, cw
         ["python3", "-c", OPENED + FETCH_DRIVER, ROOT, stand_in, kind,
          os.path.join(BIN, "unpack-cnx.py"), *arguments],
         capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, cwd=cwd))
+
+
+def linked_cache(work, name, below):
+    """A cache in work, empty but for a link in place of its folder below,
+    to an empty folder beside it: the two."""
+    cache, elsewhere = os.path.join(work, name), os.path.join(work, name + "-elsewhere")
+    os.makedirs(elsewhere)
+    os.makedirs(os.path.dirname(os.path.join(cache, below)))
+    os.symlink(elsewhere, os.path.join(cache, below))
+    return cache, elsewhere
 
 
 # What the process that runs it opens or lists of the repository (the first
@@ -2338,8 +2363,19 @@ url="#ost/api/ex/test-p2"/></para></problem></exercise></section>""")
       from: upstream/repo
 """)
     unread = fetch("three", folder=broken)
+    _, elsewhere = linked_cache(os.path.join(work, "linked"),
+                                os.path.join("textbookimprover", "cnx-exercises"), "images")
+    linked = fetch("linked")
+    linked_to = os.listdir(elsewhere)
     server.stop()
     return [
+        ("a link in place of one of the cache's own folders fails the fetch, the link named, "
+         "and nothing is written where it leads",
+         lambda: linked[0] == 1
+         and "The part book's exercises: In the cache of OpenStax's exercises, images is a link "
+             "(to " in linked[1]
+         and "Traceback" not in linked[1] and not linked_to
+         and not held("linked") or print(linked, linked_to)),
         ("--list says the exercises follow the repository, and whom they're asked of, and "
          "fetches nothing",
          lambda: listed[0] == 0 and "exercises.openstax.org" in listed[1]
@@ -2466,6 +2502,8 @@ if how == "pictures-linked":
     # The cache's folder of pictures a link to a folder that isn't its own.
     put(os.path.join(work, "elsewhere", "private.txt"), "a dummy file, no picture")
     os.symlink(os.path.join(work, "elsewhere"), os.path.join(kept, "images"))
+    # Said, it would end the fetch here: what follows holds without it.
+    bankfetch.linked = lambda kept: None
 else:
     put(os.path.join(kept, "images", "0123456789abcdef.png"), "a picture")
 pictures, shown = [], []
@@ -2482,6 +2520,8 @@ def run(arguments, folder, *rest, **more):
     answer(fresh, "K1", 2)
     answer(fresh, "K2", 2)
     answer(fresh, "K9", 2)
+    if how == "pictures-linked":
+        put(os.path.join(fresh, "images", "fedcba9876543210.png"), "a new picture")
     if how == "late":
         raise fetching.Late("late")
     said = {"asked": [], "unchanged": [["nickname", "K2"]], "unreachable": [],
@@ -2563,6 +2603,18 @@ def case_by_hand_in_sandbox(work):
     write(os.path.join(cut_short, "collections", "tiny.collection.xml"), "<col")
     unreadable = [by_hand_apart(stand_in, bank, cut_short, "-o", os.path.join(work, "cut"),
                                 "--exercises-cache", never, *more) for more in ((), ("--offline",))]
+    linked = {}
+    for below in ("public", "public/nickname", "public/tag", "images"):
+        for more in ((), ("--no-sandbox",)):
+            name = "-".join(["linked", below.replace("/", "-"), *more])
+            cache, elsewhere = linked_cache(work, name, below)
+            out = os.path.join(work, name + "-out")
+            done = by_hand_apart(stand_in, bank, repo, "-o", out, "--exercises-cache", cache, *more)
+            linked[below, bool(more)] = (done, elsewhere, os.listdir(elsewhere), out)
+    os.makedirs(os.path.join(work, "real-cache"))
+    os.symlink("real-cache", os.path.join(work, "cache-by-link"))
+    by_link = by_hand_apart(stand_in, bank, repo, "-o", os.path.join(work, "by-link"),
+                            "--exercises-cache", os.path.join(work, "cache-by-link"))
     write(os.path.join(work, "a-file", "tiny-hand"), "")
     a_file = by_hand_apart(stand_in, bank, repo, "--exercises-cache", never,
                            cwd=os.path.join(work, "a-file"))
@@ -2593,6 +2645,7 @@ def case_by_hand_in_sandbox(work):
                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
         kept[how] = json.loads(done.stdout.splitlines()[-1]) if done.returncode == 0 \
             else [done.stderr[-900:], {}, None, None, None]
+    led_to = os.listdir(os.path.join(work, "book-pictures-linked", "elsewhere"))
     # The folders of the stand-in's book and cache, as a program is shown them.
     book_shown = os.path.realpath(os.path.join(work, "book-said"))
     cache_shown = os.path.join(book_shown, "cache")
@@ -2646,6 +2699,22 @@ def case_by_hand_in_sandbox(work):
          and unreadable[0].stderr.startswith("collections/tiny.collection.xml can't be read (")
          and "Fetching" not in unreadable[0].stdout and not os.path.exists(never)
          or print([done.stderr for done in unreadable])),
+        ("a link in place of one of the cache's own folders ends it before the bank is asked, "
+         "in the sandbox and out of it, naming the link and where it leads, and nothing is "
+         "written there or unpacked",
+         lambda: all(done.returncode == 1 and "Fetching" not in done.stdout
+                     and "Traceback" not in done.stderr
+                     and f"exercises, {below} is a link (to {elsewhere})" in done.stderr
+                     and "Nothing was unpacked." in done.stderr
+                     and not there and not os.path.exists(out)
+                     for (below, _), (done, elsewhere, there, out) in linked.items())
+         or print([(key, done.returncode, done.stdout[-300:], done.stderr[-600:], there)
+                   for key, (done, _, there, _) in linked.items()])),
+        ("a cache whose own folder is reached through a link is used",
+         lambda: by_link.returncode == 0 and os.path.exists(os.path.join(
+             work, "real-cache", "public", "nickname", "TEST_B1.json"))
+         and os.listdir(os.path.join(work, "real-cache", "images"))
+         or print(by_link.stdout, by_link.stderr)),
         ("the name the unpacker inside gives is taken from a file of its own, no link and no "
          "pipe, and only a plain name is",
          lambda: name_of("tiny-hand") == "tiny-hand"
@@ -2669,8 +2738,10 @@ def case_by_hand_in_sandbox(work):
                                      [True, [os.path.join(cache_shown, "images")]]]
          or print(kept["said"][4])),
         ("a link in the place of the cache's folder of pictures isn't followed: the program "
-         "that has the network is given no pictures and shown nothing",
+         "that has the network is given no pictures and shown nothing, and a picture it "
+         "brings isn't written there",
          lambda: kept["pictures-linked"][3] == [None]
+         and led_to == ["private.txt"]
          and kept["pictures-linked"][4][-1] == [True, []] or print(kept["pictures-linked"])),
         ("without --update-exercises, an exercise the fetch says is newer isn't written "
          "over the cache's, and none is said to have been",

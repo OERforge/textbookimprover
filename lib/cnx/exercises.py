@@ -429,8 +429,14 @@ class Bank:
         self._keep(self.path(kind, code), json.dumps(
             data, ensure_ascii=False, indent=1).encode("utf-8"))
 
-    @staticmethod
-    def _keep(path, data):
+    def _keep(self, path, data):
+        """data at path, a file of the cache's. Not where a folder of the
+        cache's own on the way there is a link, as a cache someone else
+        made may have: the file would go wherever it leads."""
+        folder = os.path.relpath(os.path.dirname(path), self.cache)
+        link = filekinds.linked_folder(self.cache, folder)
+        if link:
+            raise OSError(errno.ELOOP, f"its folder {link} is a link")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
         try:

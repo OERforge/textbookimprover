@@ -284,6 +284,11 @@ def main():
                              if args.from_run and repo.books else ""))
     except ValueError as exc:
         sys.exit(str(exc))
+    # Fetched as it unpacks (--no-sandbox): said before anything's written.
+    link = None if args.offline or args.fetched else bankfetch.linked(
+        args.exercises_cache or default_cache())
+    if link:
+        sys.exit(f"{link} Nothing was unpacked.")
     out = args.output or book.slug
     placed = Placed(out, args.part, args.repository, "cnx",
                     ([f"--book={args.book}"] if args.book else [])

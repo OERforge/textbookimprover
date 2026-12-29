@@ -55,6 +55,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import collections
+import errno
 import json
 import os
 import re
@@ -64,6 +65,7 @@ import urllib.parse
 
 import fetching
 import fetchsettings
+import filekinds
 import oerconfig
 import projectarchive
 import projectpaths
@@ -106,6 +108,23 @@ def _root():
 def _answer(kind, code):
     """Where the cache keeps an exercise's answer (cnx.exercises.Bank.path)."""
     return os.path.join(_root(), kind, urllib.parse.quote(code, safe="") + ".json")
+
+
+def linked(kept):
+    """What to say where one of the folders of the cache kept that a fetch
+    writes in is a link, or None. A cache from someone else can hold one,
+    and what's fetched would go wherever it leads; and the unpacker in its
+    sandbox, shown the cache alone, would find nothing there. The cache's
+    own folder may be reached through one: that's the person's."""
+    for folder in [os.path.join(_root(), kind) for kind in KINDS] + ["images"]:
+        link = filekinds.linked_folder(kept, folder)
+        if link:
+            leads = projectarchive.shown(os.readlink(os.path.join(kept, link)), 200)
+            return (f"In the cache of OpenStax's exercises, {link} is a link (to {leads}), and "
+                    "what's fetched isn't written through one, so nothing was fetched. Take "
+                    "the link out; to keep the cache elsewhere, make its whole folder a link, "
+                    "and nothing in it.")
+    return None
 
 
 def _is_book(folder):
@@ -245,6 +264,9 @@ def _take(fresh, kept, wanted, newer=()):
         if not (_readable(here) if below.endswith(".json") else _plain(here)):
             return False
         try:
+            link = filekinds.linked_folder(kept, os.path.dirname(below))
+            if link:
+                raise OSError(errno.ELOOP, f"its folder {link} is a link")
             _copy(here, dest)
         except OSError as error:
             unkept.setdefault("it couldn't be kept in the cache: "
@@ -320,6 +342,9 @@ def for_book(folder, slug, given=None, update=False):
     wanted = lacking(book, every=update)
     told = {what: {} for what in SAID}
     if wanted:
+        link = linked(given or cache())
+        if link:
+            raise fetching.Stop(link)
         print(f"Asking OpenStax's exercise bank ({HOST}) for each of the {len(wanted)} "
               f"exercise(s) of the book {slug}, those the cache "
               f"({given or cache_named()}) has among them, and wherever it keeps its pictures "
@@ -349,8 +374,12 @@ def fetch(part, wanted, environ=None, sandboxed=True, update=False, told=None):
     had for it]}). With update, each the cache has is asked for again, and
     a newer one written over it. told, a dictionary, is given what the
     fetch says of each (_told). What had come is kept where the time a
-    fetch is given runs out, and where a person stops it."""
+    fetch is given runs out, and where a person stops it. Raises
+    fetching.Stop where the cache has a link in a folder's place (linked)."""
     environ = os.environ if environ is None else environ
+    link = linked(part.cache or cache())
+    if link:
+        raise fetching.Stop(link)
     work = projectpaths.mkdtemp(prefix="exercises-")
     try:
         kept, fresh = part.cache or cache(), os.path.join(work, "cache")
