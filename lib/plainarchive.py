@@ -341,19 +341,28 @@ def place(work, sources):
     """What unpack wrote, moved into sources, the part's folder, which
     holds nothing, made if it isn't there. By names at its top, each moved
     at once on one file system, and the lot taken out again where that
-    stops halfway, for a disk that's full or a run told to stop. Raises
-    Stopped."""
+    stops halfway, for a disk that's full or a run told to stop. A run
+    killed outright takes nothing out, so the folder holds an unpacker's
+    mark (unpacking.UNFINISHED) from before the first is moved until the
+    last is, and the next run unpacks the archive again. Raises Stopped."""
     os.makedirs(sources, exist_ok=True)
+    mark = os.path.join(sources, unpacking.UNFINISHED)
     begun = []
     try:
+        with open(os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666), "w",
+                  encoding="utf-8") as fh:
+            begun.append(mark)
+            fh.write(unpacking.UNPACKING)
         # A folder still, as files_written found it: no link is moved from.
         if not stat.S_ISDIR(os.lstat(os.path.join(work, FILES)).st_mode):
             raise NotADirectoryError(20, "Not a directory")
         for name in sorted(os.listdir(os.path.join(work, FILES))):
             begun.append(os.path.join(sources, name))
             shutil.move(os.path.join(work, FILES, name), begun[-1])
+        os.remove(mark)
     except BaseException as error:
-        for path in begun:
+        # The mark last, should this be stopped as well.
+        for path in reversed(begun):
             if os.path.isdir(path):
                 shutil.rmtree(path, ignore_errors=True)
             elif os.path.lexists(path):

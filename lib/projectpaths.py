@@ -1472,6 +1472,35 @@ def linked_above(root, path, itself=False):
     return None
 
 
+# Of the project's own folders, those whose folders are looked in too for
+# a link (own_links): a part's under src/ and sidecars/, a target's under
+# output/, and a part's again in the last two.
+OWN_HOLD = (("src",), ("sidecars",), ("upstream",), ("output",), ("output", "work"),
+            ("output", "reports"))
+
+
+def own_links(top):
+    """The links among the folders a project keeps its files in, from the
+    project's folder top down to a part's or a target's (OWN_HOLD), by
+    their paths from top. No program of TextbookImprover's makes one, and
+    one that wrote in the project's folder, inside its sandbox, may have
+    been taken over by what it read (unpacking.start_inside)."""
+    found = set()
+    for names in OWN_HOLD:
+        folder = os.path.join(top, *names)
+        if linked_above(top, folder, itself=True):
+            if os.path.islink(folder):
+                found.add("/".join(names))
+            continue
+        try:
+            with os.scandir(folder) as entries:
+                found.update("/".join(names + (entry.name,)) for entry in entries
+                             if entry.is_symlink())
+        except OSError:
+            pass
+    return found
+
+
 def linked_cache(cache, folders):
     """What to say where one of folders, those of the cache of OpenStax's
     exercises that a fetch writes in, is a link, or is reached through

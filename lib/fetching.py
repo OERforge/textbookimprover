@@ -283,7 +283,10 @@ def run_apart(command, work, environ, sandboxed, timeout, also=(), network=True,
     whether it has the machine's. keep: variables it's given besides KEPT.
     Raises Stop where there's no sandbox to be had, and Late past timeout.
     However it's left, a person's Ctrl-C among the ways, nothing it
-    started goes on."""
+    started goes on: under Landlock it's started by the keeper
+    (sandbox.said_kept), or a process it had left behind, with the
+    network, would go on writing in work as what's there is taken
+    (measured with a stand-in, 2026-12-29)."""
     home = os.path.join(work, "home")
     os.makedirs(home, exist_ok=True)
     env = _environment(environ, home, keep)
@@ -295,21 +298,20 @@ def run_apart(command, work, environ, sandboxed, timeout, also=(), network=True,
             raise Stop("Neither bubblewrap nor Landlock can be used here, so the fetch can't "
                        f"be kept from the rest of the computer ({why}); --no-sandbox fetches "
                        "without it. Nothing was fetched.")
-    if kind == "bwrap":
+    if kind:
         try:
+            if kind == "landlock":
+                return sandbox.said_kept(command, env, {
+                    "cwd": work, "readable": _landlock_readable(readable, network),
+                    "writable": [os.path.realpath(work), "/dev/null"], "network": network},
+                    timeout)
             done = sandbox.apart(command, readable, work, env, timeout, network=network)
         except subprocess.TimeoutExpired:
-            raise Late("The fetch took longer than it's given. Nothing was laid out.")
+            raise Late("The fetch took longer than it's given. Nothing was laid out.") from None
         return done.returncode, done.stdout, done.stderr
-    preexec = None
-    if kind == "landlock":
-        landlock_read = _landlock_readable(readable, network)
-        writable = [os.path.realpath(work), "/dev/null"]
-        preexec = lambda: sandbox.landlock_restrict(  # noqa: E731
-            landlock_read, writable, network=network)
     process = subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                               start_new_session=True, preexec_fn=preexec)
+                               start_new_session=True)
     try:
         out, err = process.communicate(timeout=timeout)
     except BaseException as error:

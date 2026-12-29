@@ -10423,6 +10423,94 @@ def check_run_apart_ends():
     ]
 
 
+def check_run_apart_left():
+    """What the fetch step starts leaves nothing going once it has ended,
+    in each sandbox that works here: under Landlock a process it had left
+    behind went on writing where the caller was taking what's there, with
+    the network. It's started by the keeper there, which gives it the
+    network or not as it's asked. And what a fetch wrote of the exercises
+    is taken from its own folder, not from where a link in its place
+    leads."""
+    import bankfetch
+    import fetching
+    import sandbox
+    kinds = [kind for kind, there in (("bwrap", not sandbox.bwrap_works()),
+                                      ("landlock", sandbox.landlock_version())) if there]
+    program = (
+        "import os, socket, sys, time\n"
+        "try:\n"
+        "    socket.create_connection(('127.0.0.1', int(sys.argv[1])), 5).close()\n"
+        "    print('reached')\n"
+        "except OSError:\n"
+        "    print('refused')\n"
+        "print('to the other stream', file=sys.stderr)\n"
+        "sys.stdout.flush()\n"
+        "if os.fork():\n"
+        "    while not os.path.exists('tick'):\n"
+        "        time.sleep(0.02)\n"
+        "    os._exit(3)\n"
+        "os.setsid()\nos.close(1)\nos.close(2)\n"
+        "for _ in range(1200):\n"
+        "    with open('tick', 'a') as fh:\n"
+        "        fh.write('.')\n"
+        "    time.sleep(0.05)\n")
+    real, got = sandbox.available, {}
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        for kind in kinds:
+            for network in (True, False):
+                work = scratch("apart-left-")
+                sandbox.available = lambda kind=kind: (kind, None)
+                try:
+                    ended = fetching.run_apart(
+                        [os.path.realpath(sys.executable), "-c", program,
+                         str(server.getsockname()[1])], work, os.environ, True, 60,
+                        network=network)
+                finally:
+                    sandbox.available = real
+                # Ended, it writes no more: asked over a second and a half,
+                # thirty times as long as it waits between two.
+                size = os.path.getsize(os.path.join(work, "tick"))
+                time.sleep(1.5)
+                got[kind, network] = (*ended, os.path.getsize(os.path.join(work, "tick")) - size)
+
+    top = scratch("bank-link-")
+    other, kept, wanted = os.path.join(top, "other"), os.path.join(top, "kept"), \
+        [("nickname", "dummy")]
+
+    def folder(name):
+        path = os.path.join(top, name)
+        for below, text in ((bankfetch._answer(*wanted[0]), '{"items": []}'),
+                            (os.path.join("images", "0123456789abcdef.png"), "dummy")):
+            os.makedirs(os.path.dirname(os.path.join(path, below)))
+            with open(os.path.join(path, below), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        return path
+    folder("other")
+    os.symlink(other, os.path.join(top, "fresh"))
+    os.makedirs(kept)
+    linked = bankfetch._take(os.path.join(top, "fresh"), kept, wanted), os.listdir(kept)
+    plain = bankfetch._take(folder("plain"), kept, wanted), sorted(os.listdir(kept))
+
+    def fail(message):
+        raise AssertionError(message)
+    return [
+        ("a process left behind by what the fetch step started is ended before its answer is "
+         "taken, in bubblewrap and under Landlock"
+         + ("" if len(kinds) == 2 else f"  (skipped but in {kinds}: the other can't be had here)"),
+         lambda: all(said[3] == 0 for said in got.values()) or fail(repr(got))),
+        ("its exit code and each of its streams come back, and it has the machine's network "
+         "where it's given it and none where it isn't",
+         lambda: all(said[0] == 3 and said[2] == "to the other stream\n" for said in got.values())
+         and all(said[1] == ("reached\n" if network or not sandbox.no_network(kind)
+                             else "refused\n") for (kind, network), said in got.items())
+         or fail(repr(got))),
+        ("a link in place of the folder a fetch wrote its exercises in has nothing taken by it, "
+         "where the folder's own are",
+         lambda: linked == ((0, 0, {}), []) and plain[0][:2] == (1, 1)
+         and "images" in plain[1] or fail(repr((linked, plain)))),
+    ]
+
+
 def check_audience():
     """lib/bookcontents.py: an audience in contents, one name or a list,
     kept in AUDIENCES' order; a group's handed to its pages, a page's own
@@ -12594,6 +12682,16 @@ def check_warm_tex_closed():
         environ, where, copy = cache("open-above")
         os.chmod(os.path.join(work, "open-above"), 0o777)
         got["open above"] = (texwarm.warm_folder(environ), texwarm.closed(where, copy))
+        # A cache that's a link, as a ~/.cache on another disk is, to one in
+        # a folder that anyone can write in, or that nobody else can.
+        for name, mode in (("led open", 0o777), ("led", 0o755)):
+            environ, where, copy = cache(os.path.join(name + "-in", "cache"))
+            os.chmod(os.path.join(work, name + "-in"), mode)
+            os.symlink(os.path.join(work, name + "-in", "cache"), os.path.join(work, name))
+            environ = dict(environ, XDG_CACHE_HOME=os.path.join(work, name))
+            where = texwarm.root(environ)
+            got[name] = (texwarm.warm_folder(environ) == os.path.join(where, "k1"),
+                         texwarm.closed(where, os.path.join(where, "k1")))
         environ, where, copy = cache("unlisted", listed=False)
         got["unlisted"] = (texwarm.warm_folder(environ), texwarm.closed(where, copy))
         environ, where, copy = cache("linked", key="real")
@@ -12671,6 +12769,11 @@ def check_warm_tex_closed():
          and got["linked"] == (None, False)
          and got.get("someone", (None, False)) == (None, False)
          and got.get("someone's folder", (None, False)) == (None, False) or fail(repr(got))),
+        ("a cache that's a link is asked about where it leads: one in a folder anyone can "
+         "write in isn't read, though the link and what it names are this person's, and one "
+         "in a folder nobody else can is",
+         lambda: got["led open"] == (False, False) and got["led"] == (True, True)
+         or fail(repr((got["led open"], got["led"])))),
         ("where it holds no copy for this TeX and these fonts, none is built there and "
          "the run builds its own list",
          lambda: got["other"] == (None, ("names", b"built"), ["another"])
@@ -12686,6 +12789,120 @@ def check_warm_tex_closed():
          + ("" if "real" in got else "  (skipped: root can write in any folder)"),
          lambda: "real" not in got
          or got["real"] == (True, ("warm", b"names"), ["k1"]) or fail(repr(got["real"]))),
+    ]
+
+
+def check_unpacker_links():
+    """What an unpacker in its sandbox leaves in the project's folder, which
+    it may write whole, is asked for links before anything's done with it
+    (unpacking.start_inside, projectpaths.own_links): one taken over by the
+    book it read put a link in place of src/ and was killed, and the
+    process outside emptied the folders where the link led, out of the
+    project. A stand-in for the sandbox does it here, on dummy files. And a
+    run writes its build record through no link."""
+    import sandbox
+    import unpacking
+    work = scratch("unpacker-links-")
+    other = os.path.join(work, "other")
+
+    def dummy(*names):
+        path = os.path.join(work, *names)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("dummy\n")
+        return path
+    outside = [dummy("other", "papers", "one.md"), dummy("other", "letters", "two.txt")]
+    book, got = dummy("book.epub"), {}
+    real = sandbox.unpack_inside
+
+    def left(name, code, links=(), files=(), before=()):
+        """What start_inside gives, says, and leaves in the project where
+        the unpacker inside ends with code having made links, each a name
+        in the project, and files."""
+        out = os.path.join(work, name)
+        os.makedirs(out)
+        for link in before:
+            os.symlink(other, os.path.join(out, link))
+
+        def inside(*_, **__):
+            for one in links:
+                os.makedirs(os.path.dirname(os.path.join(out, one)), exist_ok=True)
+                os.symlink(other, os.path.join(out, one))
+            for one in files:
+                dummy(name, *one.split("/"))
+            return code
+        sandbox.unpack_inside = inside
+        said = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(said):
+                code = unpacking.start_inside("bwrap", "unpack-epub.py", [book], out)
+        finally:
+            sandbox.unpack_inside = real
+        got[name] = (code, said.getvalue(), sorted(
+            os.path.relpath(os.path.join(here, one), out)
+            for here, _, names in os.walk(out) for one in names),
+            all(os.path.isfile(path) for path in outside))
+    kill = -signal.SIGKILL
+    places = ("src", "src/book", "sidecars", "sidecars/book", "upstream", "output",
+              "output/html", "output/work", "output/work/unpacked", "output/reports",
+              "output/reports/book")
+    for n, place in enumerate(places):
+        left(f"killed{n}", kill, [place])
+        left(f"ended{n}", 0, [place])
+    left("bwrap-code", 128 + signal.SIGKILL, ["src"])
+    left("two", 0, ["src", "output"])
+    left("none", 0, files=["src/book/one.md"])
+    left("half", kill, files=["src/book/one.md"])
+    left("person's", 0, files=["src/book/one.md"], before=["upstream"])
+
+    # A pipe where the record of an unpacking is kept, which nobody writes
+    # to: read in a process of its own, ended where it waits.
+    pipe = unpacking.record_path(os.path.join(work, "none"), "book")
+    os.makedirs(os.path.dirname(pipe))
+    os.mkfifo(pipe)
+    try:
+        waited = subprocess.run([sys.executable, "-c", (
+            f"import sys; sys.path.insert(0, {os.path.join(ROOT, 'lib')!r}); import unpacking\n"
+            f"unpacking.read_record({os.path.join(work, 'none')!r}, 'book')")],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60).stderr
+    except subprocess.TimeoutExpired:
+        waited = "it waited"
+
+    # A run that stops with output/ become a link writes no record there.
+    convert = load(os.path.join(ROOT, "bin", "convert.py"), "convert_record_link")
+    project = os.path.join(work, "project")
+    os.makedirs(os.path.join(project, "src", "book"))
+    os.symlink(other, os.path.join(project, "output"))
+    heard, convert.RECORD_BASE = [], project
+    convert.say = heard.append
+    convert.write_record(1)
+
+    def fail(message):
+        raise AssertionError(message)
+    linked = [name for name in got if name.startswith(("killed", "ended"))] + ["bwrap-code", "two"]
+    return [
+        ("where it left a link among the project's own folders, however it ended, the unpacker "
+         "outside stops, names the link, and empties nothing where it leads",
+         lambda: len(linked) == 2 * len(places) + 2
+         and all(got[name][0] == 1 and "left a link at " in got[name][1]
+                 and "emptied" not in got[name][1] and got[name][3] for name in linked)
+         and all(f"left a link at {os.path.join(work, f'killed{n}', place)}, to {other}"
+                 in got[f"killed{n}"][1] for n, place in enumerate(places))
+         and "(and 1 more)" in got["two"][1] or fail(repr(got)[:3000])),
+        ("with none, it ends as the one inside did, and one killed has the part it began "
+         "emptied; a link a person has there already is theirs",
+         lambda: got["none"][:3] == (0, "", ["src/book/one.md"])
+         and got["half"][0] == 1 and "emptied again" in got["half"][1] and got["half"][2] == []
+         and got["person's"][:3] == (0, "", ["src/book/one.md"])
+         or fail(repr((got["none"], got["half"], got["person's"])))),
+        ("a pipe it left where a run keeps the record of an unpacking isn't waited on",
+         lambda: "book.txt can't be read as the record of what the part book was unpacked to: "
+                 "it's a named pipe, not a file" in waited or fail(waited[-900:])),
+        ("a run writes no build record through a link in output's place, and says so",
+         lambda: heard == [f"NOTE: the build record wasn't written: "
+                           f"{os.path.join(project, 'output')} is a link."]
+         and sorted(os.listdir(other)) == ["letters", "papers"]
+         or fail(repr((heard, os.listdir(other))))),
     ]
 
 
@@ -35283,6 +35500,7 @@ def check_plain_archive():
     import zipfile
     import plainarchive as pa
     import sandbox
+    import unpacking
     work = scratch("plain-archive-")
     page = b"# One\n\nWords.\n"
     files = [("My Book/ch1.md", page), ("My Book/fig/a.txt", b"a"), ("My Book/.git/config", b"x"),
@@ -35487,6 +35705,21 @@ def check_plain_archive():
         return why, sorted(os.listdir(sources))
     moved = placed("moved"), placed("full", OSError(errno.ENOSPC, "No space left on device")), \
         placed("stopped", KeyboardInterrupt())
+    # And killed there, when nothing's taken out: the folder says so to the
+    # next run, which unpacks the archive again.
+    cut = os.path.join(work, "cut")
+    file_at(cut, "held", pa.FILES, "a", "one.md")
+    file_at(cut, "held", pa.FILES, "b.md")
+    killed = subprocess.run([sys.executable, "-c", (
+        f"import sys; sys.path.insert(0, {os.path.join(ROOT, 'lib')!r})\n"
+        "import os, signal, plainarchive\nmove = plainarchive.shutil.move\n"
+        "def moves(source, dest):\n"
+        "    if dest.endswith('b.md'):\n        os.kill(os.getpid(), signal.SIGKILL)\n"
+        "    return move(source, dest)\n"
+        "plainarchive.shutil.move = moves\n"
+        f"plainarchive.place({os.path.join(cut, 'held')!r}, {os.path.join(cut, 'src', 'book')!r})")],
+        stdin=subprocess.DEVNULL).returncode
+    half = killed, unpacking.unfinished(cut, "book")
     # How a run has it unpacked: in the sandbox that works here, with none
     # where it was given --no-sandbox or is in one already, and not at all
     # where none can be had.
@@ -35615,6 +35848,9 @@ def check_plain_archive():
                            ("Stopped: it can't be written into the part's folder (No space left "
                             "on device)", []), ("KeyboardInterrupt: ", []))
          or fail(repr(moved))),
+        ("and killed halfway, it leaves an unpacker's mark beside what was moved, by which the "
+         "next run knows the folder for part of a book",
+         lambda: half == (-signal.SIGKILL, (["a/one.md"], [])) or fail(repr(half))),
     ]
 
 
@@ -41217,6 +41453,7 @@ GROUPS = [
     ("lib/mergeprojects.py, two versions of a project merged", check_merge_projects),
     ("lib/fetching.py, the fetch step: files a thin archive lists by URL", check_fetching),
     ("lib/fetching.py, what's run apart ended with it", check_run_apart_ends),
+    ("lib/fetching.py, what's run apart leaves", check_run_apart_left),
     ("Playwright's Chromium, a folder someone else could put a program in",
      check_browsers_folder),
     ("Playwright started with others' leave to write taken away",
@@ -41384,6 +41621,7 @@ GROUPS = [
      check_unpackers_confined),
     ("an unpacker, held to the processor time a program may use",
      check_unpackers_time),
+    ("the links an unpacker left in the project's folders", check_unpacker_links),
     ("a link this Python's name goes through is made inside the sandbox wherever it is",
      check_python_links_inside),
     ("a settings file's tag that its value doesn't fit, refused as YAML", check_settings_tags),

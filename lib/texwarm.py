@@ -323,8 +323,8 @@ def closed(where, copy):
     in where, and nobody but this person and root could have changed the
     copy, anything in it, where, or a folder above (what
     playwrightenv asks of a virtual environment: whose each file and
-    folder is, who can write in it, and the folders above as far as the
-    home folder). A cache built into a service's image is so, and a
+    folder is, who can write in it, and the folders above, as the copy's
+    named and as its links lead, as far as the home folder). A cache built into a service's image is so, and a
     person's own made read-only. One that someone else could have written
     in isn't read at all: a run without a sandbox would load its Lua."""
     import playwrightenv
@@ -337,8 +337,11 @@ def closed(where, copy):
             if stat.S_ISLNK(found.st_mode) or found.st_uid not in (0, os.geteuid()) \
                     or playwrightenv.others_write(found):
                 return False
+        # By its real path too: a ~/.cache that's a link is asked about where
+        # it leads, and, by the name alone, not the folders that's in.
         return playwrightenv.open_within(copy) is None \
-            and playwrightenv.open_above(copy) is None
+            and playwrightenv.open_above(copy) is None \
+            and playwrightenv.open_above(os.path.realpath(copy)) is None
     except OSError:
         return False
 

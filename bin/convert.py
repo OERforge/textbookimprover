@@ -13251,6 +13251,13 @@ def write_record(code):
     if RECORD_BASE is None:
         return
     import buildrecord
+    # A step in a sandbox may have left a link in the folder's place, and
+    # this is written outside it.
+    link = projectpaths.linked_above(P(RECORD_BASE).top(), os.path.join(
+        P(RECORD_BASE).run_output(), buildrecord.NAME))
+    if link:
+        say(f"NOTE: the build record wasn't written: {projectpaths.shown(link)} is a link.")
+        return
     if code and buildrecord.left_as_recorded(RECORD_BASE):
         return
     try:

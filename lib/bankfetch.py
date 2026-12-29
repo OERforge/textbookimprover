@@ -243,11 +243,15 @@ def _take(fresh, kept, wanted, newer=()):
     {why: [what couldn't be put there]}). Those of wanted in newer are
     written over the cache's own. fresh is what a program that had the
     network wrote, so a folder of it that's a link is passed over with
-    what it leads to."""
+    what it leads to, and so is fresh itself: the program could write the
+    folder it's in, and a link there had what another folder held under
+    such names taken (measured with a stand-in, 2026-12-29)."""
     top, there, came, unkept = os.path.realpath(fresh), 0, 0, collections.OrderedDict()
-    cached = os.path.realpath(kept)
+    cached, linked = os.path.realpath(kept), os.path.islink(fresh)
 
     def moved(below, dest, name):
+        if linked:
+            return False
         here = os.path.join(top, below)
         if os.path.realpath(os.path.dirname(here)) != os.path.dirname(here):
             return False
@@ -271,7 +275,7 @@ def _take(fresh, kept, wanted, newer=()):
             moved(_answer(kind, name), dest, name)
         there += _readable(dest) or moved(_answer(kind, name), dest, name)
     images = os.path.join(top, "images")
-    if os.path.isdir(images) and not os.path.islink(images):
+    if os.path.isdir(images) and not os.path.islink(images) and not linked:
         for name in sorted(os.listdir(images)):
             dest = os.path.join(kept, "images", name)
             if PICTURE.fullmatch(name) and not os.path.exists(dest):

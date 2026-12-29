@@ -1256,7 +1256,7 @@ def python_apart(command, work, kind, timeout, also=()):
     folders it reads where they are, shown read-only by apart_shown's
     rules. Under Landlock it's shown no /proc, which it doesn't read, and
     where it would see every other process's command line, and it's
-    started by the keeper (_said_kept), as bubblewrap's namespace has it:
+    started by the keeper (said_kept), as bubblewrap's namespace has it:
     it ends with this process, however that ends, and whatever it started
     is ended before this returns, so that what it left in work is all
     there will be. Raises subprocess.TimeoutExpired after timeout
@@ -1271,8 +1271,9 @@ def python_apart(command, work, kind, timeout, also=()):
     read = ["/usr", "/dev/urandom", "/dev/random"] \
         + [os.path.join(os.sep, n) for n in TOP_SYSTEM] + etc_shown() + python_startup() + shown
     writable = [os.path.realpath(work), "/dev/null"]
-    return _said_kept(command, env, {"cwd": work, "readable": read, "writable": writable},
-                      timeout)
+    code, _, said = said_kept(command, env, {"cwd": work, "readable": read,
+                                             "writable": writable}, timeout)
+    return code, said
 
 
 # What of /etc names are looked up by, beside etc_shown's nsswitch.conf:
@@ -1715,9 +1716,10 @@ def _wait_kept(kind, command, environment_inside, rules):
             subreaper(False)
 
 
-def _said_kept(command, environment_inside, rules, timeout):
+def said_kept(command, environment_inside, rules, timeout):
     """As _wait_kept, for a program whose words are wanted and whose time
-    is counted (python_apart): (its exit code, what it wrote to its
+    is counted (python_apart, and the fetch step's, fetching.run_apart):
+    (its exit code, what it wrote to its standard output, and to its
     standard error), its standard input empty. Raises
     subprocess.TimeoutExpired after timeout seconds. However it's left,
     the keeper and everything the program started are ended before this
@@ -1731,8 +1733,8 @@ def _said_kept(command, environment_inside, rules, timeout):
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True)
         try:
-            said = process.communicate(timeout=timeout)[1]
-            return process.returncode, said
+            out, said = process.communicate(timeout=timeout)
+            return process.returncode, out, said
         except BaseException:
             # Out of time, or told to stop: the keeper killed, what it
             # kept is this process's to end, and then nothing holds the
@@ -1831,7 +1833,8 @@ def keep(lifeline, command):
             command, cwd=rules.get("cwd"), env=environment, start_new_session=True,
             preexec_fn=lambda: landlock_restrict(rules["readable"], rules["writable"],
                                                  rules.get("sockets", ()),
-                                                 rules.get("project", ())))
+                                                 rules.get("project", ()),
+                                                 bool(rules.get("network"))))
     except (OSError, subprocess.SubprocessError) as error:
         os.write(2, f"ERROR: nothing was started in the sandbox: {error}\n".encode("utf-8"))
         os._exit(127)

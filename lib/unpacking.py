@@ -162,9 +162,19 @@ def write_record(out, part, unpacker, options, source, folder=None, only_book=No
 
 def read_record(out, part):
     """({key: value} of the record's head, {path: hash}), or None when
-    there is no record."""
+    there is no record. Raises projectpaths.Refused for a named pipe, a
+    socket, or a device in its place, which an unpacker taken over by what
+    it read can leave there: a run that opened a pipe waited for it
+    without end (measured, 2026-12-29)."""
+    import filekinds
+    path = record_path(out, part)
+    why = filekinds.special(path)
+    if why:
+        raise projectpaths.Refused(
+            f"{path} can't be read as the record of what the part {part} was unpacked to: "
+            f"{why}, and no run makes one. Delete it and run this again. Nothing was converted.")
     try:
-        with open(record_path(out, part), encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             return parsed_record(fh.read())
     except OSError:
         return None
@@ -387,6 +397,9 @@ def say_lost(lost):
 # empties output/, and whoever empties the folder takes it out too. No
 # unpacker writes a book's own file under a name beginning with a dot.
 UNFINISHED = ".unpacking"
+UNPACKING = ("An unpacker is writing a book into this folder. If you find this file when none is\n"
+             "running, it was stopped and the folder holds part of the book: a run of convert.py\n"
+             "unpacks it again.\n")
 # Its line for a sidecar the unpacker began to draft.
 _DRAFTS = "drafts: "
 # Its line where adopt-pages.py leaves it. A project names no pages a run
@@ -637,7 +650,14 @@ def start_inside(kind, script, given, out, also=(), more=(), variables=None):
     are the environment's besides those the sandbox keeps. out is made
     where it isn't there, since the sandbox shows a folder that is, and
     taken away again where the unpacker inside left it empty; None is an
-    unpacker that writes nothing."""
+    unpacker that writes nothing.
+
+    The unpacker inside may write the project's folder whole, and what it
+    read may have taken it over, so the project's folders are asked for
+    links before anything's done with what it left (projectpaths.own_links).
+    One that put a link in place of src/ and was then killed had this empty
+    each folder where the link led, out of the project, as the part it had
+    begun (measured with a stand-in, 2026-12-29)."""
     import limits
     import sandbox
     paths, _ = sandbox.unpacker_shown(given, also)
@@ -647,6 +667,7 @@ def start_inside(kind, script, given, out, also=(), more=(), variables=None):
     # The parts that hold something already: should a signal end the
     # unpacker inside, what it began is known by them.
     before = holding(out) if out else set()
+    linked = projectpaths.own_links(out) if out else set()
     # A name that goes through a link, which bubblewrap makes too; of also,
     # only what's shown, since what can't be is left out without a word.
     named = [os.path.abspath(name)
@@ -657,6 +678,10 @@ def start_inside(kind, script, given, out, also=(), more=(), variables=None):
         code = sandbox.unpack_inside(
             kind, [sys.executable, os.path.abspath(script), "--inside", *more] + sys.argv[1:],
             out, paths, named, variables)
+        left = sorted(projectpaths.own_links(out) - linked) if out else []
+        if left:
+            print(_link_left(out, left), file=sys.stderr)
+            return 1
         why = limits.ended_by_signal(code, "the unpacker in its sandbox")
         if why is None:
             return code
@@ -676,6 +701,18 @@ def start_inside(kind, script, given, out, also=(), more=(), variables=None):
                 os.rmdir(out)
             except OSError:
                 pass
+
+
+def _link_left(out, left):
+    """What to say of the links an unpacker in its sandbox left among the
+    project's own folders (projectpaths.own_links)."""
+    first = os.path.join(out, *left[0].split("/"))
+    more = f" (and {len(left) - 1} more)" if len(left) > 1 else ""
+    return (f"ERROR: Stopped: the unpacker in its sandbox left a link at {first}{more}, to "
+            f"{projectpaths.shown(os.readlink(first))[:200]}, and an unpacker makes none: what "
+            "it read may have had it do so. Nothing was read, written, or taken out through "
+            "it. Take the link out, and don't build what's in the folder unless you know "
+            "where the book came from.")
 
 
 def refuse_occupied(out, part):
@@ -913,9 +950,7 @@ class Placed:
                        "holds part of the book: empty the folder,\nthis file too, and adopt "
                        f"the pages again.\n{_ADOPTING}\n")
         elif unpacker:
-            self._mark("w", "An unpacker is writing a book into this folder. If you find this "
-                       "file when none is\nrunning, it was stopped and the folder holds part "
-                       "of the book: a run of convert.py\nunpacks it again.\n")
+            self._mark("w", UNPACKING)
         if adopting or unpacker:
             atexit.register(_unmark_empty, sources)
 
