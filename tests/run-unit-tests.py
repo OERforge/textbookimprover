@@ -27586,8 +27586,11 @@ def check_serve_html():
     and nothing hidden, outside the folder, by a name or by a link, or to
     a request that names another host; nor a pipe opened. It answers at a
     name of its own, new each time it's run, and at localhost only where
-    it's asked to, and then at no other."""
+    it's asked to, and then at no other. --open opens Windows' browser
+    under WSL, where BROWSER names no other, and a browser that's waited
+    for till it's closed is answered while it runs."""
     import http.client
+    import importlib.util
     script = os.path.join(ROOT, "util", "contrib", "serve-html.py")
     work = tempfile.mkdtemp(prefix="unit-serve-")
     book = os.path.join(work, "My book")
@@ -27667,6 +27670,59 @@ def check_serve_html():
             again.terminate()
             again.communicate(timeout=60)
         posted = ask("/one.html", "POST")[0]
+        # --open, with programs that stand for Windows' own, which writes
+        # down what it's given, and for a browser in the terminal, which
+        # asks for the page before it ends.
+        stand = os.path.join(work, "programs")
+        os.makedirs(stand)
+        for name, text in {
+                "rundll32.exe": '#!/bin/sh\necho "$@" > "$TI_CHECK_SAID.part"\n'
+                                'mv "$TI_CHECK_SAID.part" "$TI_CHECK_SAID"\n',
+                "reader": f"#!{sys.executable}\n" + textwrap.dedent("""\
+                    import http.client, os, sys, urllib.parse
+                    host = urllib.parse.urlsplit(sys.argv[1]).netloc
+                    asked = http.client.HTTPConnection("127.0.0.1", int(host.split(":")[1]),
+                                                       timeout=20)
+                    try:
+                        asked.request("GET", "/one.html", headers={"Host": host})
+                        said = f"{sys.argv[1]} {asked.getresponse().status}"
+                    except OSError as error:
+                        said = repr(error)
+                    with open(os.environ["TI_CHECK_SAID"] + ".part", "w") as fh:
+                        fh.write(said + chr(10))
+                    os.replace(os.environ["TI_CHECK_SAID"] + ".part", os.environ["TI_CHECK_SAID"])
+                    """)}.items():
+            with open(os.path.join(stand, name), "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.chmod(os.path.join(stand, name), 0o755)
+        opened = {}
+        for name, browser in (("windows", ""), ("terminal", os.path.join(stand, "reader"))) \
+                if links else ():
+            said = os.path.join(work, name)
+            opening = subprocess.Popen(
+                [sys.executable, script, book, "--port", "0", "--open"], text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(
+                    os.environ, PATH=stand + os.pathsep + os.environ.get("PATH", os.defpath),
+                    WSL_DISTRO_NAME="Dummy", BROWSER=browser, TI_CHECK_SAID=said))
+            try:
+                at = re.search(r"http://\S+", opening.stdout.readline())[0]
+                until = time.monotonic() + 60
+                while not os.path.exists(said) and time.monotonic() < until:
+                    time.sleep(0.05)
+                with open(said, encoding="utf-8") as fh:
+                    opened[name] = fh.read().replace(at, "ADDRESS")
+            except OSError as error:
+                opened[name] = repr(error)
+            finally:
+                opening.terminate()
+                opening.communicate(timeout=60)
+        spec = importlib.util.spec_from_file_location("serve_html", script)
+        serve = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(serve)
+        here, wsl = {"PATH": stand}, "6.6.87.2-microsoft-standard-WSL2"
+        openers = [serve.windows_opener(environ, release) for environ, release in (
+            (here, wsl), (dict(here, WSL_DISTRO_NAME="Ubuntu"), "6.8.0-generic"),
+            (dict(here, BROWSER="firefox"), wsl), (here, "6.8.0-generic"))]
         taken = subprocess.run([sys.executable, script, book, "--port", str(port)],
                                capture_output=True, text=True, timeout=60)
         no_folder = subprocess.run([sys.executable, script, os.path.join(work, "none")],
@@ -27718,6 +27774,17 @@ def check_serve_html():
          and "use --localhost" in hint and "Ctrl-C" in unhinted
          and plain == [200, 200, 200] + [403] * 5
          or fail(third + hint + unhinted + repr(plain))),
+        ("--open under WSL gives the address to Windows, by either sign of WSL, and not where "
+         "BROWSER names a browser or anywhere else"
+         + ("" if links else " (what stands for Windows' program isn't tried here)"),
+         lambda: opened.get("windows", "url.dll,FileProtocolHandler ADDRESS\n")
+         == "url.dll,FileProtocolHandler ADDRESS\n"
+         and openers == [[os.path.join(stand, "rundll32.exe"), "url.dll,FileProtocolHandler"]] * 2
+         + [None, None] or fail(repr((opened, openers)))),
+        ("and a browser that runs in the terminal, waited for till it's closed, is answered while "
+         "it runs",
+         lambda: opened.get("terminal", "ADDRESS 200\n") == "ADDRESS 200\n"
+         or fail(repr(opened))),
         ("a name asked for that isn't there is said once, with no line break of its own",
          lambda: lines.count("Not found: /gone\\x0a.html\n") == 1 or fail(lines)),
         ("a port in use, and a folder that isn't there, are said in a line",

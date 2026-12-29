@@ -263,7 +263,7 @@ cd output
 python3 $T/util/contrib/serve-html.py
 ```
 
-It says the address to open, a new one each time, `http://pages-1a2b3c4d.localhost:8000/` say, at the first port from 8000 that's free. `--port` names a port, `--open` opens your browser there, and `--localhost` has it answer at `http://localhost` instead, for a browser that can't find such a name. Ctrl-C stops either server ([Contributed tools](utilities.md#contributed-tools)).
+It says the address to open, a new one each time, `http://pages-1a2b3c4d.localhost:8000/` say, at the first port from 8000 that's free. `--port` names a port, `--open` opens your browser there (under WSL, the one Windows opens addresses in, unless `BROWSER` names another), and `--localhost` has it answer at `http://localhost` instead, for a browser that can't find such a name. Ctrl-C stops either server ([Contributed tools](utilities.md#contributed-tools)).
 
 From a server of any kind, a script in a page can read every file in the folder you run it in, and send them elsewhere, which one in a page opened from its folder can't. So run it in a folder of built pages, and build a book you don't trust with `--active-content strip` before you look at it ([A file that can do more than be read](layout.md#a-file-that-can-do-more-than-be-read)).
 

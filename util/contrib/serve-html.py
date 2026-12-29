@@ -35,6 +35,9 @@ cookies, or a script of its own, for whatever is shown there next. If
 your browser can't find the address, --localhost has this answer at
 http://localhost, as other local servers do, and not at a new name.
 
+--open opens the first page in your browser: the one BROWSER names, where
+you've set it; under WSL, Windows' own; and otherwise the desktop's.
+
 Copyright 2026 Robert Szarka
 
 This program is free software: you can redistribute it and/or modify
@@ -56,10 +59,14 @@ import html
 import http.server
 import mimetypes
 import os
+import platform
 import re
 import secrets
+import shutil
 import stat
+import subprocess
 import sys
+import threading
 from email.utils import formatdate
 from urllib.parse import quote, unquote, urlsplit
 
@@ -335,6 +342,36 @@ def server(folder, names, port=None):
              "Name another with --port.")
 
 
+def windows_opener(environ, release):
+    """Under WSL, the command that opens an address in Windows' default
+    browser, or None: anywhere else, where BROWSER names another, or where
+    Windows' programs aren't to be found. A distribution in WSL has no
+    browser of its own unless one is installed there, and xdg-open tries
+    a list of them, Lynx among them, which doesn't find a name under
+    localhost. release: the kernel's, which says microsoft there."""
+    if environ.get("BROWSER") or not (
+            environ.get("WSL_DISTRO_NAME") or "microsoft" in release.lower()):
+        return None
+    program = shutil.which("rundll32.exe", path=environ.get("PATH")) \
+        or "/mnt/c/Windows/System32/rundll32.exe"
+    return [program, "url.dll,FileProtocolHandler"] if os.path.isfile(program) else None
+
+
+def open_browser(address):
+    """Open address in a browser. Called beside the server, not before it:
+    a browser that runs in the terminal is waited for till it's closed."""
+    command = windows_opener(os.environ, platform.release())
+    if command:
+        try:
+            subprocess.Popen(command + [address], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except OSError:                 # Windows' programs turned off in WSL
+            pass
+    import webbrowser
+    webbrowser.open(address)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Show the web pages in a folder in a browser on this computer, "
@@ -349,7 +386,7 @@ def main():
                              "that can't find one; a page's scripts can then reach what "
                              "other programs on this computer keep there")
     parser.add_argument("--open", action="store_true",
-                        help="open the list of pages in your browser")
+                        help="open the list of pages in your browser (under WSL, Windows' own)")
     args = parser.parse_args()
     folder = os.path.realpath(args.folder)
     if not os.path.isdir(folder):
@@ -365,8 +402,7 @@ def main():
             print("If your browser can't find that address, use --localhost.")
         print("Ctrl-C stops this.", flush=True)
         if args.open:
-            import webbrowser
-            webbrowser.open(address)
+            threading.Thread(target=open_browser, args=(address,), daemon=True).start()
         try:
             serving.serve_forever()
         except KeyboardInterrupt:
