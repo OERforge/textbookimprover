@@ -982,7 +982,7 @@ def landlock_paths(base, paths):
     root = os.path.realpath(projectpaths.of(base).top())
     readable = ["/usr", "/proc"] + [os.path.join(os.sep, n) for n in TOP_SYSTEM] \
         + etc_shown() + ["/etc/passwd", "/etc/group", "/etc/hosts", "/dev/urandom",
-                         "/dev/random"] + [p for p in VAR_READ if os.path.exists(p)] \
+                         "/dev/random"] + landlock_reads() \
         + list(paths)
     writable = [os.path.realpath(projectpaths.of(base).run_output()), "/dev/null", "/dev/zero", "/dev/full",
                 "/dev/shm", "/dev/tty"]
@@ -1108,6 +1108,23 @@ def _read_layer(paths):
 # and stops when it's refused (bubblewrap shows no /var, and LibreOffice
 # goes on without what isn't there).
 VAR_READ = ("/var/spool/libreoffice",)
+
+
+def landlock_reads():
+    """What a program reads under Landlock that a link in /usr leads to
+    and bubblewrap doesn't show, where such a link leads nowhere and is
+    passed over: VAR_READ, and the folder Debian's and Ubuntu's Python
+    has its sitecustomize.py in (/etc/python3.12). Refused that file,
+    each Python started inside said "Error in sitecustomize" and went on
+    (measured, 2026-12-28)."""
+    try:
+        names = sorted(os.listdir("/etc"))
+    except OSError:
+        names = []
+    return [p for p in VAR_READ if os.path.exists(p)] \
+        + [os.path.join("/etc", n) for n in names if re.fullmatch(r"python3\.[0-9]+", n)]
+
+
 # Where LibreOffice makes the socket by which a second LibreOffice finds
 # the first, a name it can't be given another place for.
 LIBREOFFICE_SOCKETS = ("/tmp",)
@@ -1606,7 +1623,7 @@ def unpack_inside(kind, command, out, paths, named=(), variables=None):
         env["TMPDIR"] = scratch
         readable = ["/usr", "/proc"] + [os.path.join(os.sep, n) for n in TOP_SYSTEM] \
             + etc_shown() + ["/etc/passwd", "/etc/group", "/etc/hosts", "/dev/urandom",
-                             "/dev/random"] + [p for p in VAR_READ if os.path.exists(p)] \
+                             "/dev/random"] + landlock_reads() \
             + list(paths)
         writable = ([out] if out else []) + [scratch, "/dev/null", "/dev/zero", "/dev/full",
                                              "/dev/tty"]

@@ -37785,6 +37785,37 @@ def check_sandbox_shows_no_secrets():
     ]
 
 
+def check_sandbox_python_quiet():
+    """In each sandbox this machine has, the system's Python and this one
+    start with nothing said: Debian's and Ubuntu's reads a file in
+    /etc/python3.12, by a link in /usr/lib, and said an error under
+    Landlock, which refused it."""
+    import sandbox
+    base = os.path.join(scratch("python-quiet-"), "project")
+    os.makedirs(os.path.join(base, "output"))
+    os.makedirs(os.path.join(base, "src", "book"))
+    pythons = dict.fromkeys([sys.executable] + [
+        found for found in ("/usr/bin/python3", shutil.which("python3"))
+        if found and os.path.exists(found)])
+    script = "; ".join(f"'{python}' -c 'print(\"success\")'" for python in pythons)
+    kinds = (["bwrap"] if sandbox.bwrap_works() is None else []) + (
+        ["landlock"] if sandbox.landlock_version() else [])
+    said = {}
+    for kind in kinds:
+        inside = sandbox.environment(base, kind)
+        paths, _left = sandbox.shown(base, inside)
+        sandbox.run(kind, ["/bin/sh", "-c", f"({script}) > output/said.txt 2>&1"], base, inside,
+                    paths)
+        with open(os.path.join(base, "output", "said.txt"), encoding="utf-8") as fh:
+            said[kind] = fh.read()
+    return [
+        ("in each sandbox here, the system's Python and this one start with nothing said"
+         + ("" if kinds else " (no sandbox here to try)"),
+         lambda: all(text == "success\n" * len(pythons) for text in said.values())
+         or fail(repr((said, list(pythons))))),
+    ]
+
+
 def check_sandbox_linked_programs():
     """What lib/sandbox.py shows of a program reached through a link: on a
     path made for the check, program_folders gives the install around
@@ -41094,6 +41125,7 @@ GROUPS = [
     ("what the sandbox shows of /etc/ssl and of a linked program's folder",
      check_sandbox_shows_no_secrets),
     ("programs reached through a link, in the sandbox", check_sandbox_linked_programs),
+    ("Python started with nothing said, in the sandbox", check_sandbox_python_quiet),
     ("an SVG's repeated ids found in time", check_svg_ids_in_time),
     ("XSLT, found by the active-content check", check_active_xslt),
     ("a manifest that declares a document type", check_manifest_declares_nothing),
