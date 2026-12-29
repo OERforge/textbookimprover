@@ -106,6 +106,16 @@ def source_part(book, target):
     return P(book).part(named or P(book).default_part())
 
 
+def write_whole(out, path, data):
+    """data, bytes, written to path in the project out through no link,
+    under a name beside it first: this stopped while it writes leaves no
+    half of a settings file or a sidecar, which would be kept as the
+    person's when the pages are adopted again."""
+    with projectpaths.open_below(out, path + ".new", "wb") as fh:
+        fh.write(data)
+    os.replace(path + ".new", path)
+
+
 def target_files(folder):
     """Every file in a target's folder, by its path from there with /
     between names, through no link: a link isn't copied into a project,
@@ -176,7 +186,7 @@ def main():
     out = args.output
     # A part of a project: the rules an unpacker writes one by.
     try:
-        placed = unpacking.Placed(out, args.part)
+        placed = unpacking.Placed(out, args.part, adopting=True)
     except SystemExit as exc:
         # Its words are an unpacker's.
         sys.exit(str(exc).replace("unpacking would", "adopting would")
@@ -289,14 +299,13 @@ def main():
     except (projectpaths.Refused, UnicodeDecodeError) as exc:
         sys.exit(f"{exc}" if isinstance(exc, projectpaths.Refused)
                  else f"A page isn't UTF-8 text ({exc}). Nothing was written.")
-    with projectpaths.open_below(out, placed.settings(projectpaths.PROJECT_NAME),
-                                 encoding="utf-8") as fh:
-        # Named by its folder alone: the file travels with the project,
-        # and where the book was kept on this computer isn't its business.
-        fh.write("# Written by adopt-pages.py from "
+    # Named by its folder alone: the file travels with the project,
+    # and where the book was kept on this computer isn't its business.
+    write_whole(out, placed.settings(projectpaths.PROJECT_NAME),
+                ("# Written by adopt-pages.py from "
                  + os.path.basename(os.path.abspath(book)) + ".\n"
                  + yaml.safe_dump(document, sort_keys=False,
-                                  allow_unicode=True, width=1000))
+                                  allow_unicode=True, width=1000)).encode("utf-8"))
     for name in SIDECARS:
         kept = P(book).sidecar(name, part=of_part)
         if os.path.isfile(kept) and not os.path.islink(kept):
@@ -306,9 +315,9 @@ def main():
                 continue
             dest = placed.sidecar(name)
             if dest:
-                data = renaming.read_below(os.path.dirname(kept), name)
-                with projectpaths.open_below(out, dest, "wb") as fh:
-                    fh.write(data)
+                write_whole(out, dest, renaming.read_below(os.path.dirname(kept), name))
+    # The last of the files is written, so the part is whole.
+    placed.written()
     # One line for each reason, its first few files named: a folder
     # holding a repository holds thousands under one dot name.
     reasons = {}

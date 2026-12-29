@@ -11,6 +11,9 @@ at the one asked for:
     stops = stoppedat.Stops(work, project, "unpack-epub.py", UPSTREAM)
     left = stops.at(3)          # what the third file found in src/
 
+adopt-pages.py writes a part by the same rules, and is ended the same way,
+its own command given.
+
 Copyright (C) 2026 Robert Szarka
 
 This program is free software: you can redistribute it and/or modify
@@ -35,7 +38,8 @@ import sys
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
 HOOK = """import os, sys
 if os.environ.get("STOP_AT") and os.path.basename((getattr(sys, "orig_argv", None)
-                                                   or sys.argv or [""])[1]).startswith("unpack-"):
+                                                   or sys.argv or [""])[1]).startswith(
+                                                       ("unpack-", "adopt-pages")):
     seen = [0]
     def hook(event, args):
         if event != "open" or not isinstance(args[2], int):
@@ -69,11 +73,12 @@ def files(folder):
 
 class Stops:
     """A project with one empty part, book, whose upstream file or folder
-    is upstream, and the unpacker a run would start for it, killed."""
+    is upstream, and the unpacker a run would start for it, killed; or
+    another program that writes the part, command its whole command."""
 
-    def __init__(self, work, project, unpacker, upstream, *options):
+    def __init__(self, work, project, unpacker="", upstream="", *options, command=None):
         self.project, self.work = project, work
-        self.command = [sys.executable, os.path.join(BIN, unpacker),
+        self.command = command or [sys.executable, os.path.join(BIN, unpacker),
                         os.path.join(project, *upstream.split("/")), *options, "-o", project,
                         "--part", "book", "--from-run", "--no-sandbox"]
         self.hook = os.path.join(work, "stop-hook")

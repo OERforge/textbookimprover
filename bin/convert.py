@@ -1988,6 +1988,10 @@ def clear_unfinished(base, part, upstream, left):
     if not names and not begun:
         unpacking.empty_unfinished(base, part)
         return
+    adopted = unpacking.half_adopted(base, part)
+    if adopted:
+        die(f"{adopted[0]} {adopted[1]} Or delete {hidden} to have the folder read as it is. "
+            "Nothing was converted.")
     half = f"{where} holds part of a book: an unpacker was stopped while it wrote it."
     if upstream is None or not os.path.exists(upstream[1]) or not named_commit(base, part)[1]:
         die(f"{half} A run would unpack it again, but "
@@ -2029,13 +2033,18 @@ def unpack_upstream(base, part, check_only=False, status=False, empty_only=False
     and says what it finds, once. Returns whether a check-only run found
     the folder empty, with nothing of the part's to check. A folder an
     unpacker was stopped in holds part of a book, and is emptied first
-    (clear_unfinished), or said to by a run that writes nothing there."""
+    (clear_unfinished), or said to by a run that writes nothing there;
+    one adopt-pages.py was stopped in stops the run, --check-only too."""
     import unpacking
     upstream = part_upstream(base, part)
     sources = P(base).sources(part)
     where = os.path.join("src", part) + os.sep
     left = unpacking.unfinished(base, part)
-    if left is not None and (status or check_only):
+    adopted = unpacking.half_adopted(base, part)
+    if adopted and status:
+        say(" ".join(adopted))
+        return False
+    if left is not None and not adopted and (status or check_only):
         say(f"{where} holds part of a book: an unpacker was stopped while it wrote it"
             + ("" if status else f", so the part {part} isn't checked")
             + ". A run that builds unpacks the book again.")
@@ -2141,11 +2150,13 @@ def refuse_before_clean(base, parts, args):
     """What would stop the run whatever output/ holds, asked before
     --clean empties it: a --part the project doesn't have, settings that
     can't be read, inputs that aren't the manifest's (identity_check), and
-    a part to be unpacked from a fetched commit, which is in output/ too.
+    a part to be unpacked from a fetched commit, which is in output/ too,
+    and one that holds some of the pages adopt-pages.py was to write.
     Each came once the outputs were gone, so a run that said it had built
     nothing had deleted the last build (measured, 2026-12-25). What only
     the reading of a part's sources finds still comes after."""
     import inputs
+    import unpacking
     kept = " --clean emptied nothing, so output/ is as it was."
     if args.part and args.part not in parts:
         die(f"--part {args.part}: the project's parts are "
@@ -2156,6 +2167,9 @@ def refuse_before_clean(base, parts, args):
         die(projectpaths.lines(exc, "", "Stopping: the configuration could not be read. "
                                f"Nothing was converted.{kept}"))
     for part in parts if not args.part else [args.part]:
+        adopted = unpacking.half_adopted(base, part)
+        if adopted:
+            die(f"{' '.join(adopted)} Nothing was converted.{kept}")
         named = part_setting(base, part, "from")
         if isinstance(named, dict) and "address" in named and to_unpack(base, part):
             die(f"src/{part}/ holds "

@@ -389,6 +389,32 @@ def say_lost(lost):
 UNFINISHED = ".unpacking"
 # Its line for a sidecar the unpacker began to draft.
 _DRAFTS = "drafts: "
+# Its line where adopt-pages.py leaves it. A project names no pages a run
+# could adopt again, so the person does what a run does for an unpacker.
+_ADOPTING = "by: adopt-pages.py"
+
+
+def _mark_text(sources):
+    """What the mark in the folder sources says, read through no link."""
+    import renaming
+    try:
+        return renaming.read_below(sources, UNFINISHED, 1 << 16).decode("utf-8", "replace")
+    except renaming.Refused:
+        return ""
+
+
+def half_adopted(out, part):
+    """None, or for a part whose folder holds some of a book's pages, since
+    adopt-pages.py was stopped while it wrote them there, (a sentence that
+    says so, one that says what to do). Nothing in the project says which
+    pages they were, so no run can write the rest."""
+    left = unfinished(out, part)
+    if not left or not left[0] \
+            or _ADOPTING not in _mark_text(P(out).sources(part)).splitlines():
+        return None
+    return (f"src/{part}/ holds part of a book: adopt-pages.py was stopped while it wrote it.",
+            f"Empty src/{part}/, the hidden file {UNFINISHED} in it too, and adopt the pages "
+            "again with bin/adopt-pages.py.")
 
 
 def unfinished(out, part):
@@ -396,15 +422,11 @@ def unfinished(out, part):
     unpacker was stopped while it wrote it (UNFINISHED): (the names of the
     files there, by their paths from it, the names of the sidecars that
     unpacker began). A link is no less there."""
-    import renaming
     sources = P(out).sources(part)
     if not os.path.lexists(os.path.join(sources, UNFINISHED)):
         return None
-    try:
-        text = renaming.read_below(sources, UNFINISHED, 1 << 16).decode("utf-8", "replace")
-    except renaming.Refused:
-        text = ""
-    begun = [line[len(_DRAFTS):] for line in text.splitlines() if line.startswith(_DRAFTS)]
+    begun = [line[len(_DRAFTS):] for line in _mark_text(sources).splitlines()
+             if line.startswith(_DRAFTS)]
     found = []
     for here, folders, names in os.walk(sources):
         # A link to a folder is among the folders, and isn't walked into.
@@ -665,10 +687,12 @@ def refuse_occupied(out, part):
     sources = os.path.join(out, "src", part)
     there = os.listdir(sources) if os.path.isdir(sources) else []
     if UNFINISHED in there and len(there) > 1:
-        sys.exit(f"{sources} holds part of a book: an unpacker was stopped while it wrote "
-                 "it. Empty the folder, the hidden file "
-                 f"{UNFINISHED} in it too, and unpack again, or name another part with "
-                 "--part. Nothing was unpacked.")
+        adopted = half_adopted(out, part)
+        sys.exit(f"{sources} holds part of a book: "
+                 + ("adopt-pages.py" if adopted else "an unpacker")
+                 + " was stopped while it wrote it. Empty the folder, the hidden file "
+                 f"{UNFINISHED} in it too, and {'adopt the pages' if adopted else 'unpack'} "
+                 "again, or name another part with --part. Nothing was unpacked.")
     if there and (there != [UNFINISHED] or os.path.isdir(os.path.join(sources, UNFINISHED))):
         sys.exit(f"{sources} exists and is not empty; unpacking would mix two sets of "
                  "sources. Move or empty the folder to unpack again, or name another "
@@ -812,10 +836,13 @@ class Placed:
     made upstream itself, a copy of the file made_from names (a web
     archive without its browser's sign-ins), it's moved there rather than
     copied, said to be that copy (copy_said), and made_from is named in
-    place of its own path, which is a temporary one."""
+    place of its own path, which is a temporary one.
+
+    adopting is adopt-pages.py's: the folder is marked as an unpacker's is
+    until written() is called."""
 
     def __init__(self, out, part, upstream=None, unpacker=None, options=(),
-                 from_run=False, made_from=None):
+                 from_run=False, made_from=None, adopting=False):
         self.out, self.part, self.from_run = out, part, from_run
         self.unpacker, self.options = unpacker, list(options)
         self.made_from, self.copy_said = made_from, None
@@ -880,10 +907,16 @@ class Placed:
         self.mark = os.path.join(sources, UNFINISHED)
         if os.path.lexists(self.mark):
             os.remove(self.mark)
-        if unpacker:
+        if adopting:
+            self._mark("w", "adopt-pages.py is writing a book's pages into this folder. If you "
+                       "find this file when it\nisn't running, it was stopped and the folder "
+                       "holds part of the book: empty the folder,\nthis file too, and adopt "
+                       f"the pages again.\n{_ADOPTING}\n")
+        elif unpacker:
             self._mark("w", "An unpacker is writing a book into this folder. If you find this "
                        "file when none is\nrunning, it was stopped and the folder holds part "
                        "of the book: a run of convert.py\nunpacks it again.\n")
+        if adopting or unpacker:
             atexit.register(_unmark_empty, sources)
 
     def _mark(self, mode, text):
@@ -999,12 +1032,17 @@ class Placed:
         with open(self.settings(projectpaths.PROJECT_NAME), "w", encoding="utf-8") as fh:
             fh.write(text)
 
+    def written(self):
+        """The part's sources are all written: the mark that says they
+        aren't is taken out."""
+        if os.path.lexists(self.mark):
+            os.remove(self.mark)
+
     def finish(self):
         """Copy the upstream file in, record what was unpacked, and say
         what was left as it was. The part's sources are all written, so
         the mark that says they aren't goes first."""
-        if os.path.lexists(self.mark):
-            os.remove(self.mark)
+        self.written()
         write_record(self.out, self.part, self.unpacker, self.options,
                      self.source or self.read_from, only_book=self.only_book)
         if self.copy and os.path.isdir(self.copy[0]):

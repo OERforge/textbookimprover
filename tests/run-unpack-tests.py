@@ -1735,6 +1735,163 @@ def case_stopped(work):
     ]
 
 
+def case_adopt_stopped(work):
+    """adopt-pages.py killed while it writes a part leaves the mark an
+    unpacker leaves, where the pages it had got to were built as the book.
+    Nothing in the project says which pages they were, so nothing is
+    emptied: a run, a packing, and another adoption each stop and say what
+    to do. And what it writes beside the pages is there whole or not at
+    all, since one that's there is kept when they're adopted again."""
+    import stoppedat
+    os.makedirs(work)
+    book = os.path.join(work, "old")
+    pages = os.path.join(book, "html")
+    os.makedirs(pages)
+    for name in ("one", "one--part-a", "one--part-b", "two", "three"):
+        with open(os.path.join(pages, name + ".html"), "w", encoding="utf-8") as fh:
+            fh.write(f"<!DOCTYPE html>\n<html lang='en'><head><title>{name}</title></head>"
+                     f"<body><h1>{name}</h1><p>Words.</p></body></html>\n")
+    with open(os.path.join(book, "image-alt.csv"), "w", encoding="utf-8") as fh:
+        fh.write("Image,Alt\nx.png,An x\n")
+    top = os.path.join(work, "new")
+    os.makedirs(top)
+    settings = os.path.join(top, "project.yaml")
+
+    def named(source=""):
+        with open(settings, "w", encoding="utf-8") as fh:
+            fh.write("project:\n  identifier: org.example.b\n  version: '1.0'\n"
+                     "  title: A Book\n  parts:\n    book:\n      kind: book\n" + source)
+    named()
+    with open(os.path.join(top, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+    adopt = [sys.executable, os.path.join(BIN, "adopt-pages.py"), pages, "-o", top]
+    stop = stoppedat.Stops(work, top, command=adopt)
+    source, output = os.path.join(top, "src", "book"), os.path.join(top, "output")
+
+    def mark():
+        path = os.path.join(source, ".unpacking")
+        return read(path) if os.path.isfile(path) else ""
+    whole = stop.at(10 ** 6)
+    no_mark = not mark()
+    built = tool("convert.py", "-d", top, "--quick")
+    left = stop.partway(3)
+    marked = mark()
+    ran = tool("convert.py", "-d", top, "--quick")
+    checked = tool("convert.py", "-d", top, "--quick", "--check-only")
+    status = tool("convert.py", "-d", top, "--src-status")
+    kept = stop.part() == left[1] and not os.path.exists(os.path.join(output, "html"))
+    # Outputs of an earlier build, which --clean would empty.
+    os.makedirs(os.path.join(output, "html"), exist_ok=True)
+    with open(os.path.join(output, "html", "earlier.html"), "w", encoding="utf-8") as fh:
+        fh.write("earlier")
+    cleaned = tool("convert.py", "-d", top, "--quick", "--clean")
+    outputs_kept = os.path.exists(os.path.join(output, "html", "earlier.html"))
+    packed = tool("pack-project.py", "-d", top)
+    again = tool("adopt-pages.py", pages, "-o", top)
+    # A part that names a file it's unpacked from: these aren't its pages.
+    os.makedirs(os.path.join(top, "upstream"))
+    build_epub(os.path.join(top, "upstream", "b.epub"))
+    named("      from: upstream/b.epub\n")
+    with_from = tool("convert.py", "-d", top, "--quick")
+    from_kept = stop.part() == left[1]
+    named()
+    # As the message has it.
+    shutil.rmtree(source)
+    os.makedirs(source)
+    afresh = tool("adopt-pages.py", pages, "-o", top)
+    afresh_whole = stop.part() == whole[1]
+    # Or the mark alone taken out, and the folder read as it is, but for
+    # the page it was killed at, which is empty.
+    stop.partway(3)
+    os.remove(os.path.join(source, ".unpacking"))
+    for name in os.listdir(source):
+        if not os.path.getsize(os.path.join(source, name)):
+            os.remove(os.path.join(source, name))
+    as_is = tool("convert.py", "-d", top, "--quick")
+    # Killed before the first page: the mark alone is an empty folder.
+    def mark_alone():
+        shutil.rmtree(source)
+        os.makedirs(source)
+        with open(os.path.join(source, ".unpacking"), "w", encoding="utf-8") as fh:
+            fh.write(marked)
+    mark_alone()
+    alone_run = tool("convert.py", "-d", top, "--quick", "--clean")
+    mark_alone()
+    alone_again = tool("adopt-pages.py", pages, "-o", top)
+    alone_whole = stop.part() == whole[1]
+    # Ended before it wrote a page, which leaves the folder as it was.
+    empty = os.path.join(work, "empty")
+    os.makedirs(empty)
+    shutil.rmtree(source)
+    none = tool("adopt-pages.py", empty, "-o", top)
+    none_left = os.listdir(source) if os.path.isdir(source) else []
+    # At every file it opens to write, into a project with no settings yet.
+    drafts = os.path.join(top, "sidecars", "book", "image-alt.csv")
+    os.remove(settings)
+    stop.at(10 ** 6)
+    ends = [read(path) for path in (settings, drafts)]
+    halves, unmarked, numbers = [], [], 0
+    for number in range(1, 200):
+        if os.path.exists(settings):
+            os.remove(settings)
+        code, _ = stop.at(number)
+        if code != 9:
+            break
+        numbers = number
+        there = [read(path) if os.path.exists(path) else None for path in (settings, drafts)]
+        halves += [number for now, end in zip(there, ends) if now not in (None, end)]
+        if os.path.isdir(source) and os.listdir(source) \
+                and not os.path.isfile(os.path.join(source, ".unpacking")):
+            unmarked.append(number)
+    half = "src/book/ holds part of a book: adopt-pages.py was stopped while it wrote it."
+    todo = ("Empty src/book/, the hidden file .unpacking in it too, and adopt the pages again "
+            "with bin/adopt-pages.py.")
+    return [
+        ("adopt-pages.py killed partway leaves some of the pages and its mark, and one that "
+         "finishes no mark",
+         lambda: left[0] == 9 and 3 < len(left[1]["src"]) < len(whole[1]["src"]) + 1
+         and "adopt-pages.py" in marked and whole[0] == 0 and no_mark
+         and len(whole[1]["src"]) == 5 and built.returncode == 0
+         or fail(repr((left[0], sorted(left[1]["src"]), whole[0], built.stderr[-300:])))),
+        ("a run stops there and says what to do, building nothing and leaving the folder as "
+         "it was",
+         lambda: ran.returncode != 0 and half in ran.stderr and todo in ran.stderr
+         and "delete src/book/.unpacking" in ran.stderr and kept or fail(ran.stderr[-600:])),
+        ("so does --check-only, and --src-status says so",
+         lambda: checked.returncode != 0 and half in checked.stderr
+         and status.returncode == 0 and half in status.stderr and todo in status.stderr
+         or fail(repr((checked.returncode, checked.stderr[-300:], status.returncode,
+                       status.stderr[-300:])))),
+        ("--clean empties nothing for such a run",
+         lambda: cleaned.returncode != 0 and half in cleaned.stderr and outputs_kept
+         and "--clean emptied nothing" in cleaned.stderr or fail(cleaned.stderr[-600:])),
+        ("such a part isn't packed, nor adopted over, each saying why",
+         lambda: packed.returncode != 0 and half in packed.stderr and todo in packed.stderr
+         and "Nothing was packed." in packed.stderr and again.returncode != 0
+         and "adopt-pages.py was stopped while it wrote it" in again.stderr
+         and "adopt the pages again" in again.stderr and "Nothing was written." in again.stderr
+         or fail(packed.stderr[-400:] + again.stderr[-400:])),
+        ("where the part names an upstream file, that one isn't unpacked for them",
+         lambda: with_from.returncode != 0 and half in with_from.stderr and from_kept
+         or fail(with_from.stderr[-600:])),
+        ("the folder emptied and the pages adopted again, the part is whole",
+         lambda: afresh.returncode == 0 and afresh_whole or fail(afresh.stderr[-400:])),
+        ("the mark deleted, the folder is read as it is",
+         lambda: as_is.returncode == 0 and half not in as_is.stderr
+         or fail(as_is.stderr[-600:])),
+        ("killed before the first page, its mark alone stops nothing",
+         lambda: half not in alone_run.stderr
+         and alone_again.returncode == 0 and alone_whole
+         or fail(alone_run.stderr[-400:] + alone_again.stderr[-300:])),
+        ("a folder with no pages leaves no mark",
+         lambda: none.returncode != 0 and none_left == [] or fail(repr(none_left))),
+        ("killed at any file it writes, the settings and a sidecar are there whole or not at "
+         "all, and the mark until the last is",
+         lambda: numbers > 6 and halves == [] and unmarked == [] and None not in ends
+         or fail(repr((numbers, halves, unmarked)))),
+    ]
+
+
 def case_from_changed(work):
     """A part whose settings name other options, or another commit, than
     its sources were unpacked by: nothing is unpacked over them, and each
@@ -2215,6 +2372,7 @@ CASES = [
     ("an unpacker writing a part of a project", case_part),
     ("a run unpacking a part's upstream file", case_from),
     ("an unpacker stopped halfway", case_stopped),
+    ("adopt-pages.py stopped halfway", case_adopt_stopped),
     ("a part's options or commit changed since it was unpacked", case_from_changed),
     ("a part fetched by its repository's address and commit", case_from_address),
 ]
