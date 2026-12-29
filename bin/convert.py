@@ -2978,41 +2978,84 @@ def refuse_large_zips(base, part, large=None):
         "reads any."))
 
 
+def large_references(base, part):
+    """The reference documents of the part's targets that say their parts
+    unpack to more than a run reads (held_reference): for each file, its
+    setting, its name as the setting gives it, the target, and what was
+    found of it (limits.document_past). The settings are read as they're
+    written, since a run asks this before it resolves them
+    (oerconfig.target_references), and one that names no file here is left
+    for the run to say so. The zips' directories alone are read."""
+    large, asked = [], set()
+    for setting, name, target in oerconfig.target_references(
+            P(base).config_file(), part, DEFAULT_PART or part):
+        try:
+            path = os.path.abspath(P(base).named(name, setting=setting))
+            if path in asked or not os.path.isfile(path):
+                continue
+            asked.add(path)
+            with zipfile.ZipFile(path) as archive:
+                found = limits.document_past(archive, LIMITS.document_size)
+        except (projectpaths.Refused, *bags.UNREAD_ZIP):
+            continue
+        if found:
+            large.append((setting, name, target, path, found))
+    return large
+
+
 def refuse_large_sources(base, part):
-    """Stop the run for every file among the part's sources that's past
-    --max-document-size by either rule, at once: the Word files and decks
-    at the top (refuse_large_documents) and every other zip the strip of
-    metadata reads (refuse_large_zips). Asked one after the other, each
-    stopping the run for its own, a part with a deck and a data.zip past
-    the size stopped two runs, the first naming a value the second file
-    was past (measured, 2026-12-24: 413K, then 500K). Where one rule
-    alone finds anything, the run stops with that rule's words, as
-    before. Where both do, each file is named in a line of its rule's,
-    and the run says one value of the option that reads them all. A Word
-    file or a deck at the top that both rules find is the first rule's."""
+    """Stop the run for every file it would read that's past
+    --max-document-size, by whichever rule, at once: the Word files and
+    decks at the top of the part's sources (refuse_large_documents), every
+    other zip there the strip of metadata reads (refuse_large_zips), and
+    the targets' reference documents (large_references). Asked one after
+    the other, each stopping the run for its own, a part with a deck and a
+    data.zip past the size stopped two runs, the first naming a value the
+    second file was past (measured, 2026-12-24: 413K, then 500K), and so
+    did a Word source and a larger docx.reference_doc (907K, then 3M).
+    Where one rule alone finds anything, the run stops with that rule's
+    words, as before, a single reference document's where its target
+    reads it (held_reference). Otherwise each file is named in a line of
+    its rule's, and the run says one value of the option that reads them
+    all. A file more than one rule finds is the first's."""
     documents = large_documents(base)
     top = P(base).top()
     held = {os.path.abspath(P(base).source(name)) for name, _why, _found in documents}
     zips = [(name, found) for name, found in large_zips(base, part)
             if os.path.abspath(os.path.join(top, name)) not in held]
-    if not (documents and zips):
+    held |= {os.path.abspath(os.path.join(top, name)) for name, _found in zips}
+    references = [entry for entry in large_references(base, part) if entry[3] not in held]
+    if len([rule for rule in (documents, zips, references) if rule]) < 2 \
+            and len(references) < 2:
         refuse_large_documents(base, documents)
         refuse_large_zips(base, part, zips)
         return
     for line in large_document_lines(documents) + large_zip_lines(zips):
         say(line)
+    for setting, name, target, _path, (total, member, largest) in references:
+        say(f"ERROR: {setting} is {name} for target {target}, whose parts unpack to "
+            f"{bags.human_size(total)} ({member} alone to {bags.human_size(largest)}).")
     folder = os.path.relpath(P(base).sources(part), top)
     where = "the book's folder" if folder == os.curdir else f"{folder}/"
     value = limits.enough(max([found[0] for _name, _why, found in documents]
-                              + [found[0] for _name, found in zips]))
+                              + [found[0] for _name, found in zips]
+                              + [found[0] for *_named, found in references]))
+    if references:
+        files = "files this run would read"
+        documents_held = ("a Word or PowerPoint file, a source at the top or a reference "
+                          "document, whose parts unpack to more than that, a deck among the "
+                          "sources to more than twice its own size too, and any other zip there")
+    else:
+        files = "files among the part's sources"
+        documents_held = ("a Word or PowerPoint file at the top whose parts unpack to more than "
+                          "that, a deck to more than twice its own size too, and any other zip")
     die(projectpaths.lines(
-        f"Stopping: {len(documents) + len(zips)} files among the part's sources are past the "
-        f"{bags.human_size(LIMITS.document_size)} a run reads of one (--max-document-size): a "
-        "Word or PowerPoint file at the top whose parts unpack to more than that, a deck to "
-        "more than twice its own size too, and any other zip whose pictures, PDFs, and "
-        "properties unpack to more than that and to more than twice the file's size. Nothing "
-        "was converted. To go on, do one of these:",
-        f"  - If you don't know a file, or the book doesn't need it, take it out of {where}.",
+        f"Stopping: {len(documents) + len(zips) + len(references)} {files} are past the "
+        f"{bags.human_size(LIMITS.document_size)} a run reads of one (--max-document-size): "
+        f"{documents_held} whose pictures, PDFs, and properties unpack to more than that and to "
+        "more than twice the file's size. Nothing was converted. To go on, do one of these:",
+        f"  - If you don't know a file, or the book doesn't need it, take it out of {where}"
+        + (f", or a reference document's setting out of {CONFIG_NAME}." if references else "."),
         "  - If you trust them as they are, run again with "
         f"--max-document-size {value}, which reads each file found, or with 0, which "
         "reads any."))

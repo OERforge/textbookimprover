@@ -39387,6 +39387,31 @@ def check_zip_size():
     joined, joined_by_value = together(both, 50000), together(both, limits.parse_size("79K"))
     joined_by_less = together(both, limits.parse_size("69K"))
     zips_alone, word_alone = together(book, 50000).splitlines(), together(alone, 50000)
+    # A Word source and the targets' reference documents, one of them
+    # larger: a default one that two targets take, a target's own, a deck
+    # target's, one of another part's, a slides.reference_doc of a target
+    # that isn't a deck's, and one that isn't there.
+    named, only = os.path.join(work, "named"), os.path.join(work, "only")
+    for folder in ("named", "only"):
+        for name, size_of in (("small", 100), ("ref", 90000), ("own", 75000), ("look", 78000),
+                              ("other", 95000)):
+            written(f"{folder}/templates/{name}.docx", [("word/media/a.bin", bytes(size_of))])
+    written("named/big.docx", [("word/document.xml", bytes(70000))])
+    with open(os.path.join(named, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("defaults:\n  docx:\n    reference_doc: templates/ref.docx\ntargets:\n"
+                 "  word: {format: docx}\n  again: {format: docx}\n"
+                 "  mine: {format: docx, docx: {reference_doc: templates/own.docx}}\n"
+                 "  talk: {format: pptx, docx: {reference_doc: templates/small.docx}, "
+                 "slides: {reference_doc: templates/look.docx}}\n"
+                 "  page: {format: html, docx: {reference_doc: ../out.docx}, "
+                 "slides: {reference_doc: templates/other.docx}}\n"
+                 "  gone: {format: docx, docx: {reference_doc: templates/gone.docx}}\n"
+                 "  apart: {part: apart, docx: {reference_doc: templates/other.docx}}\n")
+    with open(os.path.join(only, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  word:\n    docx: {reference_doc: templates/ref.docx}\n")
+    references = together(named, 50000)
+    references_by_value = together(named, limits.parse_size("88K"))
+    one_reference = together(only, 50000)
     return [
         ("a zip whose pictures and PDFs unpack to more than the limit and more than twice the "
          "file's size is found, with what they come to, the largest, and the file's size, a "
@@ -39451,6 +39476,24 @@ def check_zip_size():
          "run again with --max-document-size 69K, or 0 for no limit. Nothing was converted."
          in word_alone and "STOPPED" in word_alone
          or fail(repr(zips_alone[-2:])[:300] + "|" + word_alone)),
+        ("a Word source and the targets' reference documents past the size stop a run once: "
+         "each file named in a line with its setting and target, one two targets take once, and "
+         "one value given that reads them all, which does; another part's, one of a target "
+         "that doesn't read it, and one that isn't there are left",
+         lambda: [line.split(", whose parts ")[0].split(" unpack to ")[0]
+                  for line in references.splitlines() if line.startswith("ERROR: ")] == [
+                      "ERROR: big.docx's parts",
+                      "ERROR: docx.reference_doc is templates/ref.docx for target word",
+                      "ERROR: docx.reference_doc is templates/own.docx for target mine",
+                      "ERROR: slides.reference_doc is templates/look.docx for target talk"]
+         and "(word/media/a.bin alone to 87.9 KB)." in references
+         and "Stopping: 4 files this run would read are past the 48.8 KB" in references
+         and "or a reference document's setting out of conversion.yaml." in references
+         and "--max-document-size 88K, which reads each file found, or with 0" in references
+         and references_by_value == "" or fail(references + "|" + references_by_value)),
+        ("a reference document alone past the size is left for the target that reads it to "
+         "stop the run for, in its own words",
+         lambda: one_reference == "" or fail(one_reference)),
     ]
 
 

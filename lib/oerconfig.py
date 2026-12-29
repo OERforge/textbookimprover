@@ -1955,32 +1955,60 @@ def inline_project(path):
     return block if isinstance(block, dict) and block else None
 
 
+def _blocks(path):
+    """A conversion.yaml's defaults, and {target: its block}, as given:
+    read leniently, as inline_project reads, a file that can't be read
+    or a block that isn't one an empty one."""
+    data = None
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = safe_load(handle)
+        except (OSError, yaml.YAMLError):
+            pass
+    data = data if isinstance(data, dict) else {}
+    defaults, targets = data.get("defaults"), data.get("targets")
+    return defaults if isinstance(defaults, dict) else {}, {
+        str(name): block if isinstance(block, dict) else {}
+        for name, block in (targets.items() if isinstance(targets, dict) else ())}
+
+
+def _given(block, setting):
+    """The values a block of a conversion.yaml gives a setting (group.name),
+    either way it may be written."""
+    group, _, name = setting.partition(".")
+    nested = block.get(group)
+    return [value for value in (nested.get(name) if isinstance(nested, dict) else None,
+                                block.get(setting)) if value is not None]
+
+
 def reference_docs(path):
     """The files slides.reference_doc names in a conversion.yaml, in its
-    defaults and its targets, as given: read leniently, as inline_project
-    reads, for a run to know that a PowerPoint file named there isn't a
-    deck."""
-    if not path or not os.path.isfile(path):
-        return []
-    try:
-        with open(path, encoding="utf-8") as handle:
-            data = safe_load(handle)
-    except (OSError, yaml.YAMLError):
-        return []
-    if not isinstance(data, dict):
-        return []
-    targets = data.get("targets")
-    blocks = [data.get("defaults")] + (list(targets.values()) if isinstance(targets, dict)
-                                       else [])
+    defaults and its targets, as given (_blocks), for a run to know that a
+    PowerPoint file named there isn't a deck."""
+    defaults, targets = _blocks(path)
+    return [value.strip() for block in [defaults, *targets.values()]
+            for value in _given(block, "slides.reference_doc")
+            if isinstance(value, str) and value.strip()]
+
+
+def target_references(path, part, default_part):
+    """[(setting, the file it names, target)] of the reference documents a
+    run of the part reads, by a conversion.yaml as given (_blocks), for
+    the run to ask their sizes before its settings are resolved: each
+    target's docx.reference_doc, and a pptx target's slides.reference_doc."""
+    defaults, targets = _blocks(path)
     found = []
-    for block in blocks:
-        if not isinstance(block, dict):
+    for target, block in targets.items():
+        if (str(block.get("part") or "").strip() or default_part) != part:
             continue
-        slides = block.get("slides")
-        for value in (slides.get("reference_doc") if isinstance(slides, dict) else None,
-                      block.get("slides.reference_doc")):
-            if isinstance(value, str) and value.strip():
-                found.append(value.strip())
+        for setting in ("docx.reference_doc", "slides.reference_doc"):
+            if setting.startswith("slides.") \
+                    and (block.get("format") or defaults.get("format")) != "pptx":
+                continue
+            given = _given(block, setting) or _given(defaults, setting)
+            if given and isinstance(given[0], str) and given[0].strip():
+                found.append((setting, given[0].strip(), target))
     return found
 
 
