@@ -21818,7 +21818,8 @@ def check_settings_written():
     texts = ["Video:", "Book #2", "#2", "C#", "1:30", "0x1F", "1_000", "=", "<<", "---", "...",
              "a\nb: c", "a\nproject:", "a\tb", "x\x07y", "a\x85b", "a\u2028b", "\ufeffa", "~",
              ".inf", "yes", "Off", "%x", "a: b", "a:", "a]b", "a}", "{a}", "a, b", " a", "a ",
-             'say "x"', "a \\ b", "'q'", "007", "1e3", "2026-12-28", "2026-12-28T10:00:00Z", "é",
+             'say "x"', "a \\ b", "'q'", "007", "1e3", "2026-12-28", "2026-12-28 10:00:00",
+             "2026-12-28T10:00:00Z", "é",
              "Año: 1", "A title", "01-intro", "it's", "x" * 5000, ""]
     wrong, bare = [], []
     for text in texts:
@@ -21829,18 +21830,30 @@ def check_settings_written():
         except yaml.YAMLError as why:
             wrong.append((text, written, str(why)))
             continue
-        if [str(read[0]["a"]), read[0]["b"], str(read[1][0]), read[1][1]] != [text, 1, text, 1]:
+        # A date's words are the same, and it's no text: a setting that takes
+        # text refuses it.
+        if [read[0]["a"], read[0]["b"], read[1][0], read[1][1]] != [text, 1, text, 1]:
             wrong.append((text, written, repr(read)))
         if not written.startswith('"'):
             bare.append(text)
     half = oerconfig._scalar("a\ud800b\0")
+    # As a settings file has them: a day in a setting that takes one, and
+    # in one that takes text, which stopped the next run.
+    lines = []
+    oerconfig._write_tree(oerconfig.load_schema(os.path.join(ROOT, "lib", "schema-project.yaml")).root,
+                          {"title": "2026-12-28", "published": "2026-12-28"}, lines, 1, True,
+                          only=("title", "published"))
+    days = [line.strip() for line in lines if line.strip().startswith(("title:", "published:"))]
     return [
         ("each reads back as itself, alone, in a list, and with settings after it",
          lambda: not wrong or fail(repr(wrong)[:3000])),
         ("and is in quotes only where YAML would read it as something else",
-         lambda: bare == ["C#", 'say "x"', "a \\ b", "2026-12-28", "é", "A title", "01-intro",
+         lambda: bare == ["C#", 'say "x"', "a \\ b", "é", "A title", "01-intro",
                           "it's", "x" * 5000]
          or fail(repr(bare)[:900])),
+        ("a day is in quotes in a setting that takes text, and bare in one that takes a date",
+         lambda: sorted(days) == ["published: 2026-12-28", 'title: "2026-12-28"']
+         or fail(repr(days))),
         ("a NUL and half of a surrogate pair, which no reader takes, are written as the mark for "
          "what isn't a character",
          lambda: half == '"a\\uFFFDb\\uFFFD"' or fail(half)),

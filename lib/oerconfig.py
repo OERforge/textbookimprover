@@ -1674,19 +1674,22 @@ def _numbered(found):
 
 def _reads_back(text):
     """Whether YAML reads a string written bare as itself, alone and in a
-    list; a day it reads as a date (2026-12-28) is written bare as well,
-    as a setting that takes one has it."""
+    list. A day is no such string (2026-12-28, with a time or without): it
+    reads as a date, whose words are the same, and which a setting that
+    takes text refuses (_coerce)."""
     try:
         read = [yaml.load("k: " + text, Loader=SafeLoader)["k"],
                 *yaml.load("[" + text + "]", Loader=SafeLoader)]
     except (yaml.YAMLError, KeyError, TypeError):
         return False
-    return len(read) == 2 and all(isinstance(each, (str, datetime.date)) and str(each) == text
-                                  for each in read)
+    return read == [text, text]
 
 
-def _scalar(value):
-    """YAML for one value, quoted whenever leaving it bare would change it."""
+def _scalar(value, kind=None):
+    """YAML for one value, quoted whenever leaving it bare would change it;
+    kind is the type of the setting it's for, where there's one, since a
+    day is written bare for a setting that takes a date, as a person
+    writes it there."""
     if value is None:
         return "null"
     if isinstance(value, bool):
@@ -1703,6 +1706,8 @@ def _scalar(value):
     text = str(value)
     if text == "":
         return '""'
+    if kind == "date" and DATE_RE.fullmatch(text):
+        return text
     # Quote anything YAML would read as something other than this string:
     # the boolean words, anything that looks numeric, and anything
     # carrying syntax.
@@ -1789,7 +1794,7 @@ def _write_tree(node, values, lines, depth, skip_target_only, only=None):
                 else:
                     lines.append(f"{indent}{name}: {_scalar(body)}")
             else:
-                lines.append(f"{indent}{name}: {_scalar(value)}")
+                lines.append(f"{indent}{name}: {_scalar(value, child.type)}")
 
 
 def _write_target(node, overrides, target_name, lines, depth):
@@ -1820,7 +1825,7 @@ def _write_target(node, overrides, target_name, lines, depth):
         lines.append("")
         if child.description:
             lines += _wrap_comment(child.description, indent)
-        lines.append(f"{indent}{name}: {_scalar(value)}")
+        lines.append(f"{indent}{name}: {_scalar(value, child.type)}")
 
     rest = {k: v for k, v in overrides.items()
             if k in node.keys and not node.keys[k].target_only
@@ -2077,4 +2082,4 @@ def _emit_overrides(node, values, lines, depth):
             lines.append(f"{indent}{name}:")
             _emit_overrides(child, value, lines, depth + 1)
         else:
-            lines.append(f"{indent}{name}: {_scalar(value)}")
+            lines.append(f"{indent}{name}: {_scalar(value, child.type)}")
