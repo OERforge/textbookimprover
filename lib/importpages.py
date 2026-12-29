@@ -1545,10 +1545,13 @@ def plan(source, dest_top, source_part, dest_part, chosen, prefix, no_active=Fal
         found = findings.get(real, [])
         if found:
             out.active[real] = found
-            if no_active:
-                out.refused.append((real, f"it {activecontent.holds([r[0] for r in found])} "
+            # A notice (a player of another site's) stops nothing here, as
+            # it stops no build.
+            stops = [row for row in found if row[0] not in activecontent.NOTICES]
+            if no_active and stops:
+                out.refused.append((real, f"it {activecontent.holds([r[0] for r in stops])} "
                                     f"({refusing}): " + ", ".join(
-                                        f"{what} ({count})" for what, count, _ in found[:3])))
+                                        f"{what} ({count})" for what, count, _ in stops[:3])))
                 continue
         _hold(out, data)
         out.files[f"{dest_sources}/{ctx.file_dest(real)}"] = data

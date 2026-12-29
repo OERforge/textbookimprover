@@ -649,9 +649,13 @@ def strip_active_target(target, folder):
             stop_for_pages(target, pages, ACTIVE_OPTION["strip"])
     # A Word or PowerPoint file can't be stripped as a whole: what's in one
     # the run wrote came from the pages, whose raw Office markup the strip
-    # took out, so anything still there stops the run.
-    left += [(where, member, f"{what} ({example})" if example else what)
-             for where, member, what, count, example in activecontent.check_office(folder)]
+    # took out, so anything still there stops the run, but a notice (a
+    # deck's video of YouTube's or Vimeo's, in a source target's copy).
+    for where, member, what, count, example in activecontent.check_office(folder):
+        if what in activecontent.NOTICES:
+            taken.append((where, member, what, count, example))
+        else:
+            left.append((where, member, f"{what} ({example})" if example else what))
     found = {}
     for where, member, what, count, example in taken:
         place = f"{target.name}: {where}" + (f", {member}" if member else "")
@@ -1522,7 +1526,8 @@ def report_active_content(base, part):
         writer.writerow(["File", "Inside", "What", "Count", "Example", "Downloaded"])
         writer.writerows(rows)
     # --active-content refuse stops for any but a notice, a book's embedded
-    # player among them (activecontent.PLAYERS). --active-content strip takes what
+    # player among them (activecontent.PLAYERS), and a deck's video of
+    # YouTube's or Vimeo's (ONLINE_VIDEOS). --active-content strip takes what
     # can run out of a page as it's read (active_pages) and out of an SVG
     # or a PDF in each target's copy (strip_active_target), and stops for
     # the rest, which are copied as they are: a picture of another kind,

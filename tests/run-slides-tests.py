@@ -85,6 +85,7 @@ sys.path.insert(0, HERE)
 import deckrun  # noqa: E402
 from checkprint import RAISED, print  # noqa: A004,E402
 import laidout  # noqa: E402
+import players  # noqa: E402
 import pptxcheck  # noqa: E402
 import pptxfonts  # noqa: E402
 import pptxorder  # noqa: E402
@@ -5026,7 +5027,7 @@ def case_media_timing(work):
     took = time.process_time() - started
     yield "sixty thousand nodes, one in another, are read once", \
         nested == {"4": (False, False)} and took < 5, (nested, took)
-    ids = [bool(pptxsource.YOUTUBE.match("https://www.youtube.com/watch?v=" + video)) for video in (
+    ids = [bool(players.YOUTUBE.match("https://www.youtube.com/watch?v=" + video)) for video in (
         "abcDEF_-123", "abcDEF_-12\u017f", "abcDEF_-12\u212a", "abcDEF_-1234")]
     yield "a letter that only a match in any case takes for one of an id's makes none", \
         ids == [True, False, False, False], ids
@@ -5092,6 +5093,59 @@ def case_converting_media(work):
     yield "a video or a sound with no alt text has a row of its own, not its poster's", \
         "Media/slide-256/shape-4" in rows and "Media/slide-264/shape-4" in rows \
         and not any(key.startswith("media/") for key in rows), sorted(rows)
+
+
+def case_active_online_video(work):
+    """--active-content refuse and --active-content strip on a deck's video
+    of YouTube's, which PowerPoint shows in the site's own player: neither
+    stops for it, in the deck, in a source target's copy, or in a
+    PowerPoint target's file, the page has its frame, the report lists it,
+    and each says it's kept; and both stop for one on another website."""
+    if not pandoc_ok():
+        return
+    site = "https://www.youtube.com/embed/abcDEF_-123?feature=oembed"
+
+    def converted(name, address, option):
+        folder = project(place(work, name))
+        path = place(folder, "Online.pptx")
+        deck(path, [{"shapes": [title(2, "A Course", "ctrTitle")]},
+                    {"shapes": [title(2, "Online"),
+                                medium(4, "rId5", name="Online Media 3", descr="How prices form")],
+                     "images": {"rId2": BLUE}}])
+        add_media(path, {2: [("rId5", "video", address)]}, {})
+        reference_deck(laidout.projectpaths.of(folder).top("template.pptx"))
+        with open(place(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("targets:\n  pages:\n    format: html\n  copy:\n    format: source\n"
+                     + ("  again:\n    format: pptx\n    slides:\n"
+                        "      reference_doc: template.pptx\n" if pptx_pandoc_ok() else ""))
+        return folder, convert(folder, "--quick", "--active-content", option)
+
+    def names(path):
+        with zipfile.ZipFile(path) as z:
+            return site in "".join(z.read(name).decode("utf-8") for name in z.namelist()
+                                   if name.endswith(".rels"))
+    for option in ("refuse", "strip"):
+        folder, result = converted(option, site, option)
+        report = laidout.projectpaths.of(folder).report
+        page, listed, outcome = (open(path, encoding="utf-8-sig").read() if os.path.exists(path)
+                                 else "" for path in (
+            place(folder, "pages", "Online.html"), report("active-content.csv"),
+            report("active-content-outcome.csv")))
+        yield "a deck's video of YouTube's passes --active-content %s: its frame in the page, the " \
+            "copy as it was, and the report lists it" % option, \
+            result.returncode == 0 and '<iframe width="560"' in page \
+            and 'src="https://www.youtube.com/embed/abcDEF_-123"' in page \
+            and names(place(folder, "copy", "Online.pptx")) and "online videos" in listed, \
+            (result.stderr[-1500:], listed)
+        yield "and it's said to be kept, in a warning and the outcome report", \
+            "online videos, at an https: address of YouTube's or Vimeo's" in result.stderr \
+            and "kept: PowerPoint, or Word, shows the site's own player" in result.stderr \
+            and "copy: Online.pptx" in outcome and "stopped the run" not in outcome, \
+            (result.stderr[-1500:], outcome)
+        folder, result = converted(option + "-other", "https://example.net/talk.mp4", option)
+        yield "one on another website stops the run under --active-content %s" % option, \
+            result.returncode != 0 and "outside video" in result.stderr \
+            and not os.path.exists(place(folder, "pages", "Online.html")), result.stderr[-1500:]
 
 
 def case_unconverted(work):
@@ -8560,6 +8614,8 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("a deck's videos and sounds read", case_reader_media),
          ("how a slide plays a video", case_media_timing),
          ("a deck's videos and sounds converted", case_converting_media),
+         ("a deck's video of YouTube's where what can run is refused or taken out",
+          case_active_online_video),
          ("a deck checked that can't be converted", case_unconverted),
          ("convert.py converting decks, their math report", case_converting_math),
          ("a display paragraph of two equations", case_display_paragraph),

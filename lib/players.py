@@ -13,6 +13,7 @@ JSON:
     held(blocks, target)   {"video": 2, "audio": 0, "captioned": 1}
     not_played(blocks, target)   what a PDF has in place of each, or None
     name_of(address)       the name of the file an address names
+    on_video_site(address) whether it's a video of YouTube's or Vimeo's
     labels(settings)       bin/players.lua's words before a description
 
 Copyright 2026 Robert Szarka
@@ -50,6 +51,18 @@ REMOTE = re.compile(r"\s*(?:https?:|//)", re.I)
 WEBVTT = re.compile(rb"(?:\xef\xbb\xbf)?WEBVTT(?:[ \t\r\n]|\Z)")
 # What beside the Image a player's Span holds: other files, and captions.
 BESIDE = {"source", "track"}
+# A video on one of the two sites whose player a page is given in a frame,
+# by the address PowerPoint keeps for an online video: the site's own id
+# for it, and Vimeo's key to an unlisted one.
+YOUTUBE = re.compile(r"(?:https?:)?//(?:www\.|m\.)?(?:(youtube(?:-nocookie)?)\.com/"
+                     r"(?:embed/|v/|shorts/|watch\?(?:[^#\s]*&)?v=)|youtu\.be/)"
+                     r"([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])", re.I | re.A)
+VIMEO = re.compile(r"(?:https?:)?//(?:www\.)?(?:player\.vimeo\.com/video|vimeo\.com)/"
+                   r"([0-9]{1,12})(?![0-9])(?:/([0-9a-f]{6,20})(?![0-9a-f]))?", re.I | re.A)
+# What may follow it in the address: more of its query or a fragment, in
+# the characters an address is written in, and nothing more of its path,
+# which could lead to another page of the site's (../).
+AFTER_VIDEO = re.compile(r"(?:[?&#][!-\[\]-~]*)?")
 
 
 def kind(node):
@@ -102,6 +115,17 @@ def name_of(address):
     if address.lstrip()[:5].lower() == "data:":
         return "data:"
     return unquote(re.split(r"[?#]", address, maxsplit=1)[0].rstrip("/").rsplit("/", 1)[-1])
+
+
+def on_video_site(address):
+    """Whether an address is a video's on YouTube or Vimeo, at https:, and
+    nothing else of the site's: one a PowerPoint deck may name as its video
+    under --active-content refuse and strip (lib/activecontent.py's
+    ONLINE_VIDEOS)."""
+    if not address[:8].lower() == "https://":
+        return False
+    found = YOUTUBE.match(address) or VIMEO.match(address)
+    return bool(found and AFTER_VIDEO.fullmatch(address, found.end()))
 
 
 def captions(link):

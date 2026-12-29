@@ -12,8 +12,9 @@ person can judge it before the book goes out.
   INCLUDETEXT, INCLUDEPICTURE), PowerPoint actions that start a program
   or a macro, and a part in another format that Word reads in (altChunk).
   A chart's own workbook, which Word and PowerPoint keep among a file's
-  embedded objects, is accepted. Each part is read as an XML parser reads
-  it (xmltext.elements), so that what's found doesn't turn on how it's
+  embedded objects, is accepted, and a video of YouTube's or Vimeo's is a
+  notice (ONLINE_VIDEOS). Each part is read as an XML parser reads it
+  (xmltext.elements), so that what's found doesn't turn on how it's
   written, and a relationship by its type as well as by where the part it
   names is kept.
 - **OpenDocument files:** macros (Basic/, Scripts/), event listeners,
@@ -240,10 +241,37 @@ def _related(folder, target):
 
 def _outside(found, kind, target):
     """A relationship to something outside an Office file, by the last word
-    of its type."""
+    of its type: a video that's one of YouTube's or Vimeo's is a notice."""
+    import players
     kind = re.sub(r"[^\w.-]", "", kind)[:60]
-    if kind != "hyperlink":
+    if kind == "video" and players.on_video_site(target.strip()):
+        found.add(ONLINE_VIDEOS, _cut(target))
+    elif kind != "hyperlink":
         found.add(f"outside {kind}", _cut(target))
+
+
+def _word_video(found, name, values):
+    """The HTML Word keeps of an online video's player (wp15:webVideoPr's
+    embeddedHtml), which it shows in a window of its own as the video is
+    clicked, and which can be any page: one frame of a video of YouTube's
+    or Vimeo's, and nothing else a frame could do, is a notice, and
+    anything else is a finding."""
+    import html
+    import players
+    code = values.get("embeddedHtml", "")
+    if not code.strip():
+        return
+    frame = ONE_FRAME.fullmatch(code) if len(code) <= NOTE_LIMIT else None
+    if frame:
+        # Its address as the HTML has it: one a report shows (_cut) has
+        # lost what comes before an @, which can be another site's name.
+        addresses = [html.unescape(quoted or single) for name, quoted, single
+                     in FRAME_ATTRIBUTE.findall(frame.group(1)) if name.lower() == "src"]
+        if len(addresses) == 1 and players.on_video_site(addresses[0].strip()) \
+                and set(browser_findings(code)) == {PLAYERS}:
+            found.add(ONLINE_VIDEOS, _cut(addresses[0]))
+            return
+    found.add(WORD_VIDEO, name)
 
 
 def ooxml(path):
@@ -324,6 +352,10 @@ def _office_part(found, name, data):
     def opened(element, attributes):
         if element == "ddelink":
             said.add("DDE link")
+        elif element == "webvideopr":
+            _word_video(found, name, _own(attributes))
+        elif element == "oembed":
+            _outside_embed(found, _own(attributes))
         for at in range(1, len(attributes), 2):
             value = attributes[at]
             if "ppaction" in value.lower() and PPT_ACTION.search(value):
@@ -342,6 +374,12 @@ def _office_part(found, name, data):
             found.add(what, name)
     if "macros" in said:
         found.add("macros", f"declared in {name}")
+
+
+def _outside_embed(found, values):
+    """The address Word gives an online video or another page it shows
+    (woe:oembed's oEmbedUrl), as a relationship to it would be."""
+    _outside(found, "video", values.get("oEmbedUrl", ""))
 
 
 def odf(path):
@@ -648,7 +686,19 @@ PDFA4F_KEPT = "a PDF/A-4f note in words the list doesn't have"
 # player's page runs its host's scripts in a frame of the host's own,
 # not in the book's page, so it's kept under both options and listed.
 PLAYERS = "embedded players, frames of an https: or the book's own address"
-NOTICES = (PDFA4F_KEPT, PLAYERS)
+# An online video in a PowerPoint deck or a Word file: the program shows
+# the site's own player, which runs the site's scripts in a window of the
+# site's own, as a page's player does, so it's kept and listed too. It's
+# one of the two sites whose player a page is given (players.YOUTUBE and
+# VIMEO): any other address a file has the program fetch is found.
+ONLINE_VIDEOS = "online videos, at an https: address of YouTube's or Vimeo's"
+# One <iframe>, each attribute's value in quotes, so that every parser
+# reads the same attributes in it.
+ONE_FRAME = re.compile(r"""\s*<iframe((?:\s+[a-z][\w-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'))?)*)"""
+                       r"""\s*/?>\s*(?:</iframe\s*>\s*)?""", re.I | re.A)
+FRAME_ATTRIBUTE = re.compile(r"""\s([a-z][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.I | re.A)
+WORD_VIDEO = "an online video's HTML that's more than a player of YouTube's or Vimeo's"
+NOTICES = (PDFA4F_KEPT, PLAYERS, ONLINE_VIDEOS)
 # What a frame may be given of the browser by its allow attribute: what
 # YouTube's and Vimeo's embed codes ask for. The rest (the camera, the
 # microphone, the reader's location) the browser asks the reader for in
@@ -671,7 +721,8 @@ HELD_CLASS = "allow-held"
 WHOLE_ADDRESS = ("unsafe-url", "no-referrer-when-downgrade", "always")
 REFERRERS = "referrer policies that send another site the page's whole address"
 PINGS = "links that report each click to another address (ping)"
-# The most of such a note that's read: LaTeX's is 115 bytes.
+# The most of such a note, or of a Word video's HTML, that's read: LaTeX's
+# is 115 bytes, and YouTube's own code for a frame some 400.
 NOTE_LIMIT = 4096
 PDFA_PART = re.compile(r"<pdfaid:part>\s*4\s*</pdfaid:part>|\bpdfaid:part\s*=\s*[\"']4[\"']")
 PDFA_F = re.compile(r"<pdfaid:conformance>\s*[fF]\s*</pdfaid:conformance>"
@@ -1584,6 +1635,8 @@ DONE = {
                        "taken out, since a PDF that declares PDF/A-4f holds at least one",
     PLAYERS: "kept: a player shows its host's page in a frame of the host's own, where the "
              "host's scripts run, not in the book's page",
+    ONLINE_VIDEOS: "kept: PowerPoint, or Word, shows the site's own player as the video is "
+                   "played, and the site's scripts run in it, not in the file",
     GRANTED: "held to what a player needs, the rest taken off the frame, which is kept: the "
              "framed page can't ask for the camera, the microphone, or the reader's location, "
              "so an activity that records the reader's voice or picture, finds where they are, "

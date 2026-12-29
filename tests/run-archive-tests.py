@@ -4019,6 +4019,97 @@ def case_merge_trust(work):
     ]
 
 
+def case_kept_players(work):
+    """What a build at --active-content refuse lists and keeps, a deck's
+    video of YouTube's and a page file's frame of an https: address, stops
+    neither an import nor a merge at refuse: each is taken and named as
+    kept. A deck's video at another address stops both, and at allow, the
+    default, it's named as what can run, the kept ones apart from it."""
+    env = epoch_env()
+    folder = book(os.path.join(work, "econ"))
+    base = os.path.join(work, "econ-1.2.tiproj")
+    packed = [run("pack-project.py", "-d", folder, "-o", base, env=env)]
+    ours = os.path.join(work, "ours")
+    packed.append(run("unpack-project.py", base, "-o", ours))
+
+    def theirs(name, address):
+        """THEIRS, packed: the book with a page that links to a deck whose
+        video is at address, and to a page file that holds a frame."""
+        other = os.path.join(work, name)
+        shutil.copytree(folder, other)
+        _version(other, "1.3")
+        part = os.path.join(other, "src", "book")
+        write(os.path.join(part, "03-talk.md"),
+              "# Talk\n\n[The deck](talk.pptx) and [the page](extra/talk.html).\n")
+        write(os.path.join(part, "extra", "talk.html"),
+              '<html><body><iframe src="https://example.org/talk" title="A talk"></iframe>'
+              "</body></html>\n")
+        with zipfile.ZipFile(os.path.join(part, "talk.pptx"), "w") as z:
+            z.writestr("[Content_Types].xml", "<Types/>")
+            z.writestr("ppt/slides/_rels/slide1.xml.rels", (
+                '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/'
+                f'officeDocument/2006/relationships/video" Target="{address}" '
+                'TargetMode="External"/></Relationships>'))
+        archive = os.path.join(work, name + ".tiproj")
+        packed.append(run("pack-project.py", "-d", other, "-o", archive, env=env))
+        return archive
+    kept = theirs("kept", "https://www.youtube.com/embed/abcDEF_-123?feature=oembed")
+    other = theirs("other", "https://example.net/talk.mp4")
+
+    def merged(name, archive, *options):
+        return run("compare-projects.py", "--merge", ours, archive, "--base", base, "-o",
+                   os.path.join(work, name), *options)
+
+    def imported(name, archive, *options):
+        target = os.path.join(work, name)
+        shutil.copytree(ours, target)
+        return run("import-pages.py", archive, "-d", target, "--prefix", "new", "--pages",
+                   "03-talk", *options), os.path.isfile(
+                       os.path.join(target, "src", "book", "new", "talk.pptx"))
+    refuse = ("--active-content", "refuse")
+    merges = [merged("merge-kept", kept, *refuse), merged("merge-other", other, *refuse),
+              merged("merge-allowed", other)]
+    imports = [imported("import-kept", kept, *refuse), imported("import-other", other, *refuse),
+               imported("import-allowed", other)]
+    video = "online videos, at an https: address of YouTube's or Vimeo's (1)"
+    frame = "embedded players, frames of an https: or the book's own address (1)"
+    return [
+        ("the sides packed and extracted", lambda: all(p.returncode == 0 for p in packed)
+         or fail("\n".join(p.stderr for p in packed if p.returncode))),
+        ("a merge at --active-content refuse takes a deck's YouTube video and a page file's "
+         "frame, and names each as kept",
+         lambda: merges[0].returncode == 0
+         and "THEIRS brings what --active-content refuse and strip list and keep:" in
+         merges[0].stdout and f"src/book/talk.pptx: {video}" in merges[0].stdout
+         and f"src/book/extra/talk.html: {frame}" in merges[0].stdout
+         and "what can run" not in merges[0].stdout
+         or fail(merges[0].stdout + merges[0].stderr)),
+        ("a deck's video at another address stops it, named alone, and at allow is named as "
+         "what can run, the frame apart from it",
+         lambda: merges[1].returncode == 2
+         and "src/book/talk.pptx: outside video (1)" in merges[1].stderr
+         and "talk.html" not in merges[1].stderr
+         and merges[2].returncode == 0 and "takes it: src/book/talk.pptx: outside video (1); a "
+         "build with" in merges[2].stdout and f"src/book/extra/talk.html: {frame}" in
+         merges[2].stdout or fail(merges[1].stderr + merges[2].stdout)),
+        ("an import at --active-content refuse takes both, and names each as kept",
+         lambda: imports[0][0].returncode == 0 and imports[0][1]
+         and f"NOTE: talk.pptx holds {video}, which --active-content refuse and strip list "
+         "and keep." in imports[0][0].stdout
+         and f"NOTE: extra/talk.html holds {frame}, which" in imports[0][0].stdout
+         and "WARNING" not in imports[0][0].stdout
+         or fail(imports[0][0].stdout + imports[0][0].stderr)),
+        ("a deck's video at another address stops it, and at allow is warned of",
+         lambda: imports[1][0].returncode == 1 and not imports[1][1]
+         and "talk.pptx: it holds what can run" in imports[1][0].stderr
+         and "outside video (1)" in imports[1][0].stderr
+         and "talk.html" not in imports[1][0].stderr
+         and imports[2][0].returncode == 0 and imports[2][1]
+         and "WARNING: talk.pptx holds what can run" in imports[2][0].stdout
+         or fail(imports[1][0].stderr + imports[2][0].stdout)),
+    ]
+
+
 def case_merge_presets(work):
     """compare-projects.py --merge's --active-content, as the import has
     it: what THEIRS brings that can run, a page's script and an SVG's,
@@ -4840,6 +4931,7 @@ CASES = [
      case_repository_from_a_folder),
     ("merge trust", case_merge_trust),
     ("merge, what OURS' own LaTeX reads", case_merge_ours_reads),
+    ("kept players", case_kept_players),
     ("merge presets", case_merge_presets),
     ("thin", case_thin),
     ("fetch", case_fetch_project),

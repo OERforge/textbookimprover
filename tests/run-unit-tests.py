@@ -28063,6 +28063,101 @@ def check_office_parts_as_xml():
     ]
 
 
+def check_online_videos():
+    """A PowerPoint deck's and a Word file's video of YouTube's or Vimeo's
+    (lib/activecontent.py's ONLINE_VIDEOS, players.on_video_site): a
+    notice, which stops nothing, at an https: address that's one video's
+    and nothing else of the site's, by the relationship a deck names it
+    with, the HTML Word keeps of its player, or the address Word gives it;
+    and a finding at http:, at another site, at an address that goes on to
+    another page of the site's, at one that only a match in any case takes
+    for the site's, and where the HTML holds a script, a handler, a second
+    frame, or a frame of another site's."""
+    import html
+    import zipfile
+    import activecontent
+    import players
+    work = scratch("online-videos-")
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+    video = "https://www.youtube.com/embed/abcDEF_-123"
+    good = [video, video + "?feature=oembed", video + "#t=1", video.upper()[:23] + video[23:],
+            "https://www.youtube-nocookie.com/embed/abcDEF_-123",
+            "https://youtu.be/abcDEF_-123?t=3", "https://m.youtube.com/watch?v=abcDEF_-123&t=30s",
+            "https://www.youtube.com/watch?feature=share&v=abcDEF_-123",
+            "https://www.youtube.com/shorts/abcDEF_-123", "https://vimeo.com/123456",
+            "https://vimeo.com/123456/0a1b2c3d", "https://player.vimeo.com/video/123456?h=0a1b2c"]
+    bad = [video.replace("https:", "http:"), video[len("https:"):], video + "/../../redirect?q=x",
+           video + "/x", video + "\\..\\x", video + "?a\nb", video + "?a b", video + "4",
+           "https://www.youtube.com/watch?v=abcDEF_-123/x",
+           "https://www.youtube.com/redirect?q=https://example.net/&v=abcDEF_-123",
+           "https://example.net/www.youtube.com/embed/abcDEF_-123",
+           "https://www.youtube.com.example.net/embed/abcDEF_-123",
+           "https://www.youtube.com@example.net/embed/abcDEF_-123",
+           "https://v\u0131meo.com/123456", "https://vimeo.com/123456/../x",
+           "https://vimeo.com/channels/x", "file:///C:/talk.mp4", "javascript:void(0)//" + video]
+
+    def found(parts, name):
+        path = os.path.join(work, name)
+        with zipfile.ZipFile(path, "w") as z:
+            for member, data in dict({"[Content_Types].xml": "<Types/>"}, **parts).items():
+                z.writestr(member, data)
+        return {what: count for _inside, what, count, _example in activecontent.check(path)}
+
+    def deck(address, kind="video"):
+        return found({"ppt/slides/_rels/slide1.xml.rels": (
+            f'<Relationships><Relationship Id="r" Type="{office}{kind}" '
+            f'Target="{html.escape(address)}" TargetMode="External"/></Relationships>')}, "a.pptx")
+
+    def word(code, element="webVideoPr", name="embeddedHtml"):
+        return found({"word/document.xml": f'<w:p><x:{element} {name}="{html.escape(code)}"/>'
+                                           '</w:p>'}, "a.docx")
+    # As Word writes a YouTube video's: the first since 2013, the second
+    # the site's own code.
+    codes = ['<iframe id="ytplayer" src="https://www.youtube.com/embed/abcDEF_-123" '
+             'frameborder="0" type="text/html" width="816" height="480" />',
+             f'<iframe width="200" height="113" src="{video}?feature=oembed" frameborder="0" '
+             'allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; '
+             'picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" '
+             'allowfullscreen title="A &lt;b&gt; title"></iframe>']
+    frame = f'<iframe src="{video}"></iframe>'
+    more = ["<script>void(0)</script>", frame + "<script>void(0)</script>", frame + frame,
+            frame.replace("<iframe ", '<iframe onload="void(0)" '),
+            frame.replace("<iframe ", '<iframe allow="camera" '),
+            frame.replace("<iframe ", '<iframe srcdoc="x" '),
+            '<iframe src="https://example.net/"></iframe>', "Words.",
+            frame.replace("<iframe ", '<iframe title="' + "x" * 5000 + '" '),
+            # Another site's name before an @, past what a browser takes for
+            # a / or the query, which the report's address leaves out.
+            frame.replace("https://", "https://example.net\\@"),
+            frame.replace("https://", "https://example.net?@"),
+            frame.replace("<iframe ", '<iframe src="https://example.net/" '),
+            "<iframe src=https://example.net/ title='src=\"" + video + "\"'></iframe>"]
+    notice, other = {activecontent.ONLINE_VIDEOS: 1}, {activecontent.WORD_VIDEO: 1}
+    return [
+        ("a video's address on either site is one, at https: alone, and nothing else is",
+         lambda: [a for a in good if not players.on_video_site(a)]
+         + [a for a in bad if players.on_video_site(a)] == []
+         or fail(repr([a for a in good + bad if players.on_video_site(a) != (a in good)]))),
+        ("a deck's video there is a notice, which stops nothing and is said to be kept",
+         lambda: all(deck(a) == notice for a in good)
+         and activecontent.ONLINE_VIDEOS in activecontent.NOTICES
+         and activecontent.done(activecontent.ONLINE_VIDEOS).startswith("kept")),
+        ("one at any other address is found, and so is another relationship to a video's",
+         lambda: all(deck(a) == {"outside video": 1} for a in bad if "\n" not in a)
+         and deck(video, "image") == {"outside image": 1}),
+        ("a Word file's is a notice by the HTML Word keeps of its player and by its address",
+         lambda: activecontent.NO_BROWSER_PARSER in activecontent.browser_findings("<p>")
+         or all(word(code) == notice for code in codes)
+         and word(video, "oembed", "oEmbedUrl") == notice and word("") == {}
+         or fail(repr([word(code) for code in codes]))),
+        ("HTML there that's more than one frame of such a video is found, and so is another "
+         "address",
+         lambda: all(word(code) == other for code in more)
+         and word("https://example.net/", "oembed", "oEmbedUrl") == {"outside video": 1}
+         or fail(repr([word(code) for code in more]))),
+    ]
+
+
 def check_frame_grants():
     """What a page gives another site (lib/activecontent.py's GRANTED,
     REFERRERS, and PINGS): a frame's allow beyond what YouTube's and
@@ -41216,6 +41311,7 @@ GROUPS = [
     ("a video and a sound, read, written, and counted", check_players),
     ("a book's embedded player, kept under both options and listed", check_embedded_players),
     ("an Office file's parts read as an XML parser reads them", check_office_parts_as_xml),
+    ("a deck's and a Word file's video of YouTube's or Vimeo's", check_online_videos),
     ("a deck's videos and sounds in its PowerPoint file", check_pptx_media),
     ("a frame in each target, in a presentation and as a link", check_frames),
     ("a folder's pages shown in a browser (serve-html.py)", check_serve_html),

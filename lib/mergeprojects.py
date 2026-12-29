@@ -838,10 +838,15 @@ def merge(ours, theirs, base, dest, trust="onlysafe", active="allow", sandboxed=
                      "refuses:", *latextrust.finding_lines(refused),
                      "Take each out of THEIRS, or give --trust-latex yes where THEIRS "
                      "is a book you trust."]
-    if running and active == "refuse":
+    import activecontent
+    # What a build at refuse lists and keeps, a player of another site's,
+    # stops no merge either.
+    stops = [row for row in running or () if row[1] not in activecontent.NOTICES]
+    kept = [row for row in running or () if row[1] in activecontent.NOTICES]
+    if stops and active == "refuse":
         stopping += [f"{said['active']} refuses what THEIRS brings that can run in a "
                      "reader's browser or a document's reader, or can't be read to tell:",
-                     *_running_lines(running),
+                     *_running_lines(stops),
                      "Take each out of THEIRS, or give --active-content allow where "
                      "THEIRS is a book you trust."]
     if untold:
@@ -850,11 +855,14 @@ def merge(ours, theirs, base, dest, trust="onlysafe", active="allow", sandboxed=
                         "is a book you trust.")
     if stopping:
         raise Stop(projectpaths.lines(*stopping) + " Nothing was written.")
-    if running:
+    if kept:
+        notes.append("THEIRS brings what --active-content refuse and strip list and keep: "
+                     + "; ".join(line.strip() for line in _running_lines(kept, 6)))
+    if stops:
         notes.append("THEIRS brings what can run in a reader's browser or a document's reader, "
                      "or can't be read to tell, taken at --active-content allow, as an import "
                      "takes it: "
-                     + "; ".join(line.strip() for line in _running_lines(running, 6))
+                     + "; ".join(line.strip() for line in _running_lines(stops, 6))
                      + "; a build with --active-content refuse or strip keeps it from readers")
     if conflicts and any(p.split("/", 1)[0] == MERGE_FOLDER for p in plan):
         raise Stop(f"The merged project would hold a {MERGE_FOLDER}/ of its own, where the "

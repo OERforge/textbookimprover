@@ -354,7 +354,15 @@ def main():
               "out with --pages, or put them right in the other book. Nothing was imported.",
               file=sys.stderr)
         return 1
-    for rel, rows in made.active.items():
+    for rel, found in made.active.items():
+        rows = [row for row in found if row[0] not in activecontent.NOTICES]
+        kept = [row for row in found if row[0] in activecontent.NOTICES]
+        if kept:
+            print(f"NOTE: {shown(rel)} holds " + ", ".join(
+                f"{what} ({count})" for what, count, _ in kept)
+                + ", which --active-content refuse and strip list and keep.")
+        if not rows:
+            continue
         print(f"WARNING: {shown(rel)} {activecontent.holds([row[0] for row in rows])}: "
               + ", ".join(f"{what} ({count})" for what, count, _ in rows)
               + ". Build with --active-content refuse or strip to keep it from readers, or "

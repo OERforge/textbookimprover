@@ -156,15 +156,10 @@ PLAYED = {"mp4": ((".mp4", ".m4v", ".m4a", ".mov"), ".mp4", ".m4a"),
           "ogg": ((".ogv", ".ogg", ".oga", ".opus"), ".ogv", ".ogg"),
           "mp3": ((".mp3",), ".mp3", ".mp3"), "wav": ((".wav",), ".wav", ".wav"),
           "flac": ((".flac",), ".flac", ".flac")}
-# A video on one of the two sites whose player a page is given in a frame,
-# by the address PowerPoint keeps for an online video: only the site's own
-# id for it, Vimeo's key to an unlisted one, and where it starts are taken
-# from the address, so that a frame shows nothing else.
-YOUTUBE = re.compile(r"(?:https?:)?//(?:www\.|m\.)?(?:(youtube(?:-nocookie)?)\.com/"
-                     r"(?:embed/|v/|shorts/|watch\?(?:[^#\s]*&)?v=)|youtu\.be/)"
-                     r"([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])", re.I | re.A)
-VIMEO = re.compile(r"(?:https?:)?//(?:www\.)?(?:player\.vimeo\.com/video|vimeo\.com)/"
-                   r"([0-9]{1,12})(?![0-9])(?:/([0-9a-f]{6,20})(?![0-9a-f]))?", re.I)
+# What an online video's page and frame are given of its address, besides
+# the site's own id for it (players.YOUTUBE, players.VIMEO), so that a
+# frame shows nothing else: Vimeo's key to an unlisted one, written as a
+# query, and where it starts.
 VIMEO_KEY = re.compile(r"[?&]h=([0-9a-f]{6,20})(?![0-9a-f])", re.I)
 FROM_SECOND = re.compile(r"[?&](?:start|t)=([0-9]{1,6})(?![0-9])")
 FRAME_WIDTH = 560
@@ -1090,7 +1085,7 @@ class Reader:
         the video's own page; a link to any other web address, since a page
         that played it would have each reader's browser fetch it; and
         nothing for a file on its author's computer."""
-        youtube, vimeo = YOUTUBE.match(address), VIMEO.match(address)
+        youtube, vimeo = players.YOUTUBE.match(address), players.VIMEO.match(address)
         if youtube:
             start = FROM_SECOND.search(address)
             site = "www.youtube-nocookie.com" if "-" in (youtube[1] or "") else "www.youtube.com"
