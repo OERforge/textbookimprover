@@ -148,6 +148,6 @@ def not_played(blocks, target):
         return None
     names = list(dict.fromkeys(names))
     return (f"WARNING: the {target} target can't play a video or a sound: each is its "
-            "description there, its file's name where it has none, or a link where it's on "
-            "another server: " + ", ".join(names[:5])
+            "description there, its title or its file's name where it has none, or a link where "
+            "it's on another server: " + ", ".join(names[:5])
             + (f", and {len(names) - 5} more" if len(names) > 5 else "") + ".")

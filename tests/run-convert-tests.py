@@ -10945,7 +10945,8 @@ def case_players(work):
              re.findall(r".*(?:mp4|mp3).*", latex))
          and not glob.glob(os.path.join(place(work, "tex"), "**", "*.mp4"), recursive=True)
          and "WARNING: the tex target can't play a video or a sound: each is its description "
-         "there, its file's name where it has none, or a link where it's on another server: "
+         "there, its title or its file's name where it has none, or a link where it's on another "
+         "server: "
          "clip2.mp4, clip3.mp4, My clip.mp4, talk.mp3." in done.stderr or fail(done.stderr[-2500:])),
         ("skip: a PDF needs LuaLaTeX", lambda: True) if not pdf_too else
         ("a PDF is built, and has its description",

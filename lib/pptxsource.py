@@ -162,7 +162,7 @@ PLAYED = {"mp4": ((".mp4", ".m4v", ".m4a", ".mov"), ".mp4", ".m4a"),
 # from the address, so that a frame shows nothing else.
 YOUTUBE = re.compile(r"(?:https?:)?//(?:www\.|m\.)?(?:(youtube(?:-nocookie)?)\.com/"
                      r"(?:embed/|v/|shorts/|watch\?(?:[^#\s]*&)?v=)|youtu\.be/)"
-                     r"([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])", re.I)
+                     r"([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])", re.I | re.A)
 VIMEO = re.compile(r"(?:https?:)?//(?:www\.)?(?:player\.vimeo\.com/video|vimeo\.com)/"
                    r"([0-9]{1,12})(?![0-9])(?:/([0-9a-f]{6,20})(?![0-9a-f]))?", re.I)
 VIMEO_KEY = re.compile(r"[?&]h=([0-9a-f]{6,20})(?![0-9a-f])", re.I)
@@ -1022,11 +1022,14 @@ class Reader:
 
     def plays(self, slide):
         """{shape id: (whether it repeats, whether it's muted)} for each
-        video and sound a slide's timing says how to play."""
+        video and sound a slide's timing says how to play. The shape is the
+        node's own target: a condition the node starts or stops on, before
+        it, can name another. And looking for one anywhere below each node
+        took the square of a stranger's nested ones."""
         if slide.part not in self.playing:
             found = {}
             for node in slide.root.iter(q("p:cMediaNode")) if slide.root is not None else ():
-                target, times = node.find(".//" + q("p:spTgt")), node.find(q("p:cTn"))
+                target, times = node.find(q("p:tgtEl") + "/" + q("p:spTgt")), node.find(q("p:cTn"))
                 if target is not None:
                     found[target.get("spid")] = (
                         times is not None and times.get("repeatCount") == "indefinite",

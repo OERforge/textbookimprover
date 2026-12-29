@@ -27256,6 +27256,9 @@ def check_players():
     sound = read('<audio src="c.mp3">A bell.</audio>', "plain")[0]
     far = read('<video src="https://example.org/c.mp4">A <em>far</em> dot.</video>')[0], read(
         '<video src="https://example.org/c.mp4">A <em>far</em> dot.</video>', "markdown_strict")[0]
+    titled = [filtered(text, "target-blocks.lua", to="plain") for text in (
+        'See ![](c.mp4 "Supply curve") here.', 'See ![c.mp4](c.mp4 "Supply curve") here.',
+        'See ![A dot.](c.mp4 "Supply curve") here.', "See ![c.mp4](c.mp4) here.")]
     build_pdf = load(os.path.join(ROOT, "bin", "build-pdf.py"), "build_pdf_players")
     played = {"blocks": [{"t": "Para", "c": [image("a.mp4"), image("https://example.org/b.mp3")]}]}
     return rows + [
@@ -27315,6 +27318,10 @@ def check_players():
          and said["VIDEO: a dot."] == "VIDEO: a dot."
          and said["Videos of dots."] == "Video: Videos of dots." and said[""] == "Video: c.mp4"
          and sound == "Audio: A bell." or fail(repr(said) + sound)),
+        ("one with no description, or its file's name for one, is called by its title there, as "
+         "a page's player is",
+         lambda: titled == ["See Video: Supply curve here."] * 2 + [
+             "See Video: A dot. here.", "See Video: c.mp4 here."] or fail(repr(titled))),
         ("the word is the setting's, and none where that's empty",
          lambda: named_by == {"V\u00eddeo:": "V\u00eddeo: Uma curva.", "": "Uma curva.",
                               "Clip \u2014": "Clip \u2014 Uma curva.", "...": "... Uma curva.",

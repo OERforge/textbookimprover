@@ -522,8 +522,8 @@ def said_left(target, left):
     if not left:
         return None
     return (f"WARNING: {len(left)} video(s) or sound(s) aren't in the {target} target's files, "
-            "each its description there, its file's name where it has none, or a link where "
-            "it's on another server: " + ", ".join(f"{name} ({why})" for name, why in left[:5])
+            "each its description there, its title or its file's name where it has none, or a link "
+            "where it's on another server: " + ", ".join(f"{name} ({why})" for name, why in left[:5])
             + (f", and {len(left) - 5} more" if len(left) > 5 else "")
             + (". PowerPoint plays an .mp4, .m4v, .mov, or .webm video and an .mp3, .m4a, or "
                ".wav sound, which a player can name beside another kind"

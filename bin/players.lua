@@ -581,10 +581,12 @@ end
 -- a PowerPoint file, and in an EPUB for one on another server: its
 -- description after its label, a link to it where it has an address of its
 -- own, under the player's id, for the links to it. And the description
--- alone, as text.
+-- alone, as text. The description's own words where that's what it's
+-- called by (parts), and not where it's the file's name beside a title.
 function M.stand_in(img, links)
   local kind, label, sources = parts(img, links)
-  local text = M.labeled(kind, #img.caption > 0 and label ~= '' and img.caption
+  local described = label ~= '' and label == trimmed(pandoc.utils.stringify(img.caption))
+  local text = M.labeled(kind, described and img.caption
     or words(label ~= '' and label or name_of(img.src)))
   for _, source in ipairs(sources) do
     if is_remote(source.src) and plays(source.src) then

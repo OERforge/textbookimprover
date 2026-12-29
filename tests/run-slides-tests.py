@@ -5004,6 +5004,34 @@ def case_reader_media(work):
         and not any(name.startswith(".medium-") for name in os.listdir(held)), record.losses
 
 
+def case_media_timing(work):
+    """What a slide's timing says of how a video plays is read of the
+    shape it plays, and once however its nodes nest, which looking below
+    each for a shape cost the square of (a hundred thousand took most of a
+    minute). And an online video's id is of the letters a site gives one."""
+    import types
+
+    def played(inside):
+        root = ET.fromstring("<p:sld %s>%s</p:sld>" % (NS, inside))
+        return pptxsource.Reader.plays(types.SimpleNamespace(playing={}),
+                                       types.SimpleNamespace(part="slide", root=root))
+    target = '<p:tgtEl><p:spTgt spid="%s"/></p:tgtEl>'
+    found = played('<p:video><p:cMediaNode mute="1"><p:cTn repeatCount="indefinite"><p:stCondLst>'
+                   '<p:cond evt="onClick">' + target % 9 + '</p:cond></p:stCondLst></p:cTn>'
+                   + target % 4 + '</p:cMediaNode></p:video>')
+    yield "a video that starts when another shape is clicked repeats and is muted, and not that " \
+        "shape", found == {"4": (True, True)}, found
+    started = time.process_time()
+    nested = played('<p:cMediaNode>' * 60000 + target % 4 + '</p:cMediaNode>' * 60000)
+    took = time.process_time() - started
+    yield "sixty thousand nodes, one in another, are read once", \
+        nested == {"4": (False, False)} and took < 5, (nested, took)
+    ids = [bool(pptxsource.YOUTUBE.match("https://www.youtube.com/watch?v=" + video)) for video in (
+        "abcDEF_-123", "abcDEF_-12\u017f", "abcDEF_-12\u212a", "abcDEF_-1234")]
+    yield "a letter that only a match in any case takes for one of an id's makes none", \
+        ids == [True, False, False, False], ids
+
+
 def case_converting_media(work):
     """convert.py on a PowerPoint deck of videos and sounds: a page and a
     presentation play them, its Markdown names them, a PowerPoint file on
@@ -8529,6 +8557,7 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("a Two Content or Comparison slide read as columns", case_reader_columns),
          ("convert.py converting decks", case_converting),
          ("a deck's videos and sounds read", case_reader_media),
+         ("how a slide plays a video", case_media_timing),
          ("a deck's videos and sounds converted", case_converting_media),
          ("a deck checked that can't be converted", case_unconverted),
          ("convert.py converting decks, their math report", case_converting_math),
