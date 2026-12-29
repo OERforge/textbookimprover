@@ -12944,10 +12944,18 @@ def case_empty_rows(work):
     writes the row as {} too, so LaTeX, for which \\\\ before a matrix's end
     makes no row, sets it. From Pandoc 3.15, whose reader makes no row of a
     last row that's empty or holds only {}, every target writes it as {}{}
-    (target-blocks.lua), so a page keeps it too."""
+    (target-blocks.lua), so a page keeps it too. The filter goes by the
+    release it hears, so under the stand-in for 3.9 over 3.15 it goes 3.9's
+    way, which 3.15's reader loses the rows of: nothing a Pandoc does, and
+    not checked."""
     import importlib.util
     if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
         return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    if pandocversion.version() < (3, 15) <= pandocversion.engine():
+        print("  skip  the Pandoc under the stand-in for 3.9 is 3.15 or later, whose reader goes "
+              "another way than a filter told 3.9 writes for; a formula's empty last rows aren't "
+              "checked")
+        return []
     os.makedirs(work)
     with open(place(work, "bars.html"), "w", encoding="utf-8") as fh:
         fh.write(EMPTY_ROWS)

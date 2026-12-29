@@ -192,16 +192,18 @@ fi
 # check that hides the PATH's other programs from a run keeps a link to
 # the stand-in, which would find no other Pandoc there.
 stand_in () { head -c 512 "$1" 2>/dev/null | grep -qF "pandoc -- a stand-in for Pandoc 3.9"; }
-if [ -z "${PANDOC39_REAL:-}" ] && stand_in "$(command -v pandoc 2>/dev/null)"; then
-  IFS=: read -r -a folders <<< "$PATH"
-  for folder in "${folders[@]}"; do
-    candidate="${folder:-.}/pandoc"
-    if [ -f "$candidate" ] && [ -x "$candidate" ] && ! stand_in "$candidate"; then
-      PANDOC39_REAL="$(cd "${folder:-.}" && pwd)/pandoc"
-      export PANDOC39_REAL
-      break
-    fi
-  done
+if stand_in "$(command -v pandoc 2>/dev/null)"; then
+  if [ -z "${PANDOC39_REAL:-}" ]; then
+    IFS=: read -r -a folders <<< "$PATH"
+    for folder in "${folders[@]}"; do
+      candidate="${folder:-.}/pandoc"
+      if [ -f "$candidate" ] && [ -x "$candidate" ] && ! stand_in "$candidate"; then
+        PANDOC39_REAL="$(cd "${folder:-.}" && pwd)/pandoc"
+        export PANDOC39_REAL
+        break
+      fi
+    done
+  fi
   echo "Running as Pandoc 3.9 would, through tests/pandoc39/pandoc, which runs" \
        "${PANDOC39_REAL:-no other Pandoc: none is on the PATH}."
   # An import and a merge read the other book's pages with Pandoc in a
