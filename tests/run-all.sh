@@ -204,6 +204,15 @@ if [ -z "${PANDOC39_REAL:-}" ] && stand_in "$(command -v pandoc 2>/dev/null)"; t
   done
   echo "Running as Pandoc 3.9 would, through tests/pandoc39/pandoc, which runs" \
        "${PANDOC39_REAL:-no other Pandoc: none is on the PATH}."
+  # An import and a merge read the other book's pages with Pandoc in a
+  # sandbox that shows the system's folders and has none of this run's
+  # variables, so the Pandoc under the stand-in there is the system's.
+  standing="$(cd "$(dirname "$(command -v pandoc)")" && pwd)/pandoc"
+  if ! said="$(env -i PATH=/usr/bin:/bin LANG=C.UTF-8 "$standing" --version 2>&1)"; then
+    echo "NOTE: the checks of importing and merging pages will fail: they read a page with the" \
+         "system's own Pandoc (/usr/bin/pandoc) under the stand-in, which can't run it. It says:" \
+         "$(printf '%s\n' "$said" | tail -n 1)"
+  fi
 fi
 
 failures=0

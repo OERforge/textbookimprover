@@ -34583,8 +34583,9 @@ def check_run_all():
     count under them, and every line with --verbose; -j handed to
     the suites that take it, every suite run though one fails, the
     failed suite named with its FAIL line and a skip counted at the end;
-    in turn with -j 1, started as sh; and a -j that isn't a number
-    refused."""
+    in turn with -j 1, started as sh; under a stand-in for Pandoc 3.9,
+    a note where the system's own Pandoc can't be under it; and a -j
+    that isn't a number refused."""
     if shutil.which("bash") is None:
         return [("run-all.sh runs the suites side by side",
                  lambda: print("  skip  no bash to run run-all.sh with") or True)]
@@ -34681,6 +34682,25 @@ def check_run_all():
     wordy = run_all("bash", "-j", "3", "--verbose", STAND_IN_SLEEP="0.01",
                     STAND_IN_FAIL="run-epub-tests.py")[0]
     wordy_turn = run_all("bash", "-j1", "-v", STAND_IN_SLEEP="0.01")[0]
+    # Under a stand-in for Pandoc 3.9, one that the system's Pandoc can
+    # be under and one that says it can't.
+    under = {}
+    for told, code in (("pandoc 3.9", 0), ("an old one in /usr/bin", 1)):
+        folder = os.path.join(work, f"under-{code}")
+        os.mkdir(folder)
+        with open(os.path.join(folder, "pandoc"), "w") as fh:
+            fh.write("#!/bin/sh\n# pandoc -- a stand-in for Pandoc 3.9\n"
+                     "[ -z \"$STAND_IN_LOG\" ] || { echo \"pandoc 3.9\"; exit 0; }\n"
+                     f"echo \"{told}\"\nexit {code}\n")
+        os.chmod(os.path.join(folder, "pandoc"), 0o755)
+        path = os.pathsep.join([folder, os.path.join(work, "bin"), os.environ["PATH"]])
+        environ = {name: value for name, value in os.environ.items() if name != "PANDOC39_REAL"}
+        environ.update(PATH=path, STAND_IN_LOG=os.path.join(work, "log-under.jsonl"),
+                       STAND_IN_SLEEP="0.01", TEXTBOOKIMPROVER_VENV="")
+        environ.pop("OER_TEST_SLOTS", None)
+        under[code] = subprocess.run(
+            ["bash", os.path.join(work, "tests", "run-all.sh"), "-j", "3"], capture_output=True,
+            text=True, stdin=subprocess.DEVNULL, env=environ, cwd=work).stdout
     whole = [name for name in names if name not in cases]
     refused = subprocess.run(["bash", os.path.join(work, "tests", "run-all.sh"), "-j", "two"],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -34725,6 +34745,12 @@ def check_run_all():
                                                  "        what it got\n"
                                                  "2 passed, 1 failed, 0 skipped"})
     return [
+        ("under the stand-in for Pandoc 3.9 it says where the system's own Pandoc, which reads "
+         "an import's pages, can't be under it, and why, and nothing where it can",
+         lambda: "Running as Pandoc 3.9 would" in under[0] and "NOTE:" not in under[0]
+         and "NOTE: the checks of importing and merging pages will fail" in under[1]
+         and "It says: an old one in /usr/bin\n" in under[1]
+         or fail(under[0][:600] + under[1][:900])),
         ("run-all.sh lists every suite here, the ones that share the run's workers among "
          "their cases as the ones that do",
          lambda: names[0] == "run-portability-test.py"
