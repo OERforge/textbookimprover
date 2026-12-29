@@ -190,6 +190,16 @@ def typed_member(zf, source=False):
     return None
 
 
+# What expat raises of a part it can't read: that it isn't well-formed,
+# or that it names an encoding Python doesn't know (LookupError) or can't
+# read XML in, one of several bytes to a character (ValueError).
+UNREADABLE = (xml.parsers.expat.ExpatError, LookupError, ValueError)
+# How deep elements() reads one element in another: Office writes tens,
+# and expat keeps two hundred bytes for each left open, a gigabyte for a
+# part of 32 MB, 33 KB zipped (measured, 2026-12-29).
+MAX_DEPTH = 10000
+
+
 def ill_formed(data):
     """What expat says of data, a part's bytes or its pieces in turn (an
     iterable of bytes), where it isn't well-formed XML (a tag never
@@ -204,9 +214,56 @@ def ill_formed(data):
             for piece in data:
                 parser.Parse(piece, False)
             parser.Parse(b"", True)
-    except (xml.parsers.expat.ExpatError, LookupError) as exc:
-        return str(exc)     # LookupError, of an encoding Python doesn't know
+    except UNREADABLE as exc:
+        return str(exc)
     return None
+
+
+def elements(data, opened, text_of=()):
+    """Reads data, a part's bytes, as an XML parser does, whatever its
+    encoding, its quotes, a character reference in a value, or a prefix:
+    calls opened(name, attributes) for each element, its name lowercase
+    and without its prefix, its attributes [name, value, name, value] as
+    the part has them. Returns (texts, why): the text of each element
+    whose name is in text_of, comments out and CDATA in, and what a parser
+    says of a part that isn't well-formed XML, read up to there, or None;
+    one nested past MAX_DEPTH is read no further either. Namespaces aren't
+    resolved (ill_formed). A part that declares a document type isn't for
+    this: ask declares_type first."""
+    texts, held, depth = [], [], 0
+
+    def start(name, attributes):
+        nonlocal depth
+        depth += 1
+        if depth > MAX_DEPTH:
+            raise ValueError(f"elements nested more than {MAX_DEPTH} deep")
+        name = name.rsplit(":", 1)[-1].lower()
+        if name in text_of:
+            held.append([])
+        opened(name, attributes)
+
+    def end(name):
+        nonlocal depth
+        depth -= 1
+        if held and name.rsplit(":", 1)[-1].lower() in text_of:
+            texts.append("".join(held.pop()))
+
+    def words(text):
+        if held:
+            held[-1].append(text)
+    parser = xml.parsers.expat.ParserCreate()
+    parser.ordered_attributes = True
+    parser.buffer_text = True
+    parser.StartElementHandler, parser.EndElementHandler = start, end
+    if text_of:
+        parser.CharacterDataHandler = words
+    why = None
+    try:
+        parser.Parse(data, True)
+    except UNREADABLE as exc:
+        why = str(exc)
+    texts += ["".join(parts) for parts in held]
+    return texts, why
 
 
 def root_of(archive, name):

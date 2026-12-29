@@ -9,11 +9,16 @@ person can judge it before the book goes out.
   macro sheets, embedded objects and controls, relationships to files or
   addresses outside the file other than plain links (a template fetched
   as it opens, a frame, a subdocument), fields that fetch or run (DDE,
-  INCLUDETEXT, INCLUDEPICTURE), and PowerPoint actions that start a
-  program or a macro. A chart's own workbook, which Word and PowerPoint
-  keep among a file's embedded objects, is accepted.
+  INCLUDETEXT, INCLUDEPICTURE), PowerPoint actions that start a program
+  or a macro, and a part in another format that Word reads in (altChunk).
+  A chart's own workbook, which Word and PowerPoint keep among a file's
+  embedded objects, is accepted. Each part is read as an XML parser reads
+  it (xmltext.elements), so that what's found doesn't turn on how it's
+  written, and a relationship by its type as well as by where the part it
+  names is kept.
 - **OpenDocument files:** macros (Basic/, Scripts/), event listeners,
-  embedded objects other than a chart, and applets, plug-ins, and frames.
+  embedded objects other than a chart, and applets, plug-ins, and frames,
+  read as an XML parser reads them too.
 - **PDFs** (pikepdf): an action on opening other than going to a page,
   document and page actions, JavaScript, attached files, whether listed
   in its name tree or attached to the document, a page, a tag, or any
@@ -56,14 +61,17 @@ Each file is read with limits: no more than READ_LIMIT bytes of a page,
 a picture, or a zip's member, and a zip's members counted.
 """
 
+import contextlib
 import functools
 import os
+import posixpath
 import re
 import zipfile
 from html.parser import HTMLParser
 
 import bags
 import pdfsave
+import xmltext
 
 READ_LIMIT = 32 * 1024 * 1024
 MEMBERS_LIMIT = 20000
@@ -92,23 +100,43 @@ OLD_OFFICE = "an old binary Office file, which this check can't read"
 TOO_BIG = "too big to check"
 PART_TOO_BIG = "a part too big to check"
 MANY_MEMBERS = "too many members to check"
+PART_NOT_XML = "a part that isn't XML the check can read"
 PACKED_TOO_BIG = "compressed markup too big or broken to check"
 MARKUP_UNREAD = "markup that couldn't be read whole"
 
-REL = re.compile(rb"<Relationship\b[^>]*>")
-FIELD = re.compile(rb"<(?:[\w.-]+:)?instrText\b[^>]*>([^<]*)<|"
-                   rb"\b(?:[\w.-]+:)?instr\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
-FIELD_WORDS = (b"DDEAUTO", b"DDE", b"INCLUDETEXT", b"INCLUDEPICTURE", b"IMPORT")
+# A field's instruction in raw Office markup, which can be a piece no
+# parser would read (ooxml_fragment).
+FIELD = re.compile(r"<(?:[\w.-]+:)?instrText\b[^>]*>([^<]*)<|"
+                   r"\b(?:[\w.-]+:)?instr\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
+FIELD_WORDS = ("DDEAUTO", "DDE", "INCLUDETEXT", "INCLUDEPICTURE", "IMPORT")
 # A PowerPoint action that starts a program, a macro, or an embedded
 # object as a shape or a run is clicked or passed over (a:hlinkClick's or
 # a:hlinkHover's action); a jump to a slide or a show is a deck's own.
-PPT_ACTION = re.compile(rb"ppaction://(?:program|macro|ole)", re.I)
+PPT_ACTION = re.compile(r"ppaction://(?:program|macro|ole)", re.I)
 # What raw Office markup a page holds (a Markdown page's openxml block,
 # which Pandoc's Word and PowerPoint writers write as it is) can hold
 # that fetches or runs, besides a field: a DDE link, a part pulled in
 # whole, an embedded object or control.
-OOXML_EMBEDS = re.compile(rb"<(?:[\w.-]+:)?(ddeLink|altChunk|object|OLEObject|oleObj|control|"
-                          rb"embed|subDoc)\b", re.I)
+OOXML_EMBEDS = re.compile(r"<(?:[\w.-]+:)?(ddeLink|altChunk|object|OLEObject|oleObj|control|"
+                          r"embed|subDoc)\b", re.I)
+# What an Office file's part is by the type of the relationship that
+# names it, the last word of the type's address, wherever the part is
+# kept: Office goes by the relationship, and a part can have any name.
+ALT_CHUNK = "parts in another format that Word reads in (altChunk)"
+RELATED = {"vbaproject": "macros", "wordvbadata": "macros", "vbaprojectsignature": "macros",
+           "xlmacrosheet": "Excel 4 macro sheets", "xlintlmacrosheet": "Excel 4 macro sheets",
+           "control": "controls", "activexcontrolbinary": "controls", "ctrlprop": "controls",
+           "oleobject": "embedded objects", "package": "embedded objects",
+           "afchunk": ALT_CHUNK}
+# How an XML part that isn't named as one begins: a byte-order mark or
+# none, and a "<", in any of the encodings a parser knows by its start.
+PART_START = re.compile(rb"(?:\xef\xbb\xbf|\xff\xfe|\xfe\xff)?[\x00\s]*<")
+# What an OpenDocument file's elements can do, and what a click on a
+# slide's shape does that starts no program, macro, or object
+# (presentation:event-listener's action).
+ODF_ELEMENTS = {"applet": "applets", "plugin": "plug-ins", "floating-frame": "frames"}
+ODF_JUMPS = {"none", "previous-page", "next-page", "first-page", "last-page",
+             "last-visited-page", "show", "hide", "stop", "fade-out", "sound"}
 SCRIPT_SCHEMES = ("javascript:", "vbscript:", "livescript:", "data:text/html",
                   "data:application/xhtml", "data:image/svg+xml")
 URL_ATTRIBUTES = ("href", "xlink:href", "src", "action", "formaction", "data", "poster",
@@ -120,15 +148,16 @@ PDF_ACTIONS = ("/JavaScript", "/Launch", "/SubmitForm", "/ImportData", "/GoToR",
 PDF_ANNOTATIONS = ("/RichMedia", "/FileAttachment", "/Movie", "/Sound", "/3D", "/Screen")
 
 
-def _attr(tag, name):
-    m = re.search(name + rb'\s*=\s*"([^"]*)"', tag) or re.search(name + rb"\s*=\s*'([^']*)'", tag)
-    return m.group(1).decode("utf-8", "replace") if m else ""
+def _printable(text):
+    """text without what would show as nothing, or move a terminal's
+    cursor: a zip's member can have a line break in its name."""
+    return "".join(ch for ch in text if ch.isprintable())
 
 
 def _cut(address):
     """An address without its query, fragment, or user name: what the
     report says of where a relationship leads."""
-    text = "".join(ch for ch in address if ch.isprintable())
+    text = _printable(address)
     text = re.sub(r"^([a-zA-Z][\w+.-]*://)[^/@]*@", r"\1", text)
     return re.split(r"[?#]", text, maxsplit=1)[0][:200]
 
@@ -140,19 +169,16 @@ class _Finding(dict):
         if what in self:
             self[what][0] += 1
         else:
-            self[what] = [1, example]
+            self[what] = [1, _printable(example)]
 
     def rows(self, inside=""):
         return [(inside, what, count, example) for what, (count, example) in self.items()]
 
 
-def _field_words(data):
-    """The words of every field instruction in Office markup, upper case,
-    its character references read, the parts of one instruction split
-    across runs read both apart and together (Word joins them)."""
-    import html
-    parts = [html.unescape(next((g for g in m if g), b"").decode("utf-8", "replace"))
-             for m in FIELD.findall(data)]
+def _field_words(parts):
+    """The words of the field instructions in parts, upper case, the parts
+    of one instruction split across runs read both apart and together
+    (Word joins them)."""
     text = (" ".join(parts) + " " + "".join(parts)).upper()
     return set(re.findall(r"[A-Z]+", text))
 
@@ -166,6 +192,60 @@ def _read_member(archive, info):
     return bags.read_member(archive, info)
 
 
+def _part_starts(archive, info):
+    """Whether a zip's member begins as XML does, its first bytes read."""
+    with contextlib.closing(bags.member_pieces(archive, info)) as pieces:
+        return bool(PART_START.match(next(pieces, b"")))
+
+
+def _part(found, name, data, opened, text_of=()):
+    """xmltext.elements of one part of an Office or OpenDocument file, its
+    texts given back; a part that declares a document type, which neither
+    kind of file does and whose entities can hold what no tag shows, and
+    one named as XML that isn't well-formed, is added to found. An empty
+    part holds nothing."""
+    if xmltext.declares_type(data):
+        found.add(PART_NOT_XML, f"{name}, which declares a document type")
+        return []
+    texts, why = xmltext.elements(data, opened, text_of)
+    if why and data.strip() and name.lower().endswith((".xml", ".rels")):
+        found.add(PART_NOT_XML, name)
+    return texts
+
+
+def _own(attributes):
+    """{name: value} of an element's attributes (xmltext.elements), each
+    name as it's written: one with no prefix is the element's own, and
+    x:TargetMode another vocabulary's, not TargetMode again."""
+    pairs = iter(attributes)
+    return dict(zip(pairs, pairs))
+
+
+def _named(attributes, wanted):
+    """The values of an element's attributes of the name wanted under any
+    prefix, for a kind of file whose own are all under one: a prefix
+    isn't resolved, so each counts."""
+    pairs = iter(attributes)
+    return [value.strip() for name, value in zip(pairs, pairs)
+            if name.rsplit(":", 1)[-1] == wanted]
+
+
+def _related(folder, target):
+    """The name in the zip, lowercase, of the part a relationship's target
+    names from folder, the part's own that has the relationship."""
+    from urllib.parse import unquote
+    joined = posixpath.join("/" + folder, unquote(target).replace("\\", "/"))
+    return posixpath.normpath(joined).lstrip("/").lower()
+
+
+def _outside(found, kind, target):
+    """A relationship to something outside an Office file, by the last word
+    of its type."""
+    kind = re.sub(r"[^\w.-]", "", kind)[:60]
+    if kind != "hyperlink":
+        found.add(f"outside {kind}", _cut(target))
+
+
 def ooxml(path):
     """A Word, PowerPoint, or Excel file's active parts: [(inside, what,
     count, example)]."""
@@ -174,58 +254,94 @@ def ooxml(path):
         infos = archive.infolist()
         if len(infos) > MEMBERS_LIMIT:
             return [("", MANY_MEMBERS, len(infos), "")]
-        names = [i.filename for i in infos]
-        lower = [n.lower() for n in names]
-        for name, low in zip(names, lower):
-            if low.endswith(("vbaproject.bin", "vbadata.xml", "vbaprojectsignature.bin")):
-                found.add("macros", name)
-            elif "/macrosheets/" in low:
-                found.add("Excel 4 macro sheets", name)
-            elif "/activex/" in low or "/ctrlprops/" in low:
-                found.add("controls", name)
-        # A chart's workbook: an embedding a chart part's relationships
-        # name, which Word and PowerPoint keep for the chart's data.
-        charts = set()
-        for info, low in zip(infos, lower):
-            if "/charts/_rels/" in low and low.endswith(".rels"):
-                data = _read_member(archive, info) or b""
-                folder = os.path.dirname(os.path.dirname(info.filename))
-                for tag in REL.findall(data):
-                    target = _attr(tag, rb"Target")
-                    if b'TargetMode="External"' not in tag and target:
-                        charts.add(os.path.normpath(os.path.join(folder, target))
-                                   .replace(os.sep, "/").lower())
-        for name, low in zip(names, lower):
-            if "/embeddings/" in low and low not in charts:
-                found.add("embedded objects", name)
-        for info, low in zip(infos, lower):
-            if not low.endswith((".rels", ".xml")):
+        named = {}               # what: the parts that are, by their names
+
+        def add(what, name):
+            if name.lower() not in named.setdefault(what, set()):
+                named[what].add(name.lower())
+                found.add(what, name)
+        # Each relationship first: a chart's workbook, which Word and
+        # PowerPoint keep for its data, is a package in Excel's own format
+        # that a chart's relationships name, and no other part's do.
+        related, charts = [], set()
+        for info in infos:
+            low = info.filename.lower()
+            if not low.endswith(".rels"):
                 continue
             data = _read_member(archive, info)
             if data is None:
                 found.add(PART_TOO_BIG, info.filename)
                 continue
-            if low == "[content_types].xml":
-                if b"macroEnabled" in data or b"vbaProject" in data:
-                    found.add("macros", "declared in [Content_Types].xml")
+            folder = posixpath.dirname(posixpath.dirname(info.filename))
+
+            def relation(name, attributes, folder=folder, low=low):
+                if name != "relationship":
+                    return
+                values = _own(attributes)
+                kind = values.get("Type", "").strip().rsplit("/", 1)[-1]
+                target = values.get("Target", "")
+                if values.get("TargetMode", "").strip().lower() == "external":
+                    _outside(found, kind, target)
+                    return
+                part = _related(folder, target)
+                if "/charts/_rels/" in low and kind == "package" and part.endswith(".xlsx"):
+                    charts.add(part)
+                elif kind.lower() in RELATED:
+                    related.append((RELATED[kind.lower()], part))
+            _part(found, info.filename, data, relation)
+        for info in infos:
+            name, low = info.filename, info.filename.lower()
+            if low.endswith(("vbaproject.bin", "vbadata.xml", "vbaprojectsignature.bin")):
+                add("macros", name)
+            elif "/macrosheets/" in low:
+                add("Excel 4 macro sheets", name)
+            elif "/activex/" in low or "/ctrlprops/" in low:
+                add("controls", name)
+            elif "/embeddings/" in low and low not in charts:
+                add("embedded objects", name)
+        # An object another part names too is one, a chart's workbook or not.
+        for what, part in related:
+            add(what, part)
+        for info in infos:
+            name, low = info.filename, info.filename.lower()
+            # An SVG's a picture, stripped or refused as one (check_folder).
+            if low.endswith((".rels", ".svg")) or not (
+                    low.endswith(".xml") or _part_starts(archive, info)):
                 continue
-            if low.endswith(".rels"):
-                for tag in REL.findall(data):
-                    if b'TargetMode="External"' not in tag:
-                        continue
-                    kind = _attr(tag, rb"Type").rsplit("/", 1)[-1]
-                    if kind != "hyperlink":
-                        found.add(f"outside {kind}", _cut(_attr(tag, rb"Target")))
+            data = _read_member(archive, info)
+            if data is None:
+                found.add(PART_TOO_BIG, name)
                 continue
-            words = _field_words(data)
-            for word in FIELD_WORDS:
-                if word.decode() in words:
-                    found.add(f"field {word.decode()}", info.filename)
-            if b"<ddeLink" in data or b":ddeLink" in data:
-                found.add("DDE link", info.filename)
-            if PPT_ACTION.search(data):
-                found.add("actions that start a program or a macro", info.filename)
+            _office_part(found, name, data)
     return found.rows()
+
+
+def _office_part(found, name, data):
+    """What one XML part of an Office file holds, but its relationships."""
+    said, instructions = set(), []
+    types = name.lower() == "[content_types].xml"
+
+    def opened(element, attributes):
+        if element == "ddelink":
+            said.add("DDE link")
+        for at in range(1, len(attributes), 2):
+            value = attributes[at]
+            if "ppaction" in value.lower() and PPT_ACTION.search(value):
+                said.add("actions that start a program or a macro")
+            elif types and re.search("macroEnabled|vbaProject", value, re.I):
+                said.add("macros")
+            elif attributes[at - 1].rsplit(":", 1)[-1] == "instr":
+                instructions.append(value)
+    instructions += _part(found, name, data, opened, ("instrtext",))
+    words = _field_words(instructions)
+    for word in FIELD_WORDS:
+        if word in words:
+            found.add(f"field {word}", name)
+    for what in ("DDE link", "actions that start a program or a macro"):
+        if what in said:
+            found.add(what, name)
+    if "macros" in said:
+        found.add("macros", f"declared in {name}")
 
 
 def odf(path):
@@ -235,13 +351,17 @@ def odf(path):
         infos = archive.infolist()
         if len(infos) > MEMBERS_LIMIT:
             return [("", MANY_MEMBERS, len(infos), "")]
-        manifest = b""
+        charts = set()
+
+        def listed(element, attributes):
+            if element != "file-entry":
+                return
+            kinds, paths = _named(attributes, "media-type"), _named(attributes, "full-path")
+            if len(paths) == 1 and kinds and all("opendocument.chart" in k for k in kinds):
+                charts.add(paths[0].rstrip("/"))
         for info in infos:
             if info.filename == "META-INF/manifest.xml":
-                manifest = _read_member(archive, info) or b""
-        charts = {(_attr(tag, rb"manifest:full-path") or "").rstrip("/")
-                  for tag in re.findall(rb"<manifest:file-entry\b[^>]*>", manifest)
-                  if b"opendocument.chart" in tag}
+                _part(found, info.filename, _read_member(archive, info) or b"", listed)
         names = [i.filename for i in infos]
         # An object is a folder (Object 1/) or, an OLE object, a file
         # (Object 2); a chart is an object of its own kind, accepted.
@@ -257,22 +377,29 @@ def odf(path):
             if top in ("Basic", "Scripts") and not name.endswith("/") and not re.search(
                     r"/(?:script|dialog)-l[bc]\.xml$", name):
                 found.add("macros", name)
-            if not name.endswith(".xml") or top in charts:
+            if not name.endswith(".xml") or top in charts or name == "META-INF/manifest.xml":
                 continue
             data = _read_member(archive, info)
             if data is None:
                 found.add(PART_TOO_BIG, name)
                 continue
-            for _ in re.finditer(rb"<script:event-listener\b", data):
-                found.add("event listeners", name)
-            for element, what in ((rb"draw:applet", "applets"), (rb"draw:plugin", "plug-ins"),
-                                  (rb"draw:floating-frame", "frames")):
-                for _ in re.finditer(rb"<" + element + rb"\b", data):
+
+            def opened(element, attributes, name=name):
+                what = ODF_ELEMENTS.get(element)
+                if element == "event-listener":
+                    # A click on a slide's shape that leads to another
+                    # slide is a deck's own.
+                    actions = _named(attributes, "action")
+                    if not (actions and set(actions) <= ODF_JUMPS) \
+                            or _named(attributes, "language") or _named(attributes, "macro-name"):
+                        what = "event listeners"
+                elif element in ("object", "object-ole"):
+                    for href in _named(attributes, "href"):
+                        if re.match(r"[a-zA-Z][\w+.-]*:", href) or href.startswith(("/", "..")):
+                            found.add("outside objects", _cut(href))
+                if what:
                     found.add(what, name)
-            for tag in re.findall(rb"<draw:object(?:-ole)?\b[^>]*>", data):
-                href = _attr(tag, rb"xlink:href")
-                if re.match(r"[a-zA-Z][\w+.-]*:", href) or href.startswith(("/", "..")):
-                    found.add("outside objects", _cut(href))
+            _part(found, name, data, opened)
     return found.rows()
 
 
@@ -1832,15 +1959,17 @@ def ooxml_fragment(text):
     part pulled in, an embedded object or control (OOXML_EMBEDS), and a
     PowerPoint action that starts a program (PPT_ACTION). Such a block
     can't be cleaned as markup is, so the strip takes it out whole."""
-    data = text.encode("utf-8", "replace")
+    import html
+    text = xmltext.plain(text)
     found = _Finding()
-    words = _field_words(data)
+    words = _field_words([html.unescape(next((g for g in m if g), ""))
+                          for m in FIELD.findall(text)])
     for word in FIELD_WORDS:
-        if word.decode() in words:
-            found.add("raw Office markup that fetches or runs", f"field {word.decode()}")
-    for match in OOXML_EMBEDS.finditer(data):
-        found.add("raw Office markup that fetches or runs", match.group(1).decode())
-    if PPT_ACTION.search(data):
+        if word in words:
+            found.add("raw Office markup that fetches or runs", f"field {word}")
+    for match in OOXML_EMBEDS.finditer(text):
+        found.add("raw Office markup that fetches or runs", match.group(1))
+    if PPT_ACTION.search(html.unescape(text)):
         found.add("raw Office markup that fetches or runs", "an action that starts a program")
     return [(what, count, example) for _, what, count, example in found.rows()]
 
@@ -2193,7 +2322,7 @@ def unread(error):
 # Every finding that a file, or a part of it, wasn't read, but for unread's
 # "not read (...)", which names the error.
 UNREAD = frozenset((NO_PIKEPDF, ENCRYPTED, WEB_ARCHIVE, OLD_OFFICE, TOO_BIG, PART_TOO_BIG,
-                    MANY_MEMBERS, PACKED_TOO_BIG, MARKUP_UNREAD, UNREAD_ENCODING,
+                    PART_NOT_XML, MANY_MEMBERS, PACKED_TOO_BIG, MARKUP_UNREAD, UNREAD_ENCODING,
                     NO_BROWSER_PARSER))
 
 

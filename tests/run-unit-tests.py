@@ -27917,6 +27917,152 @@ def check_embedded_players():
     ]
 
 
+def check_office_parts_as_xml():
+    """lib/activecontent.py's reading of a Word file's, a deck's, and an
+    OpenDocument file's parts as an XML parser reads them
+    (xmltext.elements): an outside template found however its relationship
+    is written (single quotes, spaces about the =, a > in its address, a
+    character reference, a prefix, UTF-16), a field in a CDATA section,
+    split by a comment, in UTF-16, and in a part not named as XML, and an
+    action spelled with a reference; an object by its relationship where
+    its name says nothing, a part Word reads in, and an object a chart's
+    relationships name too; a chart's workbook accepted at a full path; a
+    part that isn't well-formed, declares a document type, or is nested
+    past reading a finding that says it isn't read, an empty one and a VML
+    drawing that isn't well-formed none; an OpenDocument file's listener
+    under another prefix, and a click that runs a program and one that
+    turns a slide told apart; an example's name without its line break;
+    raw Office markup's field in a CDATA section found; and a part of
+    three million elements read in time."""
+    import time
+    import zipfile
+    import activecontent
+    import xmltext
+    work = scratch("office-xml-")
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+    package = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+    def found(parts, name="a.docx"):
+        path = os.path.join(work, name)
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            for member, data in dict({"[Content_Types].xml": "<Types/>"}, **parts).items():
+                z.writestr(member, data)
+        return {what: (count, example)
+                for _inside, what, count, example in activecontent.check(path)}
+
+    def rels(*items):
+        return f'<Relationships xmlns="{package}">' + "".join(items) + "</Relationships>"
+
+    def rel(kind, target, more=""):
+        return f'<Relationship Id="r" Type="{office}{kind}" Target="{target}"{more}/>'
+    outside = rel("attachedTemplate", "https://example.org/t.dotx", ' TargetMode="External"')
+    written = {
+        "as Word writes it": rels(outside),
+        "in single quotes": rels(outside.replace('"', "'")),
+        "with spaces about each =": rels(outside.replace("=", " = ")),
+        "with a > in its address": rels(outside.replace("t.dotx", "t.dotx?a>b")),
+        "with a character reference": rels(outside.replace("External", "Extern&#97;l")),
+        "under a prefix": f'<r:Relationships xmlns:r="{package}">'
+        + outside.replace("<Rel", "<r:Rel") + "</r:Relationships>",
+        "in UTF-16": ('<?xml version="1.0" encoding="UTF-16"?>' + rels(outside)).encode("utf-16"),
+    }
+    templates = {how: found({"word/_rels/settings.xml.rels": part})
+                 for how, part in written.items()}
+
+    def field(text, name="word/document.xml", encoding="utf-8"):
+        return set(found({name: f"<w:p><w:instrText>{text}</w:instrText></w:p>".encode(encoding)}))
+    fields = [field("DDEAUTO x"), field("<![CDATA[DDEAUTO x]]>"), field("DDE<!-- -->AUTO x"),
+              field("DDEAUTO x", encoding="utf-16"), field("DDEAUTO x", "word/notes.bin")]
+    action = found({"ppt/slides/slide1.xml": '<p:sld><a:hlinkClick action="ppaction&#58;//'
+                                             'program"/></p:sld>'}, "a.pptx")
+    slide = {"ppt/slides/_rels/slide1.xml.rels": rels(rel("oleObject", "../media/thing.bin")),
+             "ppt/media/thing.bin": b"\x00dummy"}
+    hidden = found(slide, "a.pptx")
+    chunk = found({"word/_rels/document.xml.rels": rels(rel("aFChunk", "part.html")),
+                   "word/part.html": "<p>Words.<p>More."})
+    book = "/ppt/embeddings/Book.xlsx"
+    chart = {"ppt/charts/_rels/chart1.xml.rels": rels(rel("package", book)),
+             "ppt/embeddings/Book.xlsx": b"PK dummy"}
+    workbook = found(chart, "a.pptx")
+    both = found(dict(chart, **{"ppt/slides/_rels/slide1.xml.rels": rels(rel("package", book))}),
+                 "a.pptx")
+    others = [found({"ppt/charts/_rels/chart1.xml.rels": rels(rel(kind, "../embeddings/" + name)),
+                     "ppt/embeddings/" + name: b"dummy"}, "a.pptx")
+              for kind, name in (("package", "Book.xlsm"), ("oleObject", "oleObject1.bin"))]
+    not_xml = [found({"word/styles.xml": part}) for part in (
+        "<w:styles>", '<!DOCTYPE w [<!ENTITY a "b">]><w:styles/>',
+        "<a>" * (xmltext.MAX_DEPTH + 1) + "</a>" * (xmltext.MAX_DEPTH + 1),
+        '<?xml version="1.0" encoding="gb2312"?><w:styles/>')]
+    passed = found({"customXml/item1.xml": b"", "word/media/drawing.vml": "<xml><br></xml>",
+                    "word/media/a.svg": '<!DOCTYPE svg [<!ENTITY a "b">]><svg/>'})
+    script = "urn:oasis:names:tc:opendocument:xmlns:script:1.0"
+    listener = found({"content.xml": f'<d xmlns:s="{script}"><s:event-listener/></d>'}, "a.odt")
+    clicks = {action: found({"content.xml": '<d><presentation:event-listener presentation:action="'
+                                            f'{action}"/></d>'}, "a.odp")
+              for action in ("execute", "next-page")}
+    # An attribute of the same name under a prefix of no one's.
+    seconds = [
+        found({"word/_rels/settings.xml.rels": rels(outside.replace(
+            "/>", ' x:TargetMode="Internal" x:Type="hyperlink"/>'))}),
+        found({"content.xml": f'<d xmlns:s="{script}"><s:event-listener s:language="ooo:script" '
+                              'x:action="next-page"/></d>'}, "a.odt"),
+        found({"content.xml": '<d><draw:object xlink:href="https://example.org/o" x:href="./a"/>'
+                              '</d>'}, "a.odt"),
+        found({"META-INF/manifest.xml": '<m><m:file-entry m:full-path="Object 1/" x:media-type='
+                                        '"application/vnd.oasis.opendocument.chart" m:media-type='
+                                        '"application/vnd.sun.star.oleobject"/></m>',
+               "Object 1/content.xml": "<d/>"}, "a.odt")]
+    broken = found({"word/activeX/a\nb.bin": b"x"})
+    raw = activecontent.ooxml_fragment("<w:instrText><![CDATA[ DDEAUTO x ]]></w:instrText>")
+    shown = activecontent.ooxml_fragment("<w:t>&lt;w:instrText&gt; DDE &lt;/w:instrText&gt;</w:t>")
+    started = time.process_time()
+    many = found({"word/document.xml": "<w>" + "<a/>" * 3000000 + "</w>"})
+    took = time.process_time() - started
+    what = "outside attachedTemplate"
+    return [
+        ("an outside template is found " + ", ".join(written),
+         lambda: all(rows == {what: (1, "https://example.org/t.dotx")}
+                     for rows in templates.values()) or fail(repr(templates))),
+        ("a DDE field is found in a CDATA section, split by a comment, in UTF-16, and in a part "
+         "not named as XML", lambda: all(rows == {"field DDEAUTO"} for rows in fields)
+         or fail(repr(fields))),
+        ("an action spelled with a character reference is found",
+         lambda: list(action) == ["actions that start a program or a macro"]
+         or fail(repr(action))),
+        ("an object is found by its relationship, whatever its name, and a part Word reads in",
+         lambda: hidden == {"embedded objects": (1, "ppt/media/thing.bin")}
+         and chunk == {activecontent.ALT_CHUNK: (1, "word/part.html")}
+         or fail(repr((hidden, chunk)))),
+        ("a chart's workbook is accepted, named by its full path, but not where a slide holds "
+         "it as an object, nor one that isn't a plain Excel workbook",
+         lambda: workbook == {} and all(list(rows) == ["embedded objects"]
+                                        for rows in [both] + others)
+         or fail(repr((workbook, both, others)))),
+        ("a part that isn't well-formed, declares a document type, is nested past reading, or is "
+         "in an encoding that can't be read is said not to be read",
+         lambda: all(list(rows) == [activecontent.PART_NOT_XML] for rows in not_xml)
+         and activecontent.is_unread(activecontent.PART_NOT_XML) or fail(repr(not_xml))),
+        ("an empty part, a VML drawing that isn't well-formed, and an SVG picture are passed",
+         lambda: passed == {} or fail(repr(passed))),
+        ("an OpenDocument file's listener is found under another prefix, and a click that runs "
+         "a program, not one that turns the slide",
+         lambda: listener == {"event listeners": (1, "content.xml")}
+         and list(clicks["execute"]) == ["event listeners"] and clicks["next-page"] == {}
+         or fail(repr((listener, clicks)))),
+        ("a second attribute of the same name, under another prefix, hides none of them",
+         lambda: [list(rows) for rows in seconds] == [
+             [what], ["event listeners"], ["outside objects"], ["embedded objects"]]
+         or fail(repr(seconds))),
+        ("a part's name is shown without its line break",
+         lambda: broken == {"controls": (1, "word/activeX/ab.bin")} or fail(repr(broken))),
+        ("raw Office markup's field in a CDATA section is found, and one written out as text "
+         "isn't", lambda: [row[2] for row in raw] == ["field DDEAUTO"] and shown == []
+         or fail(repr((raw, shown)))),
+        ("three million elements are read in time",
+         lambda: many == {} and took < 30 or fail(f"{took:.1f} s, {many}")),
+    ]
+
+
 def check_frame_grants():
     """What a page gives another site (lib/activecontent.py's GRANTED,
     REFERRERS, and PINGS): a frame's allow beyond what YouTube's and
@@ -41069,6 +41215,7 @@ GROUPS = [
      check_built_pages),
     ("a video and a sound, read, written, and counted", check_players),
     ("a book's embedded player, kept under both options and listed", check_embedded_players),
+    ("an Office file's parts read as an XML parser reads them", check_office_parts_as_xml),
     ("a deck's videos and sounds in its PowerPoint file", check_pptx_media),
     ("a frame in each target, in a presentation and as a link", check_frames),
     ("a folder's pages shown in a browser (serve-html.py)", check_serve_html),
