@@ -110,10 +110,13 @@ def write_whole(out, path, data):
     """data, bytes, written to path in the project out through no link,
     under a name beside it first: this stopped while it writes leaves no
     half of a settings file or a sidecar, which would be kept as the
-    person's when the pages are adopted again."""
-    with projectpaths.open_below(out, path + ".new", "wb") as fh:
+    person's when the pages are adopted again. The name is one no person
+    gives a file, since what's there under it is written over: it's what
+    an adoption that was stopped left."""
+    beside = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.adopting")
+    with projectpaths.open_below(out, beside, "wb") as fh:
         fh.write(data)
-    os.replace(path + ".new", path)
+    os.replace(beside, path)
 
 
 def target_files(folder):

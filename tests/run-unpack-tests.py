@@ -1843,6 +1843,19 @@ def case_adopt_stopped(work):
         if os.path.isdir(source) and os.listdir(source) \
                 and not os.path.isfile(os.path.join(source, ".unpacking")):
             unmarked.append(number)
+    # Files of the person's own beside the two, and neither of the two.
+    shutil.rmtree(source)
+    mine = [settings + ".new", drafts + ".new"]
+    for path in (settings, drafts):
+        if os.path.exists(path):
+            os.remove(path)
+    for path in mine:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("mine\n")
+    beside = tool("adopt-pages.py", pages, "-o", top)
+    mine = [read(path) if os.path.exists(path) else None for path in mine]
+    others = sorted(name for folder in (top, os.path.dirname(drafts))
+                    for name in os.listdir(folder) if name.endswith(".adopting"))
     half = "src/book/ holds part of a book: adopt-pages.py was stopped while it wrote it."
     todo = ("Empty src/book/, the hidden file .unpacking in it too, and adopt the pages again "
             "with bin/adopt-pages.py.")
@@ -1889,6 +1902,11 @@ def case_adopt_stopped(work):
          "all, and the mark until the last is",
          lambda: numbers > 6 and halves == [] and unmarked == [] and None not in ends
          or fail(repr((numbers, halves, unmarked)))),
+        ("a project.yaml.new or a sidecar's of the person's own is left as it was, and nothing it "
+         "wrote under another name first is left",
+         lambda: beside.returncode == 0 and [read(path) for path in (settings, drafts)] == ends
+         and mine == ["mine\n"] * 2 and others == []
+         or fail(repr((beside.stderr[-300:], mine, others)))),
     ]
 
 
