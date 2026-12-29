@@ -1457,13 +1457,14 @@ url="#ost/api/ex/test-f2"/></para></problem></exercise></section>""")
         fh.write(BANK_RUNNER)
     script = os.path.join(ROOT, "util", "fetch-exercises.py")
 
-    def run(name, *args, answers="bank.json", cwd=None):
+    def run(name, *args, answers="bank.json", cwd=None, env=None):
         asked = os.path.join(work, name + "-asked.txt")
         open(asked, "w").close()
         done = subprocess.run(
             ["python3", os.path.join(work, "runner.py"), os.path.join(ROOT, "lib"), script,
              os.path.join(work, answers), asked, *args],
-            capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=cwd or work)
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=cwd or work,
+            env=dict(os.environ, **env or {}))
         with open(asked, encoding="utf-8") as fh:
             return done, fh.read().split()
 
@@ -1505,6 +1506,15 @@ url="#ost/api/ex/test-f2"/></para></problem></exercise></section>""")
                              os.path.join(cache, "images"))
     linked_at, elsewhere = linked_cache(work, "linked", "public")
     linked, linked_asked = run("linked", "--list", listing, "--exercises-cache", linked_at)
+    # A machine with the network, a list, and lxml alone: a PyYAML that
+    # isn't there stands before any that is.
+    os.makedirs(os.path.join(work, "without"))
+    with open(os.path.join(work, "without", "yaml.py"), "w", encoding="utf-8") as fh:
+        fh.write("raise ImportError(\"No module named 'yaml'\", name='yaml')\n")
+    alone, alone_asked = run(
+        "alone", "--list", listing, "--exercises-cache", os.path.join(work, "cache4"),
+        env={"PYTHONPATH": os.pathsep.join([os.path.join(work, "without")] + [
+            p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p])})
     # Past the stop, the bank's reader itself writes nothing through a link.
     from cnx.exercises import Bank
     bank_in = Bank(cache=linked_at, token="")
@@ -1554,6 +1564,9 @@ url="#ost/api/ex/test-f2"/></para></problem></exercise></section>""")
         ("a picture in the folder of pictures it's given, the cache's as the fetch step gives "
          "it, isn't fetched again",
          lambda: given.returncode == 0 and len(given_asked) == 2 and picture not in given_asked),
+        ("it needs lxml alone, not PyYAML",
+         lambda: alone.returncode == 0 and len(alone_asked) == 3
+         or print(alone.stderr[-900:], alone_asked)),
         ("a link in place of one of the cache's own folders ends it before the bank is asked, "
          "and the bank's reader, past that, writes nothing through it",
          lambda: linked.returncode == 1 and not linked_asked
@@ -2406,7 +2419,7 @@ url="#ost/api/ex/test-p2"/></para></problem></exercise></section>""")
                      for done, files in kinds.values()) or print(kinds)),
         ("a book that can't be put together is said, and the fetch fails",
          lambda: unread[0] == 1 and "couldn't be told" in unread[1]
-         and "None was fetched" in unread[1] and "Error(" not in unread[1] or print(unread)),
+         and "None was fetched" in unread[1] and "ValueError" not in unread[1] or print(unread)),
     ]
 
 

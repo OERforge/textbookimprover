@@ -71,7 +71,6 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
-import bankfetch  # noqa: E402
 import limits  # noqa: E402
 import projectpaths  # noqa: E402
 try:
@@ -236,7 +235,7 @@ def main():
           f"the cache is {bank.cache}")
 
     if not args.zip:
-        link = bankfetch.linked(bank.cache)
+        link = bank.linked()
         if link:
             sys.exit(link)
         step, asked = 200, 0

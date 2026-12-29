@@ -1472,6 +1472,25 @@ def linked_above(root, path, itself=False):
     return None
 
 
+def linked_cache(cache, folders):
+    """What to say where one of folders, those of the cache of OpenStax's
+    exercises that a fetch writes in, is a link, or is reached through
+    one, or None. A cache from someone else can hold one, and what's
+    fetched would go wherever it leads; and the unpacker in its sandbox,
+    shown the cache alone, would find nothing there. The cache's own
+    folder may be reached through one: that's the person's. Here, since
+    util/fetch-exercises.py has no PyYAML and lib/bankfetch.py no lxml."""
+    top = os.path.realpath(cache)
+    for folder in folders:
+        link = linked_above(top, os.path.join(top, folder), itself=True)
+        if link:
+            return (f"In the cache of OpenStax's exercises, {os.path.relpath(link, top)} is a "
+                    f"link (to {shown(os.readlink(link))[:200]}), and what's fetched isn't "
+                    "written through one, so nothing was fetched. Take the link out; to keep "
+                    "the cache elsewhere, make its whole folder a link, and nothing in it.")
+    return None
+
+
 def own_folder(root, path, itself=True, nothing="Nothing more was built."):
     """Stop where path, a place in the project that a run moves, writes,
     or deletes outside the sandbox, is reached through a link: the run

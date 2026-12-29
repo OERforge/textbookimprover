@@ -104,6 +104,7 @@ import fetchnet
 import filekinds
 import pandocversion
 import pandocrun
+import projectpaths
 
 from .cnxml import E, append_text, code_lines
 from .mathml import MATHML
@@ -250,6 +251,13 @@ class Bank:
         self.unreachable = set()
         self.pictures = pictures
         self.asked_apart = False        # the bank was asked before this (told)
+
+    def linked(self):
+        """What to say where a folder of the cache's that a fetch writes in
+        is a link, or None (projectpaths.linked_cache)."""
+        return projectpaths.linked_cache(
+            self.cache, [os.path.join(os.path.basename(self.root), kind)
+                         for _, kind in PREFIXES] + ["images"])
 
     def say(self, path):
         """What became of each exercise asked for, in a JSON file (told)."""
@@ -433,10 +441,11 @@ class Bank:
         """data at path, a file of the cache's. Not where a folder of the
         cache's own on the way there is a link, as a cache someone else
         made may have: the file would go wherever it leads."""
-        folder = os.path.relpath(os.path.dirname(path), self.cache)
-        link = filekinds.linked_folder(self.cache, folder)
+        top = os.path.realpath(self.cache)
+        link = projectpaths.linked_above(
+            top, os.path.join(top, os.path.relpath(path, self.cache)))
         if link:
-            raise OSError(errno.ELOOP, f"its folder {link} is a link")
+            raise OSError(errno.ELOOP, f"its folder {os.path.relpath(link, top)} is a link")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
         try:

@@ -65,7 +65,6 @@ import urllib.parse
 
 import fetching
 import fetchsettings
-import filekinds
 import oerconfig
 import projectarchive
 import projectpaths
@@ -112,19 +111,9 @@ def _answer(kind, code):
 
 def linked(kept):
     """What to say where one of the folders of the cache kept that a fetch
-    writes in is a link, or None. A cache from someone else can hold one,
-    and what's fetched would go wherever it leads; and the unpacker in its
-    sandbox, shown the cache alone, would find nothing there. The cache's
-    own folder may be reached through one: that's the person's."""
-    for folder in [os.path.join(_root(), kind) for kind in KINDS] + ["images"]:
-        link = filekinds.linked_folder(kept, folder)
-        if link:
-            leads = projectarchive.shown(os.readlink(os.path.join(kept, link)), 200)
-            return (f"In the cache of OpenStax's exercises, {link} is a link (to {leads}), and "
-                    "what's fetched isn't written through one, so nothing was fetched. Take "
-                    "the link out; to keep the cache elsewhere, make its whole folder a link, "
-                    "and nothing in it.")
-    return None
+    writes in is a link, or None (projectpaths.linked_cache)."""
+    return projectpaths.linked_cache(
+        kept, [os.path.join(_root(), kind) for kind in KINDS] + ["images"])
 
 
 def _is_book(folder):
@@ -256,6 +245,7 @@ def _take(fresh, kept, wanted, newer=()):
     network wrote, so a folder of it that's a link is passed over with
     what it leads to."""
     top, there, came, unkept = os.path.realpath(fresh), 0, 0, collections.OrderedDict()
+    cached = os.path.realpath(kept)
 
     def moved(below, dest, name):
         here = os.path.join(top, below)
@@ -264,9 +254,10 @@ def _take(fresh, kept, wanted, newer=()):
         if not (_readable(here) if below.endswith(".json") else _plain(here)):
             return False
         try:
-            link = filekinds.linked_folder(kept, os.path.dirname(below))
+            link = projectpaths.linked_above(cached, os.path.join(cached, below))
             if link:
-                raise OSError(errno.ELOOP, f"its folder {link} is a link")
+                raise OSError(errno.ELOOP,
+                              f"its folder {os.path.relpath(link, cached)} is a link")
             _copy(here, dest)
         except OSError as error:
             unkept.setdefault("it couldn't be kept in the cache: "
