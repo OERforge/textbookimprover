@@ -40,6 +40,9 @@ KERNEL_DATE = re.compile(r"\\edef\\fmtversion\s*\{(\d{4}-\d{2}-\d{2})\}")
 # one includes, listed under it, so it says nothing of its own.
 STATUS = {4: "compatible", 3: "partially compatible", 2: "currently incompatible",
           1: "never to be supported", 0: "unchecked"}
+# A class the list has under another name alone, that of a file that only
+# loads it: KOMA-Script's report class.
+LISTED_AS = {("scrreprt", "cls"): "scrreport"}
 PACKAGE = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[" + latexsource.OPTION + r"\])?\s*\{("
                      + latexsource.GROUP + r")\}")
 CLASS = re.compile(r"\\documentclass\s*(?:\[" + latexsource.OPTION + r"\])?\s*\{("
@@ -153,12 +156,16 @@ def check(base, master, say):
     for one in ([master] if isinstance(master, str) else master):
         loaded += [item for item in used(base, one) if item not in loaded]
     for name, ext in loaded:
-        code = statuses.get((name, ext))
+        code, listed = statuses.get((name, ext)), ""
+        if code is None and (name, ext) in LISTED_AS:
+            code = statuses.get((LISTED_AS[name, ext], ext))
+            listed = "" if code is None else f", listed as {LISTED_AS[name, ext]}"
         if code == 100 or code == 4:
             counts["compatible"] = counts.get("compatible", 0) + 1
             continue
         label = STATUS.get(code, "not in the list")
-        groups.setdefault(label, []).append(name + ("" if ext == "sty" else " (class)"))
+        groups.setdefault(label, []).append(
+            name + ("" if ext == "sty" else f" (class{listed})"))
         counts[label] = counts.get(label, 0) + 1
     if groups:
         order = ["never to be supported", "currently incompatible",

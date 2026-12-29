@@ -18905,7 +18905,7 @@ def check_unread_status_list():
     texts = {"read": entries,
              "renamed": entries.replace("@kernel@tagging@status", "@@_tagging_status:nnn"),
              "undated": ""}
-    results = {}
+    results, long_name = {}, {}
     base = work
     saved, saved_kernel = taggingstatus.installed, taggingstatus.kernel_date
     try:
@@ -18919,6 +18919,19 @@ def check_unread_status_list():
             counts = taggingstatus.check(base, "book.tex", said.append)
             results[name] = (counts, " ".join(said),
                              texremediate.shimmed_packages({"enumerate", "soul"}, base))
+        # KOMA-Script's report class, which the list has as scrreport.
+        with open(os.path.join(work, "src", "book", "book.tex"), "w") as fh:
+            fh.write("\\documentclass{scrreprt}\n\\begin{document}x\\end{document}\n")
+        for name, entry in (("long", "scrreport}{cls}{2"), ("both", "scrreport}{cls}{2}\n"
+                            "\\@kernel@tagging@status{scrreprt}{cls}{3"),
+                            ("neither", "scrreport}{sty}{2")):
+            path = os.path.join(work, name + ".ltx")
+            with open(path, "w") as fh:
+                fh.write("\\@kernel@tagging@status{" + entry + "}\n")
+            taggingstatus.installed = lambda _, path=path: path
+            said = []
+            long_name[name] = (taggingstatus.check(base, "book.tex", said.append),
+                               " ".join(said))
         taggingstatus.installed = lambda _: None
         none = texremediate.shimmed_packages({"enumerate", "soul"}, base)
     finally:
@@ -18931,6 +18944,14 @@ def check_unread_status_list():
          and results["read"][0] == {"compatible": 1, "currently incompatible": 1,
                                     "not in the list": 1}
          and "WARNING" not in results["read"][1]),
+        ("scrreprt has the rating the list gives scrreport, said so, unless the list has it "
+         "by its own name too, and a package of the name isn't the class",
+         lambda: [long_name[name][0] for name in ("long", "both", "neither")]
+         == [{"currently incompatible": 1}, {"partially compatible": 1}, {"not in the list": 1}]
+         and "currently incompatible: scrreprt (class, listed as scrreport)." in long_name["long"][1]
+         and "partially compatible: scrreprt (class)." in long_name["both"][1]
+         and "not in the list: scrreprt (class)." in long_name["neither"][1]
+         or print(long_name)),
         ("one whose entries can't be read is said to be unread, by its date, and nothing "
          "called not in the list",
          lambda: results["renamed"][0] is None
