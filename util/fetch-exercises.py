@@ -125,8 +125,11 @@ def listed(repositories, books):
             try:
                 _, body = assemble(repo, book)
             except Exception as exc:
+                # What the reader itself says of a file is a sentence; any
+                # other error's words want its name beside them.
+                why = str(exc) if type(exc) is ValueError else f"{type(exc).__name__}: {exc}"
                 print(f"{name}: {book.slug} couldn't be put together, so its exercises "
-                      f"aren't listed: {exc!r}", file=sys.stderr)
+                      f"aren't listed: {why}", file=sys.stderr)
                 failed.append(book.slug)
                 continue
             rows += [(name, book.slug, kind, code) for kind, code in wanted(body)]

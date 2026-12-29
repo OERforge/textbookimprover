@@ -270,11 +270,11 @@ def main():
         return 0
     try:
         book = repo.book(args.book)
+        book.collection         # read now, before anything's fetched or written
         if args.name_to:
             with open(args.name_to, "w", encoding="utf-8") as fh:
                 fh.write(book.slug)
             return 0
-        book.collection         # read now, before anything's written
     except LookupError as exc:
         # In a run nobody typed the command, so the words say where a
         # project names the book.

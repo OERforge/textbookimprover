@@ -2370,7 +2370,7 @@ url="#ost/api/ex/test-p2"/></para></problem></exercise></section>""")
                      for done, files in kinds.values()) or print(kinds)),
         ("a book that can't be put together is said, and the fetch fails",
          lambda: unread[0] == 1 and "couldn't be told" in unread[1]
-         and "None was fetched" in unread[1] or print(unread)),
+         and "None was fetched" in unread[1] and "Error(" not in unread[1] or print(unread)),
     ]
 
 
@@ -2558,6 +2558,11 @@ def case_by_hand_in_sandbox(work):
     held = os.path.join(work, "held")
     write(os.path.join(held, "src", "book", "page.md"), "# A page\n")
     occupied = by_hand_apart(stand_in, bank, repo, "-o", held, "--exercises-cache", never)
+    cut_short = os.path.join(work, "osbooks-cut")
+    shutil.copytree(repo, cut_short)
+    write(os.path.join(cut_short, "collections", "tiny.collection.xml"), "<col")
+    unreadable = [by_hand_apart(stand_in, bank, cut_short, "-o", os.path.join(work, "cut"),
+                                "--exercises-cache", never, *more) for more in ((), ("--offline",))]
     write(os.path.join(work, "a-file", "tiny-hand"), "")
     a_file = by_hand_apart(stand_in, bank, repo, "--exercises-cache", never,
                            cwd=os.path.join(work, "a-file"))
@@ -2634,6 +2639,13 @@ def case_by_hand_in_sandbox(work):
          and not os.path.exists(never)
          and one.returncode == 0 and os.path.isdir(os.path.join(work, "tiny-other", "src"))
          or print(unnamed.stderr, occupied.stderr, a_file.stderr, one.stderr)),
+        ("a book whose collection can't be read is said in the same line with --offline and "
+         "without, nothing fetched",
+         lambda: [done.returncode for done in unreadable] == [1, 1]
+         and len({done.stderr for done in unreadable}) == 1
+         and unreadable[0].stderr.startswith("collections/tiny.collection.xml can't be read (")
+         and "Fetching" not in unreadable[0].stdout and not os.path.exists(never)
+         or print([done.stderr for done in unreadable])),
         ("the name the unpacker inside gives is taken from a file of its own, no link and no "
          "pipe, and only a plain name is",
          lambda: name_of("tiny-hand") == "tiny-hand"
