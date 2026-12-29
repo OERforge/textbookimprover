@@ -158,7 +158,10 @@ CAPTIONED = ('<video src="a.mp4" controls><track kind="captions" src="a.vtt"></v
              '<video src="c.mp4" controls><track src="c.vtt"></video>'
              '<audio src="d.mp3" controls></audio>'
              '<video controls><source src="chapters.mp4"><source src="chapters.webm">'
-             '<track kind="chapters" src="e.vtt"></video><video controls></video>')
+             '<track kind="chapters" src="e.vtt"></video><video controls></video>'
+             '<video controls><track kind="subtitles" src="f.vtt"></video>'
+             '<video src="g.mp4" controls><track kind="subtitles" src="g.es.vtt">'
+             '<track kind="Captions" src="g.vtt"></video>')
 CAPTIONED_XHTML = ('<html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>P</title>'
                    '</head><body>' + re.sub(r"(<(?:track|source)[^>]*)>", r"\1/>", CAPTIONED)
                    .replace(" controls", ' controls="controls"') + '</body></html>')
@@ -351,14 +354,17 @@ def main():
              and findings_lib.CHECKS["media-autoplay"][1] == "note"
              and {f.check for f in played} == {"media-autoplay", "media-no-captions"}),
             ("a video with no captions is listed as a note, by its address or its first file's, "
-             "in HTML and in XHTML; not one with a <track> of captions or of subtitles, which "
-             "one with no kind is, and not a sound, whose words a page has as text",
+             "in HTML and in XHTML, and one with subtitles alone, which a <track> with no kind "
+             "is, says so; not one with captions, subtitles beside them or not, and not a sound, "
+             "whose words a page has as text",
              lambda: expect([f.detail for f in played if f.check == "media-no-captions"] == [
                  "clip.mp4", "loop.mp4", "still.mp4"], played)
              and [f.detail for f in captioned if f.check == "media-no-captions"]
-             == ["chapters.mp4", "<video>"]
+             == ["b.mp4 (subtitles alone)", "c.mp4 (subtitles alone)", "chapters.mp4",
+                 "<video>", "<video> (subtitles alone)"]
              and outputcheck.read_xhtml("p.xhtml", CAPTIONED_XHTML).uncaptioned
-             == ["chapters.mp4", ""]
+             == [("b.mp4", True), ("c.mp4", True), ("chapters.mp4", False), ("", False),
+                 ("", True)]
              and findings_lib.CHECKS["media-no-captions"][1] == "note"),
             ("and in XHTML too",
              lambda: played_xhtml == ["https://www.youtube.com/embed/a?autoplay=1",

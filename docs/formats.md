@@ -243,7 +243,7 @@ What each target has:
 
 A YouTube or Vimeo video is a frame, the `<iframe>` its site gives you to copy, with a `title` that says what it shows. It plays on a page and in a reveal.js presentation, where it's loaded when its slide is shown and gone when the slide is left, the video with it. An EPUB, a Word file, a PDF, LaTeX, and a PowerPoint file have a link to the video's own page, labeled as above. Its captions are the ones its site has.
 
-A run stops where a file it names isn't there, captions among them, as it does for a picture, and where one is on another server ([What a part reads](layout.md#what-a-part-reads)). A `<video>` or an `<audio>` with no closing tag beside it, or with no file a page can play (a `file:` or a script's address), is left out with a warning, and the words inside it kept. The output check lists a video with no captions as a note, `media-no-captions` ([Checking the output](checking.md)).
+A run stops where a file it names isn't there, captions among them, as it does for a picture, and where one is on another server ([What a part reads](layout.md#what-a-part-reads)). A `<video>` or an `<audio>` with no closing tag beside it, or with no file a page can play (a `file:` or a script's address), is left out with a warning, and the words inside it kept. The output check lists a video with no captions, subtitles alone among them, as a note, `media-no-captions` ([Checking the output](checking.md)).
 
 #### Seeing it play on your own computer
 

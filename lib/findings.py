@@ -135,7 +135,8 @@ CHECKS = OrderedDict([
                         "which may play sound before a reader can stop it, over a screen "
                         "reader's speech", "note", "WCAG 2.0 SC 1.4.2 (A)", "source")),
     ("media-no-captions", ("a video with no captions, which it needs if anything in it is "
-                           "said or heard", "note", "WCAG 2.0 SC 1.2.2 (A)", "source")),
+                           "said or heard; subtitles alone aren't captions", "note",
+                           "WCAG 2.0 SC 1.2.2 (A)", "source")),
     ("epub-manifest", ("the EPUB's manifest or spine is inconsistent",
                        "error", "EPUB 3.3", "tool")),
     ("epub-metadata", ("required EPUB metadata is missing", "error",
