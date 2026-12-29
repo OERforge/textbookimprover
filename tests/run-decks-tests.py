@@ -1662,7 +1662,7 @@ def case_credits_cut(work):
     def fail(message):
         raise AssertionError(message)
     no_pptx = too_old("PPTX_PANDOC", "a deck's PowerPoint file")
-    no_reveal = revealjs_ready()
+    no_reveal = revealjs_ready() or too_old("REVEALJS_PANDOC", "a deck's reveal.js presentation")
     config = ("defaults:\n  pages:\n    split_level: 2\ntargets:\n  copy:\n    format: source\n"
               "  pages:\n    format: html\n"
               + ("" if no_pptx else "  slides:\n    format: pptx\n")
@@ -6901,7 +6901,8 @@ def case_revealjs_left_open(work):
     naming it, and writes no presentation; strip takes the <xmp> out, and
     the presentation, read again as a browser reads it with its own
     scripts set aside, holds no handler. An <xmp> closed on its line and
-    a <noembed> around a paragraph build under refuse."""
+    a <noembed> around a paragraph build under refuse. With a Pandoc too
+    old for a presentation the first is checked alone."""
     problem = revealjs_ready()
     if problem:
         return [("a copy of reveal.js to build the presentations with: " + problem,
@@ -6920,11 +6921,12 @@ def case_revealjs_left_open(work):
     stripped = convert(stripped_dir, "--quick", "--active-content", "strip")
     present = place(stripped_dir, "present")
     page = read(place(present, "open.html")) if stripped.returncode == 0 else ""
+    unready = too_old("REVEALJS_PANDOC", "a deck's reveal.js presentation")
     closed_dir = folder(place(work, "closed"), REVEALJS, decks_given={
         "closed.md": "---\ntitle: Closed\n---\n\n# A Slide\n\nCode <xmp>a < b</xmp> here.\n\n"
                      "<noembed>\n\nWords for a browser that shows no embed.\n\n</noembed>\n"})
     closed = convert(closed_dir, "--quick", "--active-content", "refuse")
-    return [
+    checks = [
         ("refuse stops for the <xmp> left open, naming it, and writes no presentation",
          lambda: refused.returncode != 0 and "markup left open" in refused.stderr + refused.stdout
          and not os.path.exists(place(refused_dir, "present", "open.html"))
@@ -6939,6 +6941,10 @@ def case_revealjs_left_open(work):
          and os.path.exists(place(closed_dir, "present", "closed.html"))
          or said(closed.stdout[-600:] + closed.stderr[-600:])),
     ]
+    if unready:
+        print(f"  skip  {unready}; what's left in a presentation isn't checked")
+        return checks[:1]
+    return checks
 
 
 CASES = [("the pieces", case_pieces),
