@@ -77,6 +77,8 @@ ALLOWED = {
     ("CHANGELOG.md", "sanitise"),               # spellings to say what became
     ("CHANGELOG.md", "tokenise"),               # of them
     ("lib/people.py", "programmer"),       # a MARC relator's term, the LC's
+    ("lib/mediastrip.py", "licence"),       # a sound's tags as some
+    ("lib/mediastrip.py", "licenceurl"),    # programs name them
     ("tests/run-spelling-tests.py", None),  # this file names them all
 }
 

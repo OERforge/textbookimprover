@@ -281,9 +281,12 @@ class Project:
         place; nothing to do where it's built there."""
         return self._in()
 
-    def temp_dir(self, prefix="ti-", suffix=""):
-        """A new temporary folder, the caller's to delete."""
-        return mkdtemp(prefix=prefix, suffix=suffix)
+    def temp_dir(self, prefix="ti-", suffix="", beside=None):
+        """A new temporary folder, the caller's to delete; beside, a file
+        or folder whose disk it's made on, for what's too large for the
+        machine's own temporary folder."""
+        return mkdtemp(prefix=prefix, suffix=suffix,
+                       dir=os.path.dirname(beside) if beside else None)
 
     def temp_file(self, prefix="ti-", suffix="", beside=None, text=False):
         """A new temporary file, as tempfile.mkstemp gives it (an open

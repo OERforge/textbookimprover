@@ -269,7 +269,7 @@ From a server of any kind, a script in a page can read every file in the folder 
 
 #### What a video's file says about its people
 
-What a video's or a sound's file says about its people isn't taken out, as [a picture's is](configuration.md#what-a-pictures-file-says-about-its-people): a phone's video can say where it was made. That goes for a PowerPoint deck's videos and sounds too, whose files its page and its other outputs have as they were put in the deck. `ffprobe -show_entries format_tags clip.mp4` shows what one says, and `ffmpeg -i clip.mp4 -map_metadata -1 -c copy clean.mp4` writes a copy without it.
+A phone's video says where it was made, on which phone, and when. Each output's copy of a video or a sound loses that as [a picture's does](configuration.md#what-a-pictures-file-says-about-its-people), at `project.strip_metadata`, a PowerPoint deck's own among them, and keeps its title, its people, its license, its chapters, and its words; `metadata-stripped.csv` lists what went from each. The file in the book's sources isn't touched, unless you ask (`--strip-sources`). An AVI, a Windows Media, an AIFF, an AAC, or an MPEG file is left as it is, and the run says so. `ffprobe -show_entries format_tags clip.mp4` shows what a file says.
 
 ### EPUB
 

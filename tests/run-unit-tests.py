@@ -2284,6 +2284,683 @@ def check_activecontent():
     ]
 
 
+def media_file(body, extension, level="private", keep=(), name=None):
+    """(what's said, the bytes after, what's said a second time, the bytes
+    after that) of a video's or a sound's bytes stripped in a file."""
+    import mediastrip
+    path = os.path.join(scratch("media-"), "clip" + extension)
+    with open(path, "wb") as fh:
+        fh.write(body)
+    said = mediastrip.strip(path, level, keep, name)
+    with open(path, "rb") as fh:
+        after = fh.read()
+    again = mediastrip.strip(path, level, keep, name)
+    with open(path, "rb") as fh:
+        return said, after, again, fh.read()
+
+
+def mp4_box(kind, *parts):
+    body = b"".join(parts)
+    return struct.pack(">I", 8 + len(body)) + kind + body
+
+
+def mp4_table(kind, *numbers):
+    return mp4_box(kind, bytes(4), b"".join(struct.pack(">I", n) for n in numbers))
+
+
+DATED = struct.pack(">II", 3900000000, 3900000001)
+
+
+def mp4_track(number, handler, form, runs, *more, size=20):
+    """A trak of one sample in each run, dated and named by a program."""
+    entry = bytes(6) + b"\0\1"
+    if handler == b"vide":
+        entry += bytes(4) + b"DmyV" + bytes(26) + b"\x0dDUMMY-ENCODER".ljust(32, b"\0") + bytes(4)
+    media = mp4_box(
+        b"mdia", mp4_box(b"mdhd", bytes(4), DATED, bytes(12)),
+        mp4_box(b"hdlr", bytes(8), handler, bytes(12), b"DUMMY-HANDLER\0"),
+        mp4_box(b"minf", mp4_box(b"nmhd", bytes(4)),
+                mp4_box(b"dinf", mp4_box(b"dref", bytes(4), struct.pack(">I", 1), mp4_box(
+                    b"alis", b"\0\0\0\1", b"/Users/DUMMY-PERSON/old.mov"))),
+                mp4_box(b"stbl", mp4_box(b"stsd", bytes(4), struct.pack(">I", 1),
+                                         mp4_box(form, entry)),
+                        mp4_table(b"stsc", 1, 1, 1, 1), mp4_table(b"stsz", size, len(runs)),
+                        mp4_table(b"stco", len(runs), *runs))))
+    return mp4_box(b"trak", mp4_box(b"tkhd", bytes(4), DATED, struct.pack(">I", number),
+                                    bytes(68)), media, *more)
+
+
+def mp4_file(words=b"\0\x12The dot turns left", readings=b"GPS 39.4300 -77.8000", over=0):
+    """An MP4 as a camera and an editor leave one: a video and its words,
+    a track of positions between their samples, tags of three kinds, a
+    program's own box, what was in unused room, and bytes past the end."""
+    samples = [(b"PICTURE-SAMPLE-%d...." % n).ljust(20, b".") for n in range(3)]
+    parts = [samples[0], readings, samples[1], readings, samples[2], words.ljust(20, b"\0"),
+             words.ljust(20, b"\0")]
+    head = mp4_box(b"ftyp", b"isom", bytes(4)) + mp4_box(b"free", b"DUMMY-OLD-EDIT", bytes(9))
+    at = [len(head) + 8 + 20 * index for index in range(len(parts))]
+    named = mp4_box(b"udta", mp4_box(b"name", b"Main"))
+    keys = (b"com.apple.quicktime.title", b"com.apple.quicktime.location.ISO6709",
+            b"com.apple.quicktime.make", b"com.apple.quicktime.model",
+            b"com.apple.quicktime.software", b"com.apple.quicktime.copyright")
+    listed = mp4_box(
+        b"meta", mp4_box(b"hdlr", bytes(8), b"mdta", bytes(13)),
+        mp4_box(b"keys", struct.pack(">II", 0, len(keys)), b"".join(
+            struct.pack(">I", 8 + len(key)) + b"mdta" + key for key in keys)),
+        mp4_box(b"ilst", *(mp4_box(struct.pack(">I", n + 1), mp4_box(
+            b"data", struct.pack(">II", 1, 0), value)) for n, value in enumerate(
+                (b"A dot turns", b"+39.43-077.80/", b"DummyMake", b"DummyPhone", b"DummyOS",
+                 b"CC BY 4.0 Ann Lee")))))
+    text = lambda kind, value: mp4_box(  # noqa: E731
+        kind, struct.pack(">HH", len(value), 0), value)
+    tags = mp4_box(b"udta", text(b"\xa9nam", b"A dot turns"), text(b"\xa9xyz", b"+39.43-077.80/"),
+                   text(b"\xa9cmt", b"DUMMY-COMMENT"), text(b"\xa9ART", b"Ann Lee"),
+                   mp4_box(b"free", b"DUMMY-ROOM"), text(b"zzzz", b"DUMMY-UNKNOWN"), bytes(4))
+    movie = mp4_box(
+        b"moov", mp4_box(b"mvhd", bytes(4), DATED, bytes(88)),
+        mp4_track(1, b"vide", b"avc1", at[0:5:2], named, mp4_box(
+            b"tref", mp4_box(b"cdsc", struct.pack(">I", 3)))),
+        mp4_track(2, b"text", b"tx3g", at[5:]),
+        mp4_track(3, b"meta", b"gpmd", [at[1] - over, at[3]]), listed, tags)
+    whole = head + mp4_box(b"mdat", *parts) + movie + mp4_box(b"uuid", b"DUMMY-PROGRAM-ID",
+                                                              b"DUMMY-DATA")
+    return whole, whole + b"\7DUMMY-TRAILER of a camera's own"
+
+
+def check_media_mp4():
+    """lib/mediastrip.py, an MP4's and a QuickTime file's: what private,
+    bare, keep_metadata, and report take out and leave, where it was, the
+    pictures the same bytes in the same places; a camera's track of
+    readings taken out with its samples, but where they lie over another
+    track's; and a drone's positions, in a subtitle, told from words."""
+    import metastrip
+    import players
+    import mediastrip
+    whole, trailed = mp4_file()
+    media = whole[whole.index(b"PICTURE-SAMPLE-0") - 8:whole.index(b"moov") - 4]
+    said, after, again, twice = media_file(trailed, ".mp4")
+    bare_said, bare, bare_again, bare_twice = media_file(trailed, ".mov", "bare")
+    report_said, report, _, _ = media_file(trailed, ".mp4", "report")
+    _, kept, kept_again, _ = media_file(whole, ".mp4", "private", ["gps", "Make"])
+    over_said, over, _, _ = media_file(mp4_file(over=12)[0], ".mp4")
+    out_said, out, _, _ = media_file(mp4_file(over=60)[0], ".mp4")
+    drone = b"\0\x11GPS (39.43,-77.8)"
+    drone_said, droned, _, _ = media_file(mp4_file(words=drone)[0], ".mp4")
+    twice_listed = mp4_box(b"ftyp", b"M4A ", bytes(4)) + mp4_box(
+        b"moov", mp4_track(1, b"soun", b"mp4a", [24]), mp4_box(
+            b"meta", bytes(4), mp4_box(b"hdlr", bytes(8), b"mdir", bytes(13)),
+            mp4_box(b"ilst", mp4_box(b"\xa9cmt", b"DUMMY-COMMENT")),
+            mp4_box(b"ilst", mp4_box(b"\xa9nam", b"dot"))))
+    lists_said, lists, _, _ = media_file(twice_listed, ".m4a")
+    twins = whole.replace(struct.pack(">I", 3) + bytes(68), struct.pack(">I", 1) + bytes(68), 1)
+    twins_said, _, _, _ = media_file(twins, ".mp4")
+    personal = (b"DUMMY-", b"GPS 39.43", b"+39.43", b"DummyMake", b"DummyPhone", b"DummyOS",
+                DATED[:4], DATED[4:], b"gpmd", b"DmyV")
+    words = (b"A dot turns", b"Ann Lee", b"CC BY 4.0", b"The dot turns left", b"Main")
+
+    def at_place(data):
+        """The video's samples and its table of where they are, as before."""
+        return all(data[whole.index(sample):whole.index(sample) + 20].startswith(sample)
+                   for sample in (b"PICTURE-SAMPLE-0", b"PICTURE-SAMPLE-1", b"PICTURE-SAMPLE-2"))
+    names = (*players.KINDS, ".mpg4", ".mpega", ".mp4a", ".3gpp")
+    return [
+        ("at private an MP4 loses its place, device, program, dates, comment, a program's own "
+         "box, its earlier file's path, and what was in unused room, and nothing it keeps",
+         lambda: not any(word in after for word in personal)
+         and all(word in after for word in words) or fail(repr(
+             ([w for w in personal if w in after], [w for w in words if w not in after])))),
+        ("and every byte that stays is where it was: the length is the same but for what "
+         "followed the file's end, and the pictures and the words' samples are",
+         lambda: len(after) == len(whole) and at_place(after)
+         and after.count(b"The dot turns left") == 2 or fail(repr((len(whole), len(after))))),
+        ("a camera's track of readings goes with its samples, which are zeros, and the video's "
+         "reference to it, and each thing that went is said once",
+         lambda: after.count(b"trak") == 2 and b"tref" not in after
+         and after[whole.index(b"GPS 39.4300"):][:20] == bytes(20)
+         and "MP4 metadata track gpmd, a camera's or a program's readings" in said
+         and len(said) == len(set(said)) and "MP4 com.apple.quicktime.make (device)" in said
+         and "MP4 \u00a9xyz (location)" in said and "32 bytes after the file's end" in said
+         or fail(repr(said))),
+        ("a second strip finds nothing and changes nothing, at private and at bare",
+         lambda: (again, twice, bare_again, bare_twice) == ([], after, [], bare)
+         or fail(repr((again, bare_again)))),
+        ("bare leaves the tracks alone, their tags and names gone",
+         lambda: not any(word in bare for word in personal + (b"A dot turns", b"Ann Lee",
+                                                              b"CC BY 4.0", b"Main"))
+         and at_place(bare) and bare.count(b"trak") == 2 and len(bare_said) > len(said)
+         or fail(repr(bare_said))),
+        ("report says what private takes out, and changes nothing",
+         lambda: report == trailed and report_said == said or fail(repr(report_said))),
+        ("keep_metadata's gps keeps the place and the track of readings, and Make by name the "
+         "maker, not the model, the program, or the dates",
+         lambda: all(word in kept for word in (b"GPS 39.43", b"+39.43", b"DummyMake", b"gpmd"))
+         and not any(word in kept for word in (b"DummyPhone", b"DummyOS", DATED[:4], b"DUMMY-"))
+         and kept_again == [] or fail(repr(kept_again))),
+        ("readings whose samples lie over the video's stay, with the video whole, and are said "
+         "to, and so do those that lie outside the media, and in a file two of whose tracks have "
+         "one number",
+         lambda: at_place(over) and b"gpmd" in over and at_place(out) and b"gpmd" in out
+         and any("outside the file's media" in what for what in out_said)
+         and [what for what in over_said if isinstance(what, metastrip.Left)] == [
+             "MP4 metadata track gpmd, a camera's or a program's readings left as it is (its "
+             "samples lie over another track's)"]
+         and any(isinstance(what, metastrip.Left) and "one number" in what for what in twins_said)
+         or fail(repr((over_said, twins_said)))),
+        ("a subtitle track that's a drone's position for each second goes, and one of words "
+         "stays",
+         lambda: b"GPS (39" not in droned and droned.count(b"trak") == 1
+         and "MP4 subtitle track of the camera's position (location)" in drone_said
+         or fail(repr(drone_said))),
+        ("a file with two lists of tags in one box has both taken out whole",
+         lambda: b"DUMMY" not in lists and b"dot" not in lists and b"ilst" not in lists
+         and lists_said[0] == "MP4 meta (unreadable, taken out whole)" or fail(repr(lists_said))),
+        ("every kind of video and sound a page plays is read, by the names Pandoc gives them in "
+         "an EPUB too",
+         lambda: all(name in mediastrip.EXTENSIONS for name in names)
+         or fail(repr([name for name in names if name not in mediastrip.EXTENSIONS]))),
+        ("the samples it's given are in the same run of the file",
+         lambda: after[whole.index(media) + 8:][:16] == b"PICTURE-SAMPLE-0"),
+    ]
+
+
+def ebml(name, *parts, open_=False):
+    """A Matroska element, its length in eight bytes, or not given."""
+    body = b"".join(parts)
+    return bytes.fromhex(name) + (b"\1" + b"\xff" * 7 if open_
+                                  else (1 << 56 | len(body)).to_bytes(8, "big")) + body
+
+
+def check_media_webm():
+    """lib/mediastrip.py, a WebM's and a Matroska file's: its tags, dates,
+    programs, and attached files made unused room where they were, the
+    list of its parts and its checksums with them, a font its subtitles
+    are drawn in kept; and a browser's recording, whose parts give no
+    length."""
+    tag = lambda name, value, *more: ebml(  # noqa: E731
+        "67C8", ebml("45A3", name), ebml("4487", value), *more)
+    info = ebml("1549A966", ebml("BF", b"\1\2\3\4"), ebml("2AD7B1", b"\x0f\x42\x40"),
+                ebml("7BA9", b"A dot turns"), ebml("4461", b"\1\2\3\4\5\6\7\7"),
+                ebml("7384", b"/home/DUMMY-PERSON/dot.webm"), ebml("73A4", b"DUMMY-RANDOM-UID"),
+                ebml("4D80", b"DUMMY-MUXER"), ebml("5741", b"DUMMY-WRITER"))
+    tracks = ebml("1654AE6B", ebml("AE", ebml("83", b"\1"), ebml("536E", b"Main"),
+                                   ebml("258688", b"DUMMY-CODEC"), ebml("86", b"V_VP9")))
+    cluster = ebml("1F43B675", ebml("E7", b"\0"), ebml("A3", b"PICTURE-SAMPLES"))
+    cover = ebml("61A7", ebml("466E", b"DUMMY-COVER.jpg"), ebml("4660", b"image/jpeg"),
+                 ebml("465C", b"DUMMY-PICTURE"))
+    font = ebml("61A7", ebml("466E", b"words.ttf"), ebml("4660", b"font/ttf"),
+                ebml("465C", b"FONT-DATA"))
+    tags = ebml("1254C367", ebml("BF", b"\1\2\3\4"),
+                ebml("7373", ebml("63C0"), tag(b"ARTIST", b"Ann Lee", tag(b"EMAIL", b"DUMMY-MAIL")),
+                     tag(b"LICENSE", b"CC BY 4.0"), tag(b"COMMENT", b"DUMMY-WORDS"),
+                     tag(b"COM.APPLE.QUICKTIME.LOCATION.ISO6709", b"+39.43-077.80/"),
+                     tag(b"DATE_RECORDED", b"DUMMY-DATE"), tag(b"ALPHA_MODE", b"1")))
+    private = ebml("1254C367", ebml("7373", ebml("63C0"), tag(b"MODEL", b"DummyPhone")))
+
+    def whole(attached, last, open_=False, before=()):
+        """A file whose list of parts names the last two."""
+        seek = lambda name, at: ebml(  # noqa: E731
+            "4DBB", ebml("53AB", bytes.fromhex(name)), ebml("53AC", at.to_bytes(8, "big")))
+        length = len(ebml("114D9B74", seek("1941A469", 0), seek("1254C367", 0)))
+        body = b"".join((*before, info, tracks, cluster))
+        first = length + len(body)
+        return ebml("1A45DFA3", ebml("4282", b"webm")) + ebml(
+            "18538067", ebml("114D9B74", seek("1941A469", first),
+                             seek("1254C367", first + len(attached))),
+            body, attached, last, open_=open_)
+    file = whole(ebml("1941A469", cover, font), tags)
+    said, after, again, twice = media_file(file, ".webm")
+    _, bare, _, _ = media_file(file, ".mkv", "bare")
+    emptied_said, emptied, emptied_again, _ = media_file(
+        whole(ebml("1941A469", cover), private), ".webm")
+    _, dated, _, _ = media_file(file, ".webm", "private", ["timestamps", "software"])
+    # A browser's recording: the segment and each cluster end where the
+    # next part begins, with tags after them.
+    recorded = ebml("1A45DFA3") + ebml(
+        "18538067", info, tracks, ebml("1F43B675", ebml("A3", b"PICTURE-SAMPLES"), open_=True),
+        ebml("1F43B675", ebml("A3", b"PICTURE-SAMPLES"), open_=True), private, open_=True)
+    recorded_said, streamed, _, _ = media_file(recorded, ".webm")
+    personal = (b"DUMMY-", b"+39.43", b"DummyPhone", b"\1\2\3\4\5\6\7\7")
+    words = (b"A dot turns", b"Ann Lee", b"CC BY 4.0", b"Main", b"FONT-DATA", b"ALPHA_MODE",
+             b"PICTURE-SAMPLES")
+    return [
+        ("a WebM loses its date, place, programs, comment, its file's name and number, a tag "
+         "within a tag, and a cover, and keeps its title, person, license, track's name, a "
+         "font, and what says it's transparent",
+         lambda: not any(word in after for word in personal)
+         and all(word in after for word in words) or fail(repr(
+             ([w for w in personal if w in after], [w for w in words if w not in after], said)))),
+        ("nothing in it moves: every part that stays is where it was, and the length is the same",
+         lambda: len(after) == len(file)
+         and all(after.index(word) == file.index(word) for word in words)
+         or fail(repr((len(file), len(after))))),
+        ("the checksum of a part something went from is unused room, and that of none is left "
+         "wrong",
+         lambda: b"\xbf\x01" not in after and file.count(b"\xbf\x01") == 2 or fail(repr(after))),
+        ("a second strip finds nothing",
+         lambda: again == [] and twice == after or fail(repr(again))),
+        ("bare keeps the font and what playing it needs",
+         lambda: b"FONT-DATA" in bare and b"ALPHA_MODE" in bare
+         and not any(word in bare for word in (b"A dot turns", b"Ann Lee", b"Main", b"DUMMY-"))
+         or fail(repr(bare))),
+        ("a part left with nothing is unused room whole, and the list of parts doesn't name it",
+         lambda: b"\x12\x54\xc3\x67" not in emptied and b"\x19\x41\xa4\x69" not in emptied
+         and b"\x4d\xbb" not in emptied and emptied_again == []
+         and "WebM MODEL (device)" in emptied_said or fail(repr((emptied_said, emptied)))),
+        ("keep_metadata's timestamps and software keep the dates and the programs",
+         lambda: all(word in dated for word in (b"DUMMY-DATE", b"DUMMY-MUXER", b"DUMMY-CODEC",
+                                                b"\1\2\3\4\5\6\7\7"))
+         and b"DUMMY-WORDS" not in dated or fail(repr(dated))),
+        ("a browser's recording, whose parts give no length, is read to its end",
+         lambda: len(streamed) == len(recorded) and streamed.count(b"PICTURE-SAMPLES") == 2
+         and not any(word in streamed for word in personal)
+         and "WebM MODEL (device)" in recorded_said or fail(repr(recorded_said))),
+    ]
+
+
+def ogg_pages(packets, serial=b"dumb", most=255):
+    """An Ogg stream of the packets, each from a page of its own on, no
+    page of more than most pieces of 255 bytes, with its checksums made
+    the slow way."""
+    def checksum(page):
+        value = 0
+        for byte in page:
+            value ^= byte << 24
+            for _bit in range(8):
+                value = (value << 1 ^ (0x04C11DB7 if value & 0x80000000 else 0)) & 0xFFFFFFFF
+        return value
+    out, number = [], 0
+    for index, packet in enumerate(packets):
+        laces = [255] * (len(packet) // 255) + [len(packet) % 255]
+        for start in range(0, len(laces), most):
+            some = laces[start:start + most]
+            body = packet[start * 255:start * 255 + sum(some)]
+            flags = (2 if index == 0 else 0) | (1 if start else 0)
+            head = b"OggS\0" + bytes([flags]) + bytes(8) + serial + struct.pack("<I", number)
+            page = head + bytes(4) + bytes([len(some)]) + bytes(some) + body
+            out.append(page[:22] + struct.pack("<I", checksum(page)) + page[26:])
+            number += 1
+    return b"".join(out)
+
+
+def check_media_tags():
+    """lib/mediastrip.py, a sound's tags: an MP3's before its sound and
+    after it, of each version of ID3, and an APE tag; Ogg's comments,
+    whose pages keep their lengths and have right checksums; FLAC's; and
+    a WAV's, a recorder's among them."""
+    import mediastrip
+
+    def frame(name, body, flags=b"\0\0"):
+        return name + struct.pack(">I", len(body)) + flags + body
+
+    def tag(version, frames, flags=0):
+        size = bytes(len(frames) >> shift & 0x7F for shift in (21, 14, 7, 0))
+        return b"ID3" + bytes([version, 0, flags]) + size + frames
+    sound = b"\xff\xfb\x90\x00SOUND-SAMPLES" * 4
+    chapter = b"one\0" + bytes(16) + frame(b"TIT2", b"\0Chapter one") + frame(
+        b"APIC", b"\0image/png\0\3\0DUMMY-PICTURE")
+    frames = (frame(b"TIT2", b"\0A tone") + frame(b"TPE1", b"\0Ann Lee")
+              + frame(b"TENC", b"\0DUMMY-PERSON") + frame(b"PRIV", b"DUMMY\0\xff\0\xe0")
+              + frame(b"TSSE", b"\0DUMMY-ENCODER") + frame(b"TYER", b"\0DUMMY-YEAR")
+              + frame(b"WCOP", b"https://example.com/license")
+              + frame(b"COMM", b"\0engiTunSMPB\0 0 1") + frame(b"COMM", b"\0eng\0DUMMY-COMMENT")
+              + frame(b"COMM", b"\0engDescription\0DUMMY-COMMENT")
+              + frame(b"TXXX", b"\1" + "LICENSE".encode("utf-16") + b"\0\0"
+                      + "CC BY".encode("utf-16"))
+              + frame(b"TXXX", b"\2" + "\u0141ukasz\0Dummy".encode("utf-16-be"))
+              + frame(b"TXXX", b"\2" + "Narrated by\0Bo Dot".encode("utf-16-be"))
+              + frame(b"TXXX", b"\0owner\0DUMMY-OWNER") + frame(b"USLT", b"\0eng\0The words")
+              + frame(b"CHAP", chapter) + bytes(20))
+    first = b"TAG" + b"A tone".ljust(30, b"\0") + b"Ann Lee".ljust(30, b"\0") + bytes(30) \
+        + b"1999" + b"DUMMY-COMMENT".ljust(28, b"\0") + b"\0\7\x0c"
+    ape_items = b"DUMMY-APE"
+    ape = b"APETAGEX" + bytes(4) + struct.pack("<I", 32 + len(ape_items)) + bytes(16)
+    mp3 = tag(3, frames) + sound + ape_items + ape + first
+    mp3_said, mp3_after, mp3_again, _ = media_file(mp3, ".mp3")
+    _, mp3_bare, _, _ = media_file(mp3, ".mpega", "bare")
+    _, older, _, _ = media_file(tag(3, frames.replace(b"\xff", b"\xff\0"), 0x80) + sound, ".mp3")
+    old = b"TT2\0\0\7\0A tone" + b"TEN\0\0\6\0DUMMY" + b"TP1\0\0\x08\0Ann Lee"
+    _, oldest, _, _ = media_file(tag(2, old) + sound, ".mp3")
+    newest = tag(4, frame(b"TIT2", b"\0A tone") + frame(b"TDRC", b"\0DUMMY-YEAR"))
+    _, newer, _, _ = media_file(newest + sound, ".mp3")
+    broken_said, broken, broken_again, _ = media_file(
+        tag(3, b"TIT2\0\0\xff\xff\0\0DUMMY") + sound, ".mp3")
+
+    def comments(*lines, vendor=b"DUMMY-LIBRARY 1.0"):
+        return struct.pack("<I", len(vendor)) + vendor + struct.pack("<I", len(lines)) + b"".join(
+            struct.pack("<I", len(line)) + line for line in lines)
+    lines = (b"TITLE=A tone", b"ARTIST=Ann Lee", b"ENCODER=DUMMY", b"LICENSE=CC BY",
+             b"GEO_LOCATION=+39.43", b"METADATA_BLOCK_PICTURE=" + b"DUMMY-PICTURE" * 60,
+             b"REPLAYGAIN_TRACK_GAIN=-1 dB", b"no equals sign, DUMMY")
+    vorbis = ogg_pages([b"\1vorbis" + bytes(23), b"\3vorbis" + comments(*lines) + b"\1",
+                        b"\5vorbisSETUP", b"SOUND-SAMPLES"], most=2)
+    ogg_said, ogg_after, ogg_again, _ = media_file(vorbis, ".ogg")
+    opus = ogg_pages([b"OpusHead" + bytes(11), b"OpusTags" + comments(*lines), b"SOUND-SAMPLES"])
+    _, opus_after, _, _ = media_file(opus + vorbis, ".opus")
+    _, voiced, _, _ = media_file(vorbis, ".oga", "private", ["software"])
+
+    def right(data):
+        """Whether each page's checksum is the slow way's."""
+        at, good = 0, []
+        while at < len(data):
+            stop = at + 27 + data[at + 26] + sum(data[at + 27:at + 27 + data[at + 26]])
+            page = data[at:at + 22] + bytes(4) + data[at + 26:stop]
+            good.append(mediastrip.ogg_checksum(page) == struct.unpack(
+                "<I", data[at + 22:at + 26])[0])
+            at = stop
+        return all(good) and len(good) > 3
+
+    def block(kind, body, last=False):
+        return bytes([kind | (0x80 if last else 0)]) + len(body).to_bytes(3, "big") + body
+    flac = b"fLaC" + block(0, bytes(34)) + block(4, comments(*lines)) \
+        + block(6, b"DUMMY-PICTURE") + block(2, b"DMMYDUMMY-DATA") \
+        + block(1, b"DUMMY-ROOM", True) + b"\xff\xf8SOUND-SAMPLES"
+    flac_said, flac_after, flac_again, _ = media_file(flac, ".flac")
+
+    def chunk(name, body):
+        return name + struct.pack("<I", len(body)) + body + b"\0" * (len(body) & 1)
+    riff = lambda *chunks: b"RIFF" + struct.pack(  # noqa: E731
+        "<I", 4 + len(b"".join(chunks))) + b"WAVE" + b"".join(chunks)
+    wav = riff(chunk(b"fmt ", bytes(16)), chunk(b"bext", b"DUMMY-RECORDER" + bytes(30)),
+               chunk(b"LIST", b"INFO" + chunk(b"INAM", b"A tone\0") + chunk(b"ISFT", b"DUMMY")
+                     + chunk(b"IART", b"Ann Lee")), chunk(b"data", b"SOUND-SAMPLES."),
+               chunk(b"id3 ", tag(3, frames)), chunk(b"LIST", b"INFO" + chunk(b"ICMT", b"DUMMY")))
+    wav_said, wav_after, wav_again, _ = media_file(wav + b"DUMMY-MORE", ".wav")
+    gone = lambda data: b"DUMMY" not in data and b"39.43" not in data  # noqa: E731
+    return [
+        ("an MP3 loses the person who encoded it, a program's data, its programs, year, comment, "
+         "and pictures, a chapter's too, and keeps its title, person, license, words, chapter, "
+         "and what plays it without a gap",
+         lambda: gone(mp3_after) and all(word in mp3_after for word in (
+             b"A tone", b"Ann Lee", b"example.com/license", b"The words", b"Chapter one",
+             b"iTunSMPB", "CC BY".encode("utf-16"), "Bo Dot".encode("utf-16-be")))
+         and "\u0141ukasz".encode("utf-16-be") not in mp3_after
+         or fail(repr((mp3_said, mp3_after)))),
+        ("its sound is where it was, and after it are the first ID3's title, person, track, and "
+         "kind alone, an APE tag before that cut off with what it held",
+         lambda: mp3_after.index(sound) == mp3.index(sound) and mp3_after.endswith(
+             sound + first[:93] + bytes(33) + b"\7\x0c") and mp3_again == []
+         or fail(repr(mp3_after[-200:]))),
+        ("at bare its tags are gone but what plays it, and the last is cut off",
+         lambda: b"Ann Lee" not in mp3_bare and b"iTunSMPB" in mp3_bare
+         and mp3_bare.endswith(sound) or fail(repr(mp3_bare))),
+        ("a tag of the third version with its bytes doubled, one of the second, and one of the "
+         "fourth are read, and one that can't be goes whole",
+         lambda: gone(older) and b"Chapter one" in older and gone(oldest) and b"Ann Lee" in oldest
+         and gone(newer) and b"A tone" in newer and broken == b"ID3\3\0\0" + broken[6:10]
+         + bytes(15) + sound and broken_said == ["ID3 (unreadable, taken out whole)"]
+         and broken_again == [] or fail(repr((oldest, newer, broken_said, broken)))),
+        ("an Ogg file loses its library's name, encoder, place, and cover, and keeps its title, "
+         "person, license, and loudness, its sound where it was",
+         lambda: gone(ogg_after) and len(ogg_after) == len(vorbis) and all(
+             word in ogg_after for word in (b"A tone", b"Ann Lee", b"CC BY", b"REPLAYGAIN"))
+         and ogg_after.index(b"SETUP") == vorbis.index(b"SETUP") and ogg_again == []
+         and ogg_said.count("Ogg cover picture") == 1 or fail(repr(ogg_said))),
+        ("each of its pages has its checksum, one written over among them, and so do the pages "
+         "of an Opus file with another file after it",
+         lambda: right(vorbis) and right(ogg_after) and right(opus_after) and gone(opus_after)
+         and ogg_after != vorbis or fail("a page's checksum is wrong")),
+        ("keep_metadata's software keeps the library's name and the encoder, not the place",
+         lambda: b"DUMMY-LIBRARY 1.0" in voiced and b"ENCODER=DUMMY" in voiced
+         and b"39.43" not in voiced and right(voiced) or fail(repr(voiced[:300]))),
+        ("a FLAC file's comments are the same, and its picture, a program's data, and unused "
+         "room are zeros, its last block still last",
+         lambda: gone(flac_after) and len(flac_after) == len(flac) and flac_again == []
+         and flac_after.endswith(b"\x81\0\0\x0a" + bytes(10) + b"\xff\xf8SOUND-SAMPLES")
+         and b"Ann Lee" in flac_after and "FLAC cover picture" in flac_said
+         or fail(repr((flac_said, flac_after)))),
+        ("a WAV loses its recorder's description, the program, and a comment, in each of its "
+         "lists and its ID3, keeps its title and person, and its sound is where it was",
+         lambda: gone(wav_after) and len(wav_after) == len(wav) and wav_again == []
+         and wav_after.index(b"SOUND") == wav.index(b"SOUND")
+         and wav_after.count(b"Ann Lee") == 2 and wav_after.count(b"JUNK") == 3
+         and "10 bytes after the file's end" in wav_said or fail(repr((wav_said, wav_after)))),
+    ]
+
+
+def check_media_places():
+    """Where a video's metadata is taken out: in a zip of any kind, its
+    other members and its order as they were, nothing left beside it; in
+    a part's own sources, read where they are on a first run, and with
+    --strip-sources each original kept; and by util/strip-metadata.py.
+    And one that isn't read is left, and said."""
+    import zipfile
+    from PIL import Image
+    import metastrip
+    import sourcestrip
+    top = scratch("media-places-")
+    whole, _trailed = mp4_file()
+    clean = media_file(whole, ".mp4")[1]
+    book = os.path.join(top, "book.epub")
+    with zipfile.ZipFile(book, "w") as z:
+        z.writestr("mimetype", "application/epub+zip")
+        z.writestr("EPUB/media/file0.mpg4", whole)
+        z.writestr("EPUB/a.xhtml", "<p>Words</p>", compress_type=zipfile.ZIP_DEFLATED)
+        z.writestr("EPUB/media/file1.webm", b"dummy")
+        z.writestr("EPUB/media/file2.mpg4", whole, compress_type=zipfile.ZIP_DEFLATED)
+    with open(book + ".0.strip", "w", encoding="utf-8") as fh:
+        fh.write("the book's own")
+    with zipfile.ZipFile(book) as z:
+        entries = [(i.filename, i.compress_type, i.date_time) for i in z.infolist()]
+    with open(book, "rb") as fh:
+        before = fh.read(), os.stat(book).st_ino
+    reported = metastrip.strip_zip(book, "report", ())
+    with open(book, "rb") as fh:
+        untouched = (fh.read(), os.stat(book).st_ino) == before
+    rows = metastrip.strip_zip(book, "private", ())
+    second = metastrip.strip_zip(book, "private", ())
+    with zipfile.ZipFile(book) as z:
+        after = {name: z.read(name) for name in z.namelist()}
+        same = [(i.filename, i.compress_type, i.date_time) for i in z.infolist()] == entries
+    beside = sorted(os.listdir(top))
+    # A part's sources: a first run's look, and --strip-sources.
+    part = os.path.join(top, "part")
+    os.makedirs(part)
+    for name, data in (("clip.mp4", whole), ("clean.mp4", clean), ("notes.wmv", b"dummy"),
+                       ("odd.mp4", b"dummy")):
+        with open(os.path.join(part, name), "wb") as fh:
+            fh.write(data)
+    seen = []
+
+    def look(command):
+        seen.append(sorted(os.listdir(os.path.join(command[-1], sourcestrip.COPIES))))
+        sourcestrip.strip_copies(command[-1])
+        return 0
+    would = sourcestrip.would_strip(part, os.path.join(top, "look"), "private", [], look)
+    with open(os.path.join(part, "clip.mp4"), "rb") as fh:
+        left_alone = fh.read() == whole
+    done = sourcestrip.strip_sources(part, os.path.join(top, "originals"),
+                                     os.path.join(top, "sidecars"), os.path.join(top, "work"),
+                                     "private", [])
+    with open(os.path.join(part, "clip.mp4"), "rb") as fh:
+        stripped = fh.read() == clean
+    with open(os.path.join(top, "originals", "clip.mp4"), "rb") as fh:
+        original = fh.read() == whole
+    with open(os.path.join(top, "originals", sourcestrip.RECORD), encoding="utf-8") as fh:
+        record = fh.read()
+    # The utility, in place.
+    own = os.path.join(top, "own.mp4")
+    with open(own, "wb") as fh:
+        fh.write(whole)
+    tool = subprocess.run([sys.executable, os.path.join(ROOT, "util", "strip-metadata.py"), own,
+                           "--in-place", "--no-sandbox"], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    with open(own, "rb") as fh:
+        in_place = fh.read() == clean
+    # A copy of a read-only file, which only its owner may make writable.
+    exif = Image.Exif()
+    exif[0x010F] = "DummyMake"
+    Image.new("RGB", (8, 8)).save(os.path.join(top, "photo.jpg"), exif=exif.tobytes())
+    with open(os.path.join(top, "locked.mp4"), "wb") as fh:
+        fh.write(whole)
+    locked = []
+    for name in ("photo.jpg", "locked.mp4"):
+        path = os.path.join(top, name)
+        os.chmod(path, 0o444)
+        said = metastrip.strip_file(path)
+        with open(path, "rb") as fh:
+            locked.append((b"DummyMake" in fh.read(), bool(said), metastrip.strip_file(path),
+                           os.stat(path).st_mode & 0o777))
+    unread = metastrip.strip_file(os.path.join(part, "notes.wmv"))
+    taken, left = metastrip.sort_rows([("notes.wmv", *row) for row in unread])
+    return [
+        ("a video in an EPUB, under the name Pandoc gives it, is stripped as a file is, stored "
+         "and packed alike, every member's entry and the others' bytes as they were",
+         lambda: after["EPUB/media/file0.mpg4"] == clean == after["EPUB/media/file2.mpg4"]
+         and after["EPUB/a.xhtml"] == b"<p>Words</p>" and same and second == []
+         and [member for member, _said in rows] == ["EPUB/media/file0.mpg4",
+                                                    "EPUB/media/file2.mpg4"]
+         or fail(repr((rows, second, same)))),
+        ("report changes nothing in it, and nothing is left beside it or taken from there",
+         lambda: untouched and reported == rows
+         and beside == ["book.epub", "book.epub.0.strip"] or fail(repr(beside))),
+        ("a first run's look copies no video, says what would go, and changes nothing",
+         lambda: seen == [[]] and [below for below, _what in would] == ["clip.mp4"]
+         and "MP4 com.apple.quicktime.make (device)" in would[0][1][0][1] and left_alone
+         or fail(repr((seen, would)))),
+        ("--strip-sources strips it, keeps the original, records both, and says of one it can't "
+         "read, and of a Windows Media file, that it's left",
+         lambda: stripped and original and hashlib.sha256(whole).hexdigest() in record
+         and hashlib.sha256(clean).hexdigest() in record
+         and [below for below, _what in done["files"]] == ["clip.mp4"]
+         and [below for below, _why in done["left"]] == ["notes.wmv"]
+         or fail(repr(done))),
+        ("util/strip-metadata.py strips one in place",
+         lambda: in_place and tool.returncode == 0 or fail(tool.stdout + tool.stderr)),
+        ("a picture and a video that are read-only are stripped, and read-only after",
+         lambda: locked == [(False, True, [], 0o444)] * 2 or fail(repr(locked))),
+        ("a Windows Media file is left, with why",
+         lambda: taken == set() and left == {
+             "a Windows Media file, which isn't stripped": ["notes.wmv"]} or fail(repr(left))),
+    ]
+
+
+def check_media_damage():
+    """lib/mediastrip.py on files damaged at random, and on ones made of
+    nothing but empty pieces, or of too many tags: none raises, none
+    grows, one that can't be read is left as it was, one that can has
+    nothing more to take out the second time, and each is read in time."""
+    import random
+    import mediastrip
+    import metastrip
+    whole, trailed = mp4_file()
+    lines = struct.pack("<I", 5) + b"dummy" + struct.pack("<II", 1, 9) + b"title=dot"
+    samples = {
+        ".mp4": trailed, ".webm": ebml("1A45DFA3") + ebml(
+            "18538067", ebml("1549A966", ebml("4461", bytes(range(8))), ebml("4D80", b"dummy")),
+            ebml("1F43B675", ebml("A3", b"dummy")),
+            ebml("1254C367", ebml("7373", ebml("67C8", ebml("45A3", b"date"))))),
+        ".mp3": b"ID3\3\0\0\0\0\0\x14TENC\0\0\0\6\0\0\0dummy" + bytes(4) + b"\xff\xfbdummy",
+        ".ogg": ogg_pages([b"OpusHead", b"OpusTags" + lines, b"dummy"]),
+        ".flac": b"fLaC\x04" + len(lines).to_bytes(3, "big") + lines + b"\x81\0\0\4dumb",
+        ".wav": b"RIFF\0\0\0\0WAVELIST\x10\0\0\0INFOICMT\4\0\0\0dumbdata\4\0\0\0dumb"}
+    path = os.path.join(scratch("media-damage-"), "clip")
+    chance, wrong, read, left = random.Random(7), [], 0, 0
+    for turn in range(3000):
+        extension = chance.choice(sorted(samples))
+        data = bytearray(samples[extension])
+        for _change in range(chance.choice((1, 1, 3, 9))):
+            at = chance.randrange(len(data))
+            if chance.random() < 0.7:
+                data[at] = chance.choice((0, 1, 127, 128, 255, chance.randrange(256)))
+            elif chance.random() < 0.5 and len(data) > 60:
+                del data[at:at + chance.choice((1, 4, 30))]
+            else:
+                data[at:at + 4] = chance.choice((bytes(4), b"\xff" * 4, b"\0\0\0\1"))
+        with open(path + extension, "wb") as fh:
+            fh.write(data)
+        try:
+            said = mediastrip.strip(path + extension)
+            with open(path + extension, "rb") as fh:
+                after = fh.read()
+            unread = any(isinstance(what, metastrip.Left) and what.startswith("not read")
+                         for what in said)
+            again = [] if unread else [what for what in mediastrip.strip(path + extension)
+                                       if not isinstance(what, metastrip.Left)]
+        except Exception as error:
+            wrong.append((turn, extension, repr(error)))
+            continue
+        read, left = read + (not unread), left + unread
+        if len(after) > len(data) or unread and after != bytes(data) or again:
+            wrong.append((turn, extension, said, again))
+    empty = {".mp4": whole + mp4_box(b"free") * 150000,
+             ".webm": ebml("1A45DFA3") + ebml("18538067", ebml("EC") * 150000),
+             ".ogg": ogg_pages([b"OpusHead"]) + (b"OggS" + bytes(23)) * 150000,
+             ".wav": b"RIFF\0\0\0\0WAVE" + b"JUNK\0\0\0\0" * 150000,
+             ".flac": b"fLaC" + b"\1\0\0\0" * 150000 + b"\x81\0\0\0",
+             ".mp3": b"ID3\3\0\0\0\x5b\x46\x60" + b"TIT2\0\0\0\0\0\0" * 150000}
+
+    def slow():
+        """Whether each was read, but for more tags than are."""
+        said = [what for extension, data in empty.items()
+                for what in whole_or_left(media_file(data, extension)[0])]
+        return said == ["ID3 (unreadable, taken out whole)"] or fail(repr(said))
+    most, mediastrip.MOST_PIECES = mediastrip.MOST_PIECES, 1000
+    try:
+        many = media_file(empty[".wav"], ".wav")[0]
+    finally:
+        mediastrip.MOST_PIECES = most
+    # Twenty tags that are kept, and one more, where twenty are read.
+    titles = {
+        ".mp4": lambda n: mp4_box(b"ftyp", b"isom", bytes(4)) + mp4_box(
+            b"moov", mp4_track(1, b"vide", b"avc1", [24]),
+            mp4_box(b"udta", *[mp4_box(b"\xa9nam", b"\0\3\0\0dot")] * n)),
+        ".m4a": lambda n: mp4_box(b"ftyp", b"M4A ", bytes(4)) + mp4_box(
+            b"moov", mp4_track(1, b"soun", b"mp4a", [24]), mp4_box(
+                b"meta", bytes(4), mp4_box(b"hdlr", bytes(8), b"mdir", bytes(13)),
+                mp4_box(b"ilst", *[mp4_box(b"\xa9nam", b"dot")] * (n - 2)))),
+        ".mp3": lambda n: b"ID3\3\0\0\0\0" + bytes([14 * n >> 7, 14 * n & 127])
+        + b"TIT2\0\0\0\4\0\0\0dot" * n + b"\xff\xfbdummy",
+        ".flac": lambda n: b"fLaC\x84" + (12 + 13 * n).to_bytes(3, "big") + bytes(4)
+        + struct.pack("<I", n) + (b"\x09\0\0\0title=dot" * n) + bytes(4),
+        ".wav": lambda n: b"RIFF\0\0\0\0WAVELIST" + struct.pack("<I", 4 + 12 * n) + b"INFO"
+        + b"INAM\4\0\0\0dot\0" * n + b"data\4\0\0\0dumb"}
+    tags, mediastrip.MOST_TAGS = mediastrip.MOST_TAGS, 20
+    try:
+        within = {extension: media_file(made(20), extension) for extension, made in titles.items()}
+        past = {extension: media_file(made(21), extension) for extension, made in titles.items()}
+    finally:
+        mediastrip.MOST_TAGS = tags
+
+    def whole_or_left(said):
+        return [str(what) for what in said if "taken out whole" in what or "not read" in what]
+
+    # A name no program gives, one letter to two bytes and then one to one.
+    named = b"\1" + "n\u0100".encode("utf-16-le") * 40000
+    long = [media_file(b"ID3\3\0\0" + bytes([0, 9, 98, 11]) + b"TXXX" + struct.pack(">I", len(named))
+                       + bytes(2) + named + b"\xff\xfbdummy", ".mp3")[0]
+            for named in (named, b"\0title" + b" " * (len(named) - 11) + b"DUMMY")]
+    return [
+        ("three thousand files damaged at random: none raises or grows, one that can't be read "
+         "is as it was, and a second strip of the rest finds nothing",
+         lambda: wrong == [] and read > 500 and left > 500
+         or fail(repr((len(wrong), wrong[:3], read, left)))),
+        ("a file of a hundred and fifty thousand empty pieces, of each kind, is read in time, and "
+         "one of more than are read is left",
+         lambda: timed(slow, 40) and [str(what) for what in many] == [
+             "not read (it has more than 1000 pieces); left as it is"] or fail(repr(many))),
+        ("a file of as many tags as are read is as it was, and one of more has them taken out "
+         "whole, or is left where its sound's own list holds them",
+         lambda: all(after.count(b"dot") == titles[extension](20).count(b"dot") > 17
+                     and not whole_or_left(said)
+                     for extension, (said, after, _again, _same) in within.items())
+         and {extension: whole_or_left(said)
+              for extension, (said, _after, _again, _same) in past.items()} == {
+                  ".mp4": ["MP4 udta (unreadable, taken out whole)"],
+                  ".m4a": ["MP4 meta (unreadable, taken out whole)"],
+                  ".mp3": ["ID3 (unreadable, taken out whole)"],
+                  ".flac": ["not read (it has more than 20 tags); left as it is"],
+                  ".wav": ["WAV INFO (unreadable, taken out whole)"]}
+         and not any(b"dot" in past[extension][1] for extension in (".mp4", ".m4a", ".mp3", ".wav"))
+         or fail(repr({extension: [each[0] for each in (within[extension], past[extension])]
+                       for extension in titles}))),
+        ("a tag whose name is thousands of letters goes, a kept one's spaces and more words "
+         "after it too, and is said by its first eighty",
+         lambda: [len(said) for said in long] == [1, 1]
+         and [len(said[0]) for said in long] == [84, 14]
+         or fail(repr([[str(what)[:120] for what in said] for said in long]))),
+    ]
+
+
 def check_pdf_revisions():
     """lib/metastrip.py's earlier_revisions and the strip: a PDF saved whole
     holds none, with a table or a stream for its cross-references and
@@ -39262,7 +39939,7 @@ def check_document_size():
 
 def check_zip_size():
     """What a run reads of a zip among a part's sources, its pictures,
-    PDFs, and properties, held to --max-document-size where that's also
+    videos, sounds, PDFs, and properties, held to --max-document-size where that's also
     more than twice the file's own size (limits.read_too_large): what
     else a zip holds isn't counted; each bound to the byte; every member
     the strip reads is one it's counted by (metastrip.reads_member); and
@@ -39308,21 +39985,26 @@ def check_zip_size():
 
     # The members strip_zip reads, against the ones counted.
     names = ("docProps/core.xml", "docProps/app.xml", "meta.xml", "settings.xml", "content.xml",
-             "word/media/a.PNG", "b.Pdf", "c.svg", "d.csv", "e.jpeg", "folder.png/")
+             "word/media/a.PNG", "b.Pdf", "c.svg", "d.csv", "e.jpeg", "folder.png/", "f.MP4",
+             "g.wav", "h.avi", "folder.mov/")
     different, read = [], []
-    saved_read = bags.read_member
+    saved_read, saved_pieces = bags.read_member, bags.member_pieces
 
     def member(archive, info):
         read.append(getattr(info, "filename", info))
         return saved_read(archive, info)
+
+    def pieces(archive, info):
+        read.append(info.filename)
+        return saved_pieces(archive, info)
     for name in ("t.docx", "t.XLSX", "t.odt", "t.epub", "t.zip"):
         path = written(name, [(n, b"") for n in names])
         read[:] = []
-        bags.read_member = member
+        bags.read_member, bags.member_pieces = member, pieces
         try:
             metastrip.strip_zip(path, "report", ())
         finally:
-            bags.read_member = saved_read
+            bags.read_member, bags.member_pieces = saved_read, saved_pieces
         counted = {n for n in names if metastrip.reads_member(path, n) and not n.endswith("/")}
         if set(read) != counted:
             different.append((name, sorted(read), sorted(counted)))
@@ -39355,7 +40037,8 @@ def check_zip_size():
     own = {name: held(written("own/" + name, [(member, zeros)]), 100) is not None
            for name, member in (("p.xlsx", "docProps/core.xml"), ("p.zip", "docProps/core.xml"),
                                 ("q.odt", "meta.xml"), ("q.zip", "meta.xml"),
-                                ("r.zip", "map.bmp"), ("s.zip", "map.tiff"))}
+                                ("r.zip", "map.bmp"), ("s.zip", "map.tiff"),
+                                ("t.zip", "clip.mp4"), ("u.zip", "clip.avi"))}
     long_name = held(written("own/long.zip", [("a" * 300 + ".png", zeros)]), 100)[1]
     # A larger file among them, and then more than are named.
     written("book/data/three.zip", [("pad.tiff", bytes(70000))])
@@ -39434,17 +40117,19 @@ def check_zip_size():
          "on disk stop nothing",
          lambda: left == "" and by_value == "" and none == "" and all(
              text in stopped for text in (
-                 "ERROR: data/one.xlsx: the pictures, PDFs, and properties in it unpack to 58.7 "
+                 "ERROR: data/one.xlsx: the pictures, videos, sounds, PDFs, and properties in it "
+                 "unpack to 58.7 "
                  f"KB (a/pad.PNG alone to 58.6 KB) from a file of {size} bytes.",
                  "ERROR: data/two.EPUB: ", "Stopping: 2 file(s) ", "Nothing was converted.",
                  "take it out of ", "put PNG or JPEG ones in their place",
                  "--max-document-size 59K, which reads each file found, or with 0"))
          and "STOPPED" in stopped and "hidden" not in stopped or fail(left + "|" + stopped)),
         ("an Office file's and an OpenDocument file's own properties are counted in a file of "
-         "that kind and not under those names in another zip, a TIFF is and a BMP, which the "
-         "strip doesn't read, isn't; and a member's name of 300 characters is cut to 120",
+         "that kind and not under those names in another zip, a TIFF and an MP4 are and a BMP "
+         "and an AVI, which the strip doesn't read, aren't; and a member's name of 300 "
+         "characters is cut to 120",
          lambda: own == {"p.xlsx": True, "p.zip": False, "q.odt": True, "q.zip": False,
-                         "r.zip": False, "s.zip": True}
+                         "r.zip": False, "s.zip": True, "t.zip": True, "u.zip": False}
          and len(long_name) == 120 and long_name.endswith("...") or fail(repr((own, long_name)))),
         ("the value named reads the largest of the files found, the smaller's still stopping "
          "the run for the larger; and past twenty files the rest are counted, not named",
@@ -39460,7 +40145,7 @@ def check_zip_size():
          lambda: [line.split(" unpack to ")[0] for line in joined.splitlines()
                   if line.startswith("ERROR: ")] == [
                       "ERROR: big.docx's parts", "ERROR: padded.docx's parts",
-                      "ERROR: data/one.zip: the pictures, PDFs, and properties in it"]
+                      "ERROR: data/one.zip: the pictures, videos, sounds, PDFs, and properties in it"]
          and "Stopping: 3 files among the part's sources are past the 48.8 KB a run reads of "
          "one (--max-document-size)" in joined and "Nothing was converted." in joined
          and "take it out of the book's folder." in joined
@@ -41514,6 +42199,11 @@ GROUPS = [
      check_page_record),
     ("lib/metastrip.py, a picture's metadata taken out", check_metastrip),
     ("lib/metastrip.py, a PDF's earlier revisions", check_pdf_revisions),
+    ("lib/mediastrip.py, an MP4's metadata taken out", check_media_mp4),
+    ("lib/mediastrip.py, a WebM's metadata taken out", check_media_webm),
+    ("lib/mediastrip.py, a sound's metadata taken out", check_media_tags),
+    ("lib/mediastrip.py, a video in a zip, among the sources, and by hand", check_media_places),
+    ("lib/mediastrip.py, damaged files", check_media_damage),
     ("util/strip-metadata.py, files stripped outside a project", check_strip_utility),
     ("the strip's bounds: a zip's members, a copy read back, the utility's limits",
      check_strip_bounds),

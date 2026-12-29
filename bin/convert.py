@@ -2926,9 +2926,9 @@ def large_zips(base, part):
 def large_zip_lines(large):
     """A line for each file large_zips found, LARGE_ZIPS_NAMED of them at
     most and the rest counted."""
-    said = [f"ERROR: {name}: the pictures, PDFs, and properties in it unpack to "
-            f"{bags.human_size(total)} ({member} alone to {bags.human_size(largest)}) from a "
-            f"file of {bags.human_size(packed)}."
+    said = [f"ERROR: {name}: the pictures, videos, sounds, PDFs, and properties in it unpack "
+            f"to {bags.human_size(total)} ({member} alone to {bags.human_size(largest)}) from "
+            f"a file of {bags.human_size(packed)}."
             for name, (total, member, largest, packed) in large[:LARGE_ZIPS_NAMED]]
     if len(large) > LARGE_ZIPS_NAMED:
         said.append(f"ERROR: and {len(large) - LARGE_ZIPS_NAMED} more such file(s).")
@@ -2937,16 +2937,18 @@ def large_zip_lines(large):
 
 def refuse_large_zips(base, part, large=None):
     """Stop the run where a zip anywhere among the part's sources, an
-    Office file, an EPUB, or a .zip, holds pictures, PDFs, and properties
-    that unpack to more than --max-document-size and to more than twice
-    the file's own size (limits.read_too_large), by what its directory
-    says, before anything opens one: the strip of metadata reads each of
-    those whole (metastrip.strip_zip), on a project's first run and with
+    Office file, an EPUB, or a .zip, holds pictures, videos, sounds, PDFs,
+    and properties that unpack to more than --max-document-size and to
+    more than twice the file's own size (limits.read_too_large), by what
+    its directory says, before anything opens one: the strip of metadata
+    reads each of those whole, a video or a sound onto the disk
+    (metastrip.strip_zip), on a project's first run and with
     --strip-sources from the sources, and on every run from a target's
-    copy of a file a page links to. Measured, 2026-12-22: a data.zip of
-    3.1 MB holding 512 MB under a picture's name cost a run 1.1 GB of
-    memory. What else a zip holds isn't read, so it isn't counted, and a
-    data set that packs well stops nothing.
+    copy of a file a page links to. Measured: a data.zip of 3.1 MB holding
+    512 MB under a picture's name cost a run 1.1 GB of memory
+    (2026-12-22), and one of 7 MB holding 3 GB under a video's, 3.2 GB of
+    disk (2026-12-29). What else a zip holds isn't read, so it isn't
+    counted, and a data set that packs well stops nothing.
 
     Every run asks, not a first one alone: a run that stops leaves a
     build record, after which the next isn't a first run, and would go on.
@@ -2967,12 +2969,13 @@ def refuse_large_zips(base, part, large=None):
     die(projectpaths.lines(
         f"Stopping: {len(large)} file(s) among the part's sources hold more than the "
         f"{bags.human_size(LIMITS.document_size)} a run reads of one, and more than twice the "
-        "file's own size. A run reads a file's pictures, PDFs, and properties whole, for the "
-        "metadata it keeps out of what it builds, so a small file that unpacks so far can use "
-        "up the machine's memory. Nothing was converted. To go on, do one of these:",
+        "file's own size. A run unpacks a file's pictures, videos, sounds, PDFs, and "
+        "properties, for the metadata it keeps out of what it builds, so a small file that "
+        "unpacks so far can use up the machine's memory or its disk. Nothing was converted. "
+        "To go on, do one of these:",
         f"  - If you don't know the file, or the book doesn't need it, take it out of {where}.",
-        "  - If the pictures in it are TIFF, put PNG or JPEG ones in their place, which a zip "
-        "hardly packs.",
+        "  - If the pictures in it are TIFF, put PNG or JPEG ones in their place, and if the "
+        "sounds are WAV, FLAC or MP3 ones, which a zip hardly packs.",
         "  - If you trust it as it is, run again with "
         f"--max-document-size {value}, which reads each file found, or with 0, which "
         "reads any."))
@@ -3052,8 +3055,9 @@ def refuse_large_sources(base, part):
     die(projectpaths.lines(
         f"Stopping: {len(documents) + len(zips) + len(references)} {files} are past the "
         f"{bags.human_size(LIMITS.document_size)} a run reads of one (--max-document-size): "
-        f"{documents_held} whose pictures, PDFs, and properties unpack to more than that and to "
-        "more than twice the file's size. Nothing was converted. To go on, do one of these:",
+        f"{documents_held} whose pictures, videos, sounds, PDFs, and properties unpack to more "
+        "than that and to more than twice the file's size. Nothing was converted. To go on, do "
+        "one of these:",
         f"  - If you don't know a file, or the book doesn't need it, take it out of {where}"
         + (f", or a reference document's setting out of {CONFIG_NAME}." if references else "."),
         "  - If you trust them as they are, run again with "

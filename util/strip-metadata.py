@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 strip-metadata.py -- take the metadata about the people who made them
-out of pictures, PDFs, and Office and OpenDocument files, outside any
-project: the strip a run gives a book's outputs (project.strip_metadata,
+out of pictures, videos, sounds, PDFs, and Office and OpenDocument files,
+outside any project: the strip a run gives a book's outputs (project.strip_metadata,
 lib/metastrip.py), for files of your own.
 
     python3 util/strip-metadata.py --level report photos/       # say what it would take
@@ -13,19 +13,24 @@ lib/metastrip.py), for files of your own.
 Each PATH is a file or a folder; a folder's files are read below it, no
 link followed and no name starting with a dot. Only the files the strip
 reads are taken: JPEG, PNG, GIF, WebP, and TIFF pictures (a TIFF is named
-and left as it is); PDFs; and Word, PowerPoint, Excel, OpenDocument,
-EPUB, and other zip files whose pictures it strips (lib/metastrip.py has
-the list). Anything else is passed over.
+and left as it is); MP4, QuickTime, WebM, Matroska, MP3, Ogg, FLAC, and
+WAV videos and sounds (an AVI, a Windows Media, an AIFF, an AAC, or an
+MPEG file is named and left); PDFs; and Word, PowerPoint, Excel,
+OpenDocument, EPUB, and other zip files whose pictures, videos, and
+sounds it strips (lib/metastrip.py and lib/mediastrip.py have the lists).
+Anything else is passed over.
 
 THE LEVELS
 
   report   nothing written: what private would take out, listed.
   private  the default: kept are a picture's color profile, orientation,
            and resolution; its rights, license, and credit; its creator;
-           and its description and alt text. --keep adds a category
-           (gps, software, timestamps, device) or an EXIF field by name,
-           as project.keep_metadata does.
-  bare     only what a picture needs to be drawn as it is.
+           and its description and alt text; and of a video or a sound,
+           its title, creators, album, words, and chapters too. --keep
+           adds a category (gps, software, timestamps, device) or an EXIF
+           field by name, as project.keep_metadata does.
+  bare     only what a picture needs to be drawn as it is, or a video or
+           a sound to be played.
 
 A PDF saved by appending to it holds its earlier revisions, which a
 reader can recover; at private and bare it's written whole, which leaves
@@ -110,8 +115,8 @@ def found(paths):
             raise Stop(f"{given} is a link; give the file or folder it leads to.")
         if os.path.isfile(given):
             if not metastrip.strippable(given):
-                raise Stop(f"{given} isn't a file the strip reads (a picture, a PDF, or an "
-                           "Office, OpenDocument, or other zip file).")
+                raise Stop(f"{given} isn't a file the strip reads (a picture, a video, a sound, "
+                           "a PDF, or an Office, OpenDocument, or other zip file).")
             out.append((os.path.basename(given), given))
         elif os.path.isdir(given):
             top = os.path.basename(os.path.normpath(os.path.abspath(given)))
@@ -184,8 +189,9 @@ def strip_in_sandbox(work, sandboxed, command=None, kind=None):
 
 
 def results(listed, work):
-    """[(name, path, the stripped bytes or None where unread, [(member,
-    what went)])], each read back as the module's description says."""
+    """[(name, path, the stripped copy's path or None where it can't be
+    read, [(member, what went)])], each read back as the module's
+    description says (opened)."""
     copies = os.path.join(work, sourcestrip.COPIES)
     raw = sourcestrip.read_regular(os.path.join(work, sourcestrip.RESULT), work)
     try:
@@ -197,9 +203,18 @@ def results(listed, work):
     out = []
     for name, path, copy in listed:
         said, _changes = sourcestrip._said(result.get(copy))
-        out.append((name, path, sourcestrip.read_regular(os.path.join(copies, copy), copies,
-                                                         sourcestrip.copy_most(path)), said))
+        copy = os.path.join(copies, copy)
+        fh = opened(copy, path)
+        if fh is not None:
+            fh.close()
+        out.append((name, path, None if fh is None else copy, said))
     return out
+
+
+def opened(copy, path):
+    """The stripped copy of the file at path, open to read, or None where
+    it isn't a regular file of the work folder's or is far too long."""
+    return sourcestrip.open_regular(copy, os.path.dirname(copy), sourcestrip.copy_most(path))
 
 
 def destination_problems(done, out):
@@ -215,25 +230,27 @@ def destination_problems(done, out):
 
 
 def write_new(path, data):
-    """data as a new file at path, its folders made, never a file or link
-    that's there written over."""
+    """An open file's bytes as a new file at path, its folders made, never
+    a file or link that's there written over."""
     folder = os.path.dirname(path)
     os.makedirs(folder, exist_ok=True)
     handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
                      0o644)
+    data.seek(0)
     with os.fdopen(handle, "wb") as fh:
-        fh.write(data)
+        shutil.copyfileobj(data, fh, 1 << 20)
 
 
 def replace(path, data):
-    """path replaced by data, through a new file beside it, with path's
-    permissions."""
+    """path replaced by an open file's bytes, through a new file beside it,
+    with path's permissions."""
     mode = os.stat(path).st_mode & 0o7777
     handle, temporary = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)),
                                          prefix=".strip-")
     try:
+        data.seek(0)
         with os.fdopen(handle, "wb") as fh:
-            fh.write(data)
+            shutil.copyfileobj(data, fh, 1 << 20)
         os.chmod(temporary, mode)
         os.replace(temporary, path)
     except BaseException:
@@ -263,17 +280,21 @@ def strip(paths, level="private", keep=(), out=None, in_place=False, sandboxed=T
     try:
         copies = prepare(listed, work, level, keep)
         strip_in_sandbox(work, sandboxed)
-        done = results(copies, work)
+        return written(results(copies, work), level, out, say)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def written(done, level, out, say):
+    """What was stripped (results) put where it's asked for, or said; the
+    exit code."""
     if out:
         problems = destination_problems(done, out)
         if problems:
             raise Stop("Nothing was written: " + "; ".join(problems) + ".")
     unread, changed = 0, 0
-    for name, path, data, said in done:
-        with open(path, "rb") as fh:
-            before = fh.read()
+    for name, path, copy, said in done:
+        data = opened(copy, path) if copy else None
         if data is None:
             unread += 1
             say(f"{path}: not read; left as it is")
@@ -282,19 +303,21 @@ def strip(paths, level="private", keep=(), out=None, in_place=False, sandboxed=T
                  for member, went in said if went]
         if any("not read" in note for note in notes):
             unread += 1
-        if level == "report":
-            if notes:
-                say(f"{path}: " + " | ".join(notes))
-            continue
-        if data != before:
-            changed += 1
-            say(f"{path}: " + (" | ".join(notes) or "changed"))
-        elif notes:
-            say(f"{path}: unchanged; " + " | ".join(notes))
-        if out:
-            write_new(os.path.join(out, *name.split("/")), data)
-        elif data != before:
-            replace(path, data)
+        with data:
+            if level == "report":
+                if notes:
+                    say(f"{path}: " + " | ".join(notes))
+                continue
+            new = sourcestrip.digest_of(data) != sourcestrip.sha256(path)
+            if new:
+                changed += 1
+                say(f"{path}: " + (" | ".join(notes) or "changed"))
+            elif notes:
+                say(f"{path}: unchanged; " + " | ".join(notes))
+            if out:
+                write_new(os.path.join(out, *name.split("/")), data)
+            elif new:
+                replace(path, data)
     if level != "report":
         say(f"{changed} of {len(done)} file(s) changed"
             + (f", each written to {out}" if out else ", each replaced") + ".")
@@ -306,8 +329,8 @@ def main(argv=None):
     # shown as its escape, not acted on by the terminal.
     projectpaths.name_from_project(stdout=True)
     parser = argparse.ArgumentParser(
-        description="Take the metadata about the people who made them out of pictures, PDFs, "
-                    "and Office and OpenDocument files, read in a sandbox.")
+        description="Take the metadata about the people who made them out of pictures, videos, "
+                    "sounds, PDFs, and Office and OpenDocument files, read in a sandbox.")
     parser.add_argument("paths", nargs="+", metavar="PATH", help="a file or a folder")
     parser.add_argument("-o", "--output", metavar="OUT", default=None,
                         help="write a copy of each file into OUT, stripped or not")

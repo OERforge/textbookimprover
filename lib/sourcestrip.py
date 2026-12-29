@@ -144,7 +144,8 @@ def keep(path, below, originals):
 
 
 def put(path, data):
-    """A source's new bytes in its place, all at once, its mode kept."""
+    """A source's new bytes, or an open file's, in its place, all at once,
+    its mode kept."""
     import projectpaths
     # A name no file has: a link planted under a fixed one would be
     # written through.
@@ -152,7 +153,11 @@ def put(path, data):
         prefix="." + os.path.basename(path)[:40] + ".", suffix=".strip", beside=path)
     try:
         with os.fdopen(handle, "wb") as fh:
-            fh.write(data)
+            if isinstance(data, bytes):
+                fh.write(data)
+            else:
+                data.seek(0)
+                shutil.copyfileobj(data, fh, 1 << 20)
         shutil.copymode(path, tmp)
         os.replace(tmp, path)
     finally:
@@ -213,8 +218,8 @@ def copy_most(original):
         return COPY_SLACK
 
 
-def read_regular(path, folder, most=RESULT_MOST):
-    """A file's bytes, read only when it's a regular file in folder itself,
+def open_regular(path, folder, most=RESULT_MOST):
+    """A file open to read, only when it's a regular file in folder itself,
     no link followed to it or to folder, and no longer than most; None
     otherwise."""
     if os.path.islink(folder) or not os.path.isdir(folder) \
@@ -225,16 +230,31 @@ def read_regular(path, folder, most=RESULT_MOST):
                          | getattr(os, "O_NONBLOCK", 0))
     except OSError:
         return None
-    try:
-        import stat
-        status = os.fstat(handle)
-        if not stat.S_ISREG(status.st_mode) or status.st_size > most:
-            return None
-        with os.fdopen(os.dup(handle), "rb") as fh:
-            data = fh.read(status.st_size + 1)
-        return data if len(data) <= most else None
-    finally:
+    import stat
+    status = os.fstat(handle)
+    if not stat.S_ISREG(status.st_mode) or status.st_size > most:
         os.close(handle)
+        return None
+    return os.fdopen(handle, "rb")
+
+
+def read_regular(path, folder, most=RESULT_MOST):
+    """open_regular's file, read whole, or None."""
+    fh = open_regular(path, folder, most)
+    if fh is None:
+        return None
+    with fh:
+        data = fh.read(most + 1)
+    return data if len(data) <= most else None
+
+
+def digest_of(fh):
+    """An open file's SHA-256, read from its start a piece at a time."""
+    digest = hashlib.sha256()
+    fh.seek(0)
+    for block in iter(lambda: fh.read(1 << 20), b""):
+        digest.update(block)
+    return digest.hexdigest()
 
 
 def held(work, under):
@@ -266,24 +286,29 @@ def _removed(work, under):
     shutil.rmtree(work, ignore_errors=True)
 
 
-def prepare(sources, work, level, keep_list, under=None):
+def prepare(sources, work, level, keep_list, under=None, looking=False):
     """The part's files to strip copied, as bytes, into work's files/,
     with the job the sandboxed program reads; [(path from sources, path,
     the copy's name)] and the marks of a download (files). under is the
     folder work must be its own folder in (held), which nothing is removed
-    through."""
+    through. looking: nothing is to change, so a video or a sound, which
+    may be of any size, isn't copied, but read where it is, as the job
+    says ("there")."""
     found, marks = files(sources)
     _removed(work, under)
     copies = os.path.join(work, COPIES)
     os.makedirs(copies)
-    listed = []
+    listed, there = [], {}
     for number, (below, path) in enumerate(found):
         name = f"{number}{os.path.splitext(path)[1].lower()}"
-        shutil.copyfile(path, os.path.join(copies, name), follow_symlinks=False)
+        if looking and metastrip.is_medium(name):
+            there[name] = os.path.abspath(path)
+        else:
+            shutil.copyfile(path, os.path.join(copies, name), follow_symlinks=False)
         listed.append((below, path, name))
     with open(os.path.join(work, JOB), "w", encoding="utf-8") as fh:
         json.dump({"level": level, "keep": list(keep_list),
-                   "files": [name for _b, _p, name in listed]}, fh)
+                   "files": [name for _b, _p, name in listed], "there": there}, fh)
     return listed, marks
 
 
@@ -295,17 +320,25 @@ def strip_copies(work):
     result = {}
     for name in job["files"]:
         path = os.path.join(work, COPIES, os.path.basename(name))
-        with open(path, "rb") as fh:
-            before = fh.read()
-        said = metastrip.strip_file(path, job["level"], job["keep"])
-        with open(path, "rb") as fh:
-            after = fh.read()
+        changes = {}
+        if name in job.get("there", {}):
+            said = metastrip.strip_file(job["there"][name], "report", job["keep"])
+        elif metastrip.is_medium(name):
+            said = metastrip.strip_file(path, job["level"], job["keep"])
+        else:
+            with open(path, "rb") as fh:
+                before = fh.read()
+            said = metastrip.strip_file(path, job["level"], job["keep"])
+            with open(path, "rb") as fh:
+                after = fh.read()
+            changes = picture_changes(before, after, name) if after != before else {}
         result[name] = {"said": [[member, list(removed)] for member, removed in said],
                         "left": [(f"{member}: " if member else "") + what
                                  for member, removed in said for what in removed
                                  if isinstance(what, metastrip.Left)],
-                        "changes": picture_changes(before, after, name) if after != before
-                        else {}}
+                        "goes": any(not isinstance(what, metastrip.Left)
+                                    for _member, removed in said for what in removed),
+                        "changes": changes}
     with open(os.path.join(work, RESULT), "w", encoding="utf-8") as fh:
         json.dump(result, fh)
 
@@ -361,26 +394,27 @@ def apply(listed, marks, work, originals, sidecar_folder, under=None):
     today = datetime.date.today().isoformat()
     for below, path, name in listed:
         said, changed = _said(result.get(name))
-        after = read_regular(os.path.join(copies, name), copies, copy_most(path))
-        with open(path, "rb") as fh:
-            before = fh.read()
+        after = open_regular(os.path.join(copies, name), copies, copy_most(path))
         if after is None:
             left.append((below, "not stripped: its copy couldn't be read back"))
             continue
-        kept = _left(result.get(name))
-        if kept:
-            left.append((below, kept[0] + (f" (and {len(kept) - 1} more)" if kept[1:] else "")))
-        if after == before:
-            continue
-        keep(path, below, originals)
-        put(path, after)
+        with after:
+            kept = _left(result.get(name))
+            if kept:
+                left.append((below, kept[0] + (f" (and {len(kept) - 1} more)"
+                                               if kept[1:] else "")))
+            was, now = sha256(path), digest_of(after)
+            if now == was:
+                continue
+            keep(path, below, originals)
+            put(path, after)
         changes.update(changed)
         what = []
         for member, removed in said or [("", ["changed"])]:
             what.append((member, "; ".join(removed)))
             rows.append({"date": today, "file": below, "inside": member,
-                         "what": "; ".join(removed), "sha256 before": sha256(data=before),
-                         "sha256 after": sha256(data=after)})
+                         "what": "; ".join(removed), "sha256 before": was,
+                         "sha256 after": now})
         done.append((below, what))
     for below, path in marks:
         mark = zonemarks.read_mark(path) or {"zone": None, "address": "", "referrer": ""}
@@ -419,8 +453,9 @@ def would_strip(sources, work, level, keep_list, run=None, under=None):
     them, nothing changed: [(path from sources, [(member, what would
     go)])], for each file whose copy the strip changed. The copies are
     stripped as strip_sources strips them, in the sandbox where run is
-    given, and removed after; under as prepare's."""
-    listed, _marks = prepare(sources, work, level, keep_list, under)
+    given, and removed after; under as prepare's. A video or a sound isn't
+    copied at private: what it says of itself is read where it is."""
+    listed, _marks = prepare(sources, work, level, keep_list, under, looking=level == "private")
     try:
         if run is None:
             strip_copies(work)
@@ -440,11 +475,17 @@ def would_strip(sources, work, level, keep_list, run=None, under=None):
         found = []
         for below, path, name in listed:
             said, _changed = _said(result.get(name))
-            after = read_regular(os.path.join(copies, name), copies, copy_most(path))
-            with open(path, "rb") as fh:
-                before = fh.read()
-            if after is None or after == before:
-                continue
+            if level == "private" and metastrip.is_medium(name):
+                entry = result.get(name)
+                if not isinstance(entry, dict) or entry.get("goes") is not True:
+                    continue
+            else:
+                after = open_regular(os.path.join(copies, name), copies, copy_most(path))
+                if after is None:
+                    continue
+                with after:
+                    if digest_of(after) == sha256(path):
+                        continue
             found.append((below, [(member, "; ".join(removed)) for member, removed in said]
                           or [("", "changed")]))
         return found

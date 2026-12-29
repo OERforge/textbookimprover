@@ -425,12 +425,13 @@ project:
     - LICENSE.txt
     - notes/*.txt
 
-  # ---- Pictures' own metadata ------------------------------------------
+  # ---- Pictures', videos', and sounds' own metadata --------------------
 
-  # What's taken out of the pictures in every output: private keeps what
-  # a picture needs and its credit and description, and takes out the
-  # rest; bare keeps only its color profile and orientation; report
-  # changes nothing and lists what private would take out.
+  # What's taken out of the pictures, videos, and sounds in every output:
+  # private keeps what one needs and its credit and description, and
+  # takes out the rest; bare keeps only a picture's color profile and
+  # orientation, and what plays a video; report changes nothing and lists
+  # what private would take out.
   strip_metadata: private
 
   # What private keeps besides: a category (gps, software, timestamps, or

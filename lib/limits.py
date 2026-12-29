@@ -47,7 +47,7 @@ memory, which .wslconfig's memory= sets).
   is read, and a megabyte's file that says a gigabyte stops the run.
   Any other zip there, a spreadsheet, an EPUB, or a .zip, in a folder of
   the sources too, is held as a deck is, by what the strip of metadata
-  reads of it alone, its pictures, PDFs, and properties
+  reads of it alone, its pictures, videos, sounds, PDFs, and properties
   (read_too_large).
 
 A program a person runs by hand that a run starts too, an unpacker, a
@@ -233,7 +233,7 @@ def document_too_large(archive, most):
 
 
 def read_too_large(archive, most, wanted):
-    """What a run would read whole of an open zip, the members whose names
+    """What a run would unpack whole of an open zip, the members whose names
     wanted takes, where that's past most (--max-document-size's bytes,
     None for no limit) and past DECK_TIMES the size of the file itself,
     which the zip has no say in: (bytes in all, the largest member's name,

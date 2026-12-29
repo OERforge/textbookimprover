@@ -18,7 +18,8 @@ for, at one of three levels:
 
 JPEG, PNG, GIF, and WebP pictures are stripped; a TIFF is named and left
 as it is. An Office or OpenDocument file loses its own properties about
-its editors, and a PDF its editors' data (strip_pdf_document).
+its editors, and a PDF its editors' data (strip_pdf_document). A video or
+a sound is lib/mediastrip.py's.
 
 The strip is lossless and repeatable: a JPEG's segments, a PNG's chunks,
 a GIF's extensions, and a WebP's chunks are dropped or rewritten, never
@@ -30,6 +31,7 @@ that can't be read is taken out rather than kept, the orientation saved
 where it can be.
 """
 
+import contextlib
 import re
 import struct
 import zlib
@@ -1005,6 +1007,23 @@ OFFICE_EXTENSIONS = (".docx", ".pptx", ".xlsx", ".docm", ".pptm", ".xlsm")
 OFFICE_PARTS = ("docProps/core.xml", "docProps/app.xml")
 
 
+# ---- a video or a sound ----
+
+def media():
+    """lib/mediastrip.py, which strips a video or a sound. It keeps of an
+    XMP packet what's kept here, so it's imported once it's wanted."""
+    import mediastrip
+    return mediastrip
+
+
+def is_medium(name):
+    """Whether a file is a video or a sound, by its name, that's stripped
+    or said not to be."""
+    import os
+    extension = os.path.splitext(name)[1].lower()
+    return extension in media().EXTENSIONS or extension in media().NOT_READ
+
+
 # ---- an output's folder ----
 
 # Containers whose pictures are stripped where they are: an EPUB, Office's
@@ -1035,31 +1054,76 @@ def zip_problem(infos):
 
 
 def reads_member(name, member):
-    """Whether strip_zip reads the member of a zip named name: a picture,
-    a PDF, or an Office or OpenDocument file's own properties, by its
+    """Whether strip_zip unpacks the member of a zip named name whole, a
+    picture, a PDF, or an Office or OpenDocument file's own properties
+    into memory, and a video or a sound it strips onto the disk, by its
     name, whatever it holds."""
+    import os
     lower = name.lower()
     return member.lower().endswith(PICTURE_EXTENSIONS + (".pdf",)) \
+        or os.path.splitext(member)[1].lower() in media().EXTENSIONS \
         or lower.endswith(OFFICE_EXTENSIONS) and member in OFFICE_PARTS \
         or lower.endswith(ODF_EXTENSIONS) and member in ODF_PARTS
 
 
+def strip_member(archive, info, tmp, level, keep):
+    """What goes of a zip's video or sound: it's written to tmp a piece at
+    a time and stripped there, since the strip reads it from place to
+    place. One of a kind that isn't stripped is only said."""
+    import bags
+    if reads_member(archive.filename, info.filename):
+        with open(tmp, "wb") as fh:
+            for piece in bags.member_pieces(archive, info):
+                fh.write(piece)
+    return media().strip(tmp, level, keep, name=info.filename)
+
+
 def strip_zip(path, level, keep, own_dates=False):
-    """The pictures inside a zip, and an Office file's own properties,
-    stripped in place, every other member and each member's entry (name,
-    date, mode, compression, order) kept; [(member, what went)]. Written
-    again only where something changed. own_dates: the Office file's
-    dates are the run's own, a writer's, not an editor's, and kept."""
+    """The pictures, videos, and sounds inside a zip, and an Office file's
+    own properties, stripped in place, every other member and each
+    member's entry (name, date, mode, compression, order) kept; [(member,
+    what went)]. Written again only where something changed. own_dates:
+    the Office file's dates are the run's own, a writer's, not an
+    editor's, and kept. A zip with a video or a sound in it is given a
+    folder of its own beside it for them while it's stripped."""
+    import os
+    import shutil
+    import zipfile
+    import projectpaths
+    with zipfile.ZipFile(path) as archive:
+        media_in_it = any(is_medium(name) for name in archive.namelist())
+    if not media_in_it:
+        return _strip_zip(path, level, keep, own_dates, None)
+    work = projectpaths.Project().temp_dir(prefix=".strip-", beside=os.path.abspath(path))
+    try:
+        return _strip_zip(path, level, keep, own_dates, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _strip_zip(path, level, keep, own_dates, work):
+    """strip_zip, with work, a folder for the videos and sounds in it."""
+    import os
     import zipfile
     import bags
-    rows, changed = [], {}
+    rows, changed, stripped = [], {}, {}
     office = path.lower().endswith(OFFICE_EXTENSIONS)
     odf = path.lower().endswith(ODF_EXTENSIONS)
     with zipfile.ZipFile(path) as archive:
         problem = zip_problem(archive.infolist())
         if problem:
             return [("", [not_read(problem)])]
-        for info in archive.infolist():
+        for number, info in enumerate(archive.infolist()):
+            if is_medium(info.filename) and not info.is_dir():
+                tmp = os.path.join(work, str(number))
+                removed = strip_member(archive, info, tmp, level, keep)
+                if removed:
+                    rows.append((info.filename, removed))
+                if level != "report" and any(not isinstance(what, Left) for what in removed):
+                    stripped[info.filename] = tmp
+                elif os.path.exists(tmp):
+                    os.remove(tmp)
+                continue
             properties = (office and info.filename in OFFICE_PARTS) or (
                 odf and info.filename in ODF_PARTS)
             pdf = info.filename.lower().endswith(".pdf")
@@ -1090,7 +1154,7 @@ def strip_zip(path, level, keep, own_dates=False):
                 rows.append((info.filename, removed))
             if new != data:
                 changed[info.filename] = new
-    if changed:
+    if changed or stripped:
         tmp = path + ".strip"
         import shutil
         with zipfile.ZipFile(path) as source, zipfile.ZipFile(tmp, "w") as out:
@@ -1099,10 +1163,13 @@ def strip_zip(path, level, keep, own_dates=False):
                     out.writestr(info, changed.get(info.filename, b""),
                                  compress_type=info.compress_type)
                     continue
+                if info.filename in stripped:
+                    with open(stripped[info.filename], "rb") as fh, out.open(info, "w") as to:
+                        shutil.copyfileobj(fh, to, 1 << 20)
+                    continue
                 # Every other member copied as it streams, never read whole.
                 with source.open(info) as fh, out.open(info, "w") as to:
                     shutil.copyfileobj(fh, to, 1 << 20)
-        import os
         os.replace(tmp, path)
     return rows
 
@@ -1367,6 +1434,24 @@ def strip_pdf(path, level, keep, own=False):
     return rows
 
 
+@contextlib.contextmanager
+def writable(path):
+    """While it's held, a file its owner may write: a copy of a read-only
+    one is read-only too, and was left with all it said (measured,
+    2026-12-29). Its mode is given back after."""
+    import os
+    import stat
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    if mode & stat.S_IWUSR:
+        yield
+        return
+    os.chmod(path, mode | stat.S_IWUSR)
+    try:
+        yield
+    finally:
+        os.chmod(path, mode)
+
+
 def strip_file(path, level="private", keep=(), own_dates=False, own_pdfs=False):
     """One file stripped in place, as strip_folder strips each:
     [(the member or "", what went)], a file that can't be read left as
@@ -1379,13 +1464,17 @@ def strip_file(path, level="private", keep=(), own_dates=False, own_pdfs=False):
                 data = fh.read()
             new, removed = strip(os.path.basename(path), data, level, keep)
             if new != data:
-                with open(path, "wb") as fh:
+                with writable(path), open(path, "wb") as fh:
                     fh.write(new)
             return [("", removed)] if removed else []
         if lower.endswith(ZIP_EXTENSIONS):
             return strip_zip(path, level, keep, own_dates)
         if lower.endswith(".pdf"):
             return strip_pdf(path, level, keep, own_pdfs)
+        if is_medium(lower):
+            with contextlib.nullcontext() if level == "report" else writable(path):
+                removed = media().strip(path, level, keep)
+            return [("", removed)] if removed else []
     except Exception as exc:  # a file that can't be read is left, and said
         return [("", [not_read(type(exc).__name__)])]
     return []
@@ -1393,12 +1482,13 @@ def strip_file(path, level="private", keep=(), own_dates=False, own_pdfs=False):
 
 def strippable(name):
     """Whether strip_file reads a file of this name."""
-    return name.lower().endswith(PICTURE_EXTENSIONS + ZIP_EXTENSIONS + (".pdf",))
+    return name.lower().endswith(PICTURE_EXTENSIONS + ZIP_EXTENSIONS + (".pdf",)) \
+        or is_medium(name)
 
 
 def strip_folder(folder, level="private", keep=(), own_dates=False, own_pdfs=False):
-    """Every picture an output's folder holds, as a file or inside a
-    container (ZIP_EXTENSIONS, a PDF), and every PDF's and Office file's
+    """Every picture, video, and sound an output's folder holds, as a file
+    or inside a container (ZIP_EXTENSIONS, a PDF), and every PDF's and Office file's
     metadata about its people, stripped in place at the level, no link
     followed; [(the file's path from folder, the member or "", what
     went)], at report what private would take out. own_dates: an Office

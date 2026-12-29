@@ -14716,8 +14716,8 @@ def case_zip_size(work):
          "file's size stops the run, the next one, and --strip-sources, each naming it and "
          "saying what to do, nothing built and the file as it was",
          lambda: all(r.returncode != 0 for r in stops) and all(
-             "ERROR: src/book/data/data.zip: the pictures, PDFs, and properties in it unpack to "
-             "400.0 KB (map.png alone to 400.0 KB) from a file of " in text
+             "ERROR: src/book/data/data.zip: the pictures, videos, sounds, PDFs, and properties "
+             "in it unpack to 400.0 KB (map.png alone to 400.0 KB) from a file of " in text
              and "take it out of src/book/." in text and "Nothing was converted." in text
              and "Traceback" not in text for text in said)
          and nothing == [] and same or fail(repr(nothing) + said[-1][-900:])),
@@ -14733,8 +14733,8 @@ def case_zip_size(work):
          "builds",
          lambda: once.returncode != 0 and "Traceback" not in once_said
          and "ERROR: big.docx's parts unpack to " in once_said
-         and "ERROR: src/book/data/data.zip: the pictures, PDFs, and properties in it unpack "
-         "to 400.0 KB" in once_said
+         and "ERROR: src/book/data/data.zip: the pictures, videos, sounds, PDFs, and "
+         "properties in it unpack to 400.0 KB" in once_said
          and "Stopping: 2 files among the part's sources are past the 300.0 KB a run reads of "
          "one (--max-document-size)" in once_said and "Nothing was converted." in once_said
          and bool(for_both) and once_built == [] and both_raised.returncode == 0
