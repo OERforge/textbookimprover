@@ -254,16 +254,18 @@ cd output/html
 python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
-Then open `http://localhost:8000/`. The captions show and YouTube's player has its address, but this server sends a file only from its beginning, so in Chrome a video can't be moved along by its slider. Without `--bind 127.0.0.1` it answers any computer on your network, which can then read everything in the folder.
+Then open `http://localhost:8000/`. The captions show and YouTube's player has its address, but this server sends a file only from its beginning, so in Chrome a video can't be moved along by its slider. Without `--bind 127.0.0.1` it answers any computer on your network, which can then read everything in the folder. And a browser keeps cookies by name and not by port, so a script in a page at `localhost` can use your sign-in at another program on your computer that you open there.
 
-`util/contrib/serve-html.py` does the same without either drawback, and its first page lists the folder's pages by their titles, those in the folders inside it too, so one run in `output/` lists every target's. With `T` the directory the tools are in ([Installation](installation.md#getting-the-tools)):
+`util/contrib/serve-html.py` does the same without these drawbacks, and its first page lists the folder's pages by their titles, those in the folders inside it too, so one run in `output/` lists every target's. With `T` the directory the tools are in ([Installation](installation.md#getting-the-tools)):
 
 ```bash
 cd output
 python3 $T/util/contrib/serve-html.py
 ```
 
-It says the address to open, `http://localhost:8000/` or the next port that's free (`--port` names one, and `--open` opens your browser there), and Ctrl-C stops either ([Contributed tools](utilities.md#contributed-tools)).
+It says the address to open, a new one each time, `http://pages-1a2b3c4d.localhost:8000/` say, at the first port from 8000 that's free. `--port` names a port, `--open` opens your browser there, and `--localhost` has it answer at `http://localhost` instead, for a browser that can't find such a name. Ctrl-C stops either server ([Contributed tools](utilities.md#contributed-tools)).
+
+From a server of any kind, a script in a page can read every file in the folder you run it in, and send them elsewhere, which one in a page opened from its folder can't. So run it in a folder of built pages, and build a book you don't trust with `--active-content strip` before you look at it ([A file that can do more than be read](layout.md#a-file-that-can-do-more-than-be-read)).
 
 #### What a video's file says about its people
 

@@ -27584,7 +27584,9 @@ def check_serve_html():
     """util/contrib/serve-html.py: a folder's pages listed by title, its
     files sent whole or in the part asked for, a page's captions as WebVTT;
     and nothing hidden, outside the folder, by a name or by a link, or to
-    a request that names another host; nor a pipe opened."""
+    a request that names another host; nor a pipe opened. It answers at a
+    name of its own, new each time it's run, and at localhost only where
+    it's asked to, and then at no other."""
     import http.client
     script = os.path.join(ROOT, "util", "contrib", "serve-html.py")
     work = tempfile.mkdtemp(prefix="unit-serve-")
@@ -27610,14 +27612,16 @@ def check_serve_html():
     running = subprocess.Popen([sys.executable, script, book, "--port", "0"],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     first = running.stdout.readline()
-    port = int(re.search(r"http://localhost:(\d+)/", first)[1])
+    hint = running.stdout.readline()
+    own, port = re.search(r"http://(pages-[0-9a-f]{8}\.localhost):(\d+)/", first).groups()
+    port = int(port)
     got = {}
 
-    def ask(address, method="GET", host=None, **headers):
-        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    def ask(address, method="GET", host=None, at=port, **headers):
+        connection = http.client.HTTPConnection("127.0.0.1", at, timeout=20)
         try:
             connection.putrequest(method, address, skip_host=True)
-            connection.putheader("Host", host or f"localhost:{port}")
+            connection.putheader("Host", host or f"{own}:{port}")
             for name, value in headers.items():
                 connection.putheader(name, value)
             connection.endheaders()
@@ -27641,8 +27645,27 @@ def check_serve_html():
                 "/out.txt", "/up/outside.txt", "/seen.html", "/pipe.html") if links else ())}
         within = ask("/same.vtt")[0] if links else 200
         hosts = [ask("/one.html", host=host)[0] for host in (
-            "127.0.0.1", f"LOCALHOST:{port}", "example.org", f"example.org:{port}",
-            "localhost.example.org", "localhost:80:80", " ")]
+            own, f"{own.upper()}:{port}", "localhost", f"localhost:{port}", "127.0.0.1",
+            f"127.0.0.1:{port}", "pages-00000000.localhost", f"a.{own}", "example.org",
+            f"{own}.example.org", f"{own}:80:80", " ")]
+        asked = subprocess.Popen([sys.executable, script, book, "--port", "0", "--localhost"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            second, unhinted = asked.stdout.readline(), asked.stdout.readline()
+            other = int(re.search(r"http://localhost:(\d+)/", second)[1])
+            plain = [ask("/one.html", host=host, at=other)[0] for host in (
+                f"localhost:{other}", "LOCALHOST", "127.0.0.1", own, "pages.localhost",
+                "example.org", "localhost.example.org", "localhost:80:80")]
+        finally:
+            asked.terminate()
+            asked.communicate(timeout=60)
+        again = subprocess.Popen([sys.executable, script, book, "--port", "0"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            third = again.stdout.readline()
+        finally:
+            again.terminate()
+            again.communicate(timeout=60)
         posted = ask("/one.html", "POST")[0]
         taken = subprocess.run([sys.executable, script, book, "--port", str(port)],
                                capture_output=True, text=True, timeout=60)
@@ -27656,7 +27679,7 @@ def check_serve_html():
     return [
         ("it says where it is, and lists the folder's pages by title, by the folder each is in, "
          "each value a page gives escaped, and none it doesn't give out",
-         lambda: first.startswith(f"The pages in {book}: http://localhost:{port}/")
+         lambda: first == f"The pages in {book}: http://{own}:{port}/\n"
          and re.findall(r'<a href="([^"]*)">(.*?)</a>', listed)
          == [("/one.html", "One &amp; &lt;b&gt;"),
              ("/two%20%26%20%3Ci%3E.htm", "two &amp; &lt;i&gt;.htm"),
@@ -27685,9 +27708,16 @@ def check_serve_html():
         ("nothing outside the folder is, nothing hidden, by a name or by a link, and no pipe is "
          "opened",
          lambda: set(refused.values()) == {404} and within == 200 or fail(repr(refused))),
-        ("a request that names another host is refused, and so is one to change anything",
-         lambda: hosts == [200, 200, 403, 403, 403, 403, 403] and posted == 501
+        ("a request that names another host is refused, localhost among them, where a page's "
+         "script could use what other programs keep, and so is one to change anything",
+         lambda: hosts == [200, 200] + [403] * 10 and posted == 501
          or fail(repr(hosts) + str(posted))),
+        ("its name is new each time it's run, and it says what to do where a browser can't find "
+         "it: --localhost, which answers there and at no other name",
+         lambda: re.search(r"//(pages-[0-9a-f]{8}\.localhost):", third)[1] != own
+         and "use --localhost" in hint and "Ctrl-C" in unhinted
+         and plain == [200, 200, 200] + [403] * 5
+         or fail(third + hint + unhinted + repr(plain))),
         ("a name asked for that isn't there is said once, with no line break of its own",
          lambda: lines.count("Not found: /gone\\x0a.html\n") == 1 or fail(lines)),
         ("a port in use, and a folder that isn't there, are said in a line",

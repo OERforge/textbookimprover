@@ -20,11 +20,20 @@ asked for, and answers this computer alone.
 
 What it answers with: the folder's files, but none that is hidden (its
 name, or a folder's, starts with a dot), and none that a link in the
-folder leads outside it to. Any program on this computer can ask for
-them while it runs, other people's among them where the computer is
-shared, and so can the scripts of a page it shows, which could read
-nothing from a folder. So run it in a folder of pages, not in your home
-folder, and not on pages you wouldn't open from a website.
+folder leads outside it to. A script in a page it shows can read every
+one of them and send them to a website, as one in a page opened from the
+folder can't. So run it in a folder of built pages, not in your home
+folder, and build a book you don't trust with --active-content strip
+before you look at it. While this runs, another program on this computer
+that learns its address can ask for the files too.
+
+Its address is new each time it's run (pages-1a2b3c4d.localhost, which a
+browser takes for this computer). A browser keeps cookies by name, not by
+port. At localhost a script in a page could use your sign-in at any other
+program on this computer that you open in a browser, and could leave
+cookies, or a script of its own, for whatever is shown there next. If
+your browser can't find the address, --localhost has this answer at
+http://localhost, as other local servers do, and not at a new name.
 
 Copyright 2026 Robert Szarka
 
@@ -48,6 +57,7 @@ import http.server
 import mimetypes
 import os
 import re
+import secrets
 import stat
 import sys
 from email.utils import formatdate
@@ -209,13 +219,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
     timeout = 60
     folder = None                       # set by server()
     missed = None
+    names = ()
 
     def ours(self):
-        """Whether the request came to this computer by its own name. A
+        """Whether the request names one of the names this answers to. A
         website whose name is made to lead here (DNS rebinding) asks for
-        its own, and could read what it's answered with."""
+        its own, and could read what it's answered with. And a page shown
+        at this run's name could open itself again at localhost, where the
+        name keeps it from, if this answered there too."""
         host = (self.headers.get("Host") or "").strip().lower()
-        return re.sub(r":[0-9]+\Z", "", host) in ("localhost", "127.0.0.1")
+        return re.sub(r":[0-9]+\Z", "", host) in self.names
 
     def answer(self, status, kind, length, **headers):
         self.send_response(status)
@@ -237,7 +250,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self.ours():
-            self.words(403, "This answers http://localhost and http://127.0.0.1 alone.")
+            self.words(403, "Open the address serve-html.py gave when it was started.")
             return
         if urlsplit(self.path).path == "/":
             data = listing(self.folder)
@@ -306,9 +319,11 @@ class Server(http.server.ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
 
 
-def server(folder, port=None):
-    """A server of folder at port, or at the first free one from 8000."""
-    handler = type("FolderHandler", (Handler,), {"folder": folder, "missed": set()})
+def server(folder, names, port=None):
+    """A server of folder, answering to names, at port, or at the first
+    free one from 8000."""
+    handler = type("FolderHandler", (Handler,),
+                   {"folder": folder, "missed": set(), "names": names})
     tried = [port] if port is not None else range(FIRST_PORT, FIRST_PORT + PORTS)
     for number in tried:
         try:
@@ -329,6 +344,10 @@ def main():
     parser.add_argument("--port", type=int,
                         help="the port to answer at (the first free one from "
                              f"{FIRST_PORT}, unless one is named)")
+    parser.add_argument("--localhost", action="store_true",
+                        help="answer at http://localhost, not at a new name, for a browser "
+                             "that can't find one; a page's scripts can then reach what "
+                             "other programs on this computer keep there")
     parser.add_argument("--open", action="store_true",
                         help="open the list of pages in your browser")
     args = parser.parse_args()
@@ -337,9 +356,13 @@ def main():
         parser.error(f"{shown(args.folder)} isn't a folder")
     if args.port is not None and not 0 <= args.port <= 65535:
         parser.error("a port is a number up to 65535")
-    with server(folder, args.port) as serving:
-        address = f"http://localhost:{serving.server_address[1]}/"
+    names = ("localhost", "127.0.0.1") if args.localhost \
+        else (f"pages-{secrets.token_hex(4)}.localhost",)
+    with server(folder, names, args.port) as serving:
+        address = f"http://{names[0]}:{serving.server_address[1]}/"
         print(f"The pages in {shown(folder)}: {address}")
+        if not args.localhost:
+            print("If your browser can't find that address, use --localhost.")
         print("Ctrl-C stops this.", flush=True)
         if args.open:
             import webbrowser
