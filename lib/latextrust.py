@@ -692,7 +692,7 @@ GEOMETRY_KEYS = ("left", "right", "top", "bottom", "inner", "outer", "margin", "
                  "marginparwidth", "marginparsep")
 GEOMETRY_ITEM = re.compile(r"(" + "|".join(GEOMETRY_KEYS) + r")=(.+)")
 # A color by its name, as xcolor knows it or TextbookImprover's own LaTeX
-# defines it (oerlink): a name nothing defines stops LaTeX.
+# defines it (oerlink, oerlinkaaa): a name nothing defines stops LaTeX.
 PAGE_COLOR = re.compile(r"[A-Za-z][A-Za-z0-9]{0,63}")
 # A face by its family, any TeX or the system has: words of letters and
 # digits, a space or a hyphen between two, so nothing in it reads as a
@@ -713,7 +713,7 @@ FACE_FILES = ("IBMPlexSerif", "IBMPlexSans", "IBMPlexMono", "NotoSans",
               "IBMPlexMath-Regular.otf", "NotoSansMath-Regular.ttf")
 FACE_OPTIONS = ("Extension=.otf", "Extension=.ttf", "UprightFont=*-Regular", "BoldFont=*-Bold",
                 "ItalicFont=*-Italic", "BoldItalicFont=*-BoldItalic")
-PAGE_FLAGS = ("ragged-right", "wcag-aaa", "colorlinks")
+PAGE_FLAGS = ("ragged-right", "wcag-aaa", "colorlinks", "underline-links")
 # ragged-right, which the build reads itself, takes no and off as false
 # too, words to YAML 1.2 (build-pdf.py's meta_truth).
 RAGGED_WORDS = ("no", "off")

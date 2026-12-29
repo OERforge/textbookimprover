@@ -181,7 +181,12 @@ RAGGED_RIGHT = ("\\makeatletter\n"
 # Pandoc's own blue is 2.4:1 against black, short of the 3:1 WCAG's G183
 # asks of a link known from the text by its color alone. \providecolor,
 # so a book's own LaTeX, which comes first, can define it otherwise.
-LINK_COLOR = "\\RequirePackage{xcolor}\n\\providecolor{oerlink}{HTML}{005AC8}\n"
+# And the page for WCAG 1.4.8's (bin/pdf-layout-wcag-aaa.yaml), a darker
+# one, oerlinkaaa: #0050B4, 7.5:1 against white, over the 7:1 1.4.6 (AAA)
+# asks of text, and 2.8:1 against black, so that page's links are
+# underlined too (LINK_LINES).
+LINK_COLOR = ("\\RequirePackage{xcolor}\n\\providecolor{oerlink}{HTML}{005AC8}\n"
+              "\\providecolor{oerlinkaaa}{HTML}{0050B4}\n")
 # A color as a metadata file can name one for the contents (toccolor):
 # xcolor's name, or a mix of names and percentages (blue!60!black).
 COLOR_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:!\d+(?:\.\d+)?(?:![A-Za-z][A-Za-z0-9]*)?)*")
@@ -1485,6 +1490,9 @@ def book_metadata(project, resolved, base, numbered, labeled=True):
     # held to its form at every level, so a page that sets them holds no
     # LaTeX, and is taken below --trust-latex yes.
     ours += own_spacing(meta.pop("paragraph-space", None), meta.pop("note-spacing", None))
+    # And its links underlined, a cue besides their color.
+    if meta_truth(meta.pop("underline-links", None)):
+        ours += latexbuild.LINK_LINES
     # A page meant to meet WCAG 1.4.8 (AAA), as the metadata file says
     # (wcag-aaa, bin/pdf-layout-wcag-aaa.yaml): its lines measured
     # (latexbuild.LINE_LENGTH), and the run warns where they're too long.

@@ -783,6 +783,37 @@ def book_template(work, warn=None, source=None):
     return path
 
 
+# The book's links underlined, as a page file's underline-links asks
+# (bin/pdf-layout-wcag-aaa.yaml), so that a reader who can't tell the
+# links' color from the text's still finds them. lua-ul draws the line,
+# in the link's color (luacolor) and across a line's end, inside the
+# color's group. Only a link of the book's text, which pdf-target.lua
+# gives its description (\OERLinkContents): a note's mark is known by its
+# place above the line, and a contents page's entries by being its
+# entries, and neither has one. A picture in a link isn't underlined, nor
+# is one in underlined text, which pandocbounded holds, every one's.
+LINK_LINES = r"""\ifdefined\directlua
+\IfPackageLoadedF{luacolor}{\usepackage{luacolor}}
+\IfPackageLoadedF{lua-ul}{\usepackage[soul]{lua-ul}}
+\newunderlinetype\OERLinkLine{\leaders\vrule height -.18ex depth .26ex}
+\ExplSyntaxOn
+\clist_map_inline:nn { URI, GoTo, GoToR, Launch, Named }
+  {
+    \hook_gput_code:nnn { pdfannot/link/#1/begin } { oer/line }
+      {
+        \group_begin:
+        \tl_if_empty:NF \g__oer_link_contents_tl { \OERLinkLine }
+      }
+    \hook_gput_code:nnn { pdfannot/link/#1/end } { oer/line } { \group_end: }
+    \hook_gset_rule:nnnn { pdfannot/link/#1/begin } { oer/line } { after } { hyp/color }
+  }
+\AddToHook { cmd/pandocbounded/before } { \group_begin: \LuaULResetUnderline * \scan_stop: }
+\AddToHook { cmd/pandocbounded/after } { \group_end: }
+\ExplSyntaxOff
+\fi
+"""
+
+
 # A page meant to meet WCAG 1.4.8 (AAA), as bin/pdf-layout-wcag-aaa.yaml
 # says it is (wcag-aaa), has its lines measured as they're set: each full
 # line of the text, a paragraph's lines but its last, of a paragraph as

@@ -30,17 +30,19 @@ linestretch: 1.25
 # Text not justified.
 ragged-right: true
 
-# Links in the default's blue, oerlink (bin/pdf-layout.yaml), the
-# contents in black. It has 6.4:1 against the page, short of the 7:1
-# WCAG 1.4.6 (AAA) asks of text: no color has both 7:1 against white and
-# 3:1 against black text, so a link held to 1.4.6 needs a cue besides its
-# color, which this page doesn't give.
+# Links in a darker blue than the default's, and underlined; the
+# contents in black. oerlinkaaa is #0050B4, which the build defines: it
+# has 7.5:1 against the page, over the 7:1 WCAG 1.4.6 (AAA) asks of text,
+# where the default's blue has 6.4:1. No color has both that and 3:1
+# against black text, which a link known by its color alone needs, so
+# the links are underlined too (underline-links, TextbookImprover's own).
 colorlinks: true
-linkcolor: oerlink
-urlcolor: oerlink
-citecolor: oerlink
-filecolor: oerlink
+linkcolor: oerlinkaaa
+urlcolor: oerlinkaaa
+citecolor: oerlinkaaa
+filecolor: oerlinkaaa
 toccolor: black
+underline-links: true
 
 # TextbookImprover's own: the page is meant to meet the criterion, so a
 # book's build on it measures the text's full lines as they're set and
@@ -55,7 +57,7 @@ wcag-aaa: true
 # and captions spaced as the text is, 1.5 times their type's size, where
 # setspace and the caption package would set them single-spaced
 # (note-spacing). Both are TextbookImprover's own, which the build writes
-# as LaTeX itself, so the page holds none, and a copy of it is taken
-# below --trust-latex yes.
+# as LaTeX itself, as it does underline-links, so the page holds none, and
+# a copy of it is taken below --trust-latex yes.
 paragraph-space: 1em
 note-spacing: 1.25

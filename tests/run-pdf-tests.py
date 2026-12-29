@@ -1499,14 +1499,18 @@ def build_aaa(work):
     os.makedirs(work)
     two = (FOOTER_TWO + AAA_TABLE + "\n![" + FOOTER_CAPTION * 3 + "Henceforth.](cc.png)\n"
            + "".join("\n" + FOOTER_WORDS * 4 + "\n" for _ in range(4))
-           + "\n" + "\\\n".join("A short line of a poem, %d." % i for i in range(30)) + "\n")
+           + "\n" + "\\\n".join("A short line of a poem, %d." % i for i in range(30)) + "\n"
+           # Links: one over a line's end, a picture's, and one in a note.
+           + "\n# Three\n\nHere is a link to [" + "linked words, " * 9 + "the last](https://example.org/a), "
+           "and after it a note.[^aaa]\n\n[![A dot.](cc.png){width=1cm}](https://example.org/p)\n\n"
+           "[^aaa]: A note with [a link](https://example.org/n) in it.\n")
     for name, text in (("one.md", FOOTER_ONE), ("two.md", two)):
         with open(place(work, name), "w", encoding="utf-8") as fh:
             fh.write(text)
     shutil.copy(os.path.join(BIN, "pdf-layout-wcag-aaa.yaml"), work)
     with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
         fh.write("project:\n  title: AAA\n  identifier: org.example.aaa\n"
-                 "  language: en-US\n  contents:\n    - one\n    - two\n")
+                 "  language: en-US\n  contents:\n    - generate: toc\n    - one\n    - two\n")
     png(place(work, "cc.png"), (0, 0, 0))
     with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  pdf:\n    format: pdf\n    pdf:\n"
@@ -5317,6 +5321,37 @@ def page_fills(path, page):
 # The default page's link color, #005AC8 (bin/pdf-layout.yaml's oerlink),
 # as the PDF's content fills with it.
 LINK_BLUE = (0.0, 0.353, 0.784)
+# And the page for WCAG 1.4.8's, #0050B4 (oerlinkaaa).
+LINK_AAA = (0.0, 0.314, 0.706)
+
+
+def lines_in(path, page, color):
+    """[(left, height, length)] of each level line the page strokes in the
+    RGB color (RG), as page_fills rounds one, in points; none where
+    there's no such page."""
+    if page is None or not os.path.exists(path):
+        return []
+    pikepdf = pdfparagraphs.pikepdf
+    found, stroke, ctm, saved, at = [], None, [1, 0, 0, 1, 0, 0], [], None
+    with pikepdf.open(path) as pdf:
+        for operands, op in pikepdf.parse_content_stream(pdf.pages[page]):
+            op = str(op)
+            if op == "q":
+                saved.append((ctm, stroke))
+            elif op == "Q" and saved:
+                ctm, stroke = saved.pop()
+            elif op == "cm":
+                ctm = pdftext._times([float(x) for x in operands], ctm)
+            elif op == "RG":
+                stroke = tuple(round(float(v), 3) for v in operands)
+            elif op in ("G", "K"):
+                stroke = None
+            elif op == "m":
+                at = [float(x) for x in operands]
+            elif op == "l" and at and stroke == color and float(operands[1]) == at[1]:
+                left = pdftext._times([1, 0, 0, 1] + at, ctm)
+                found.append((left[4], left[5], (float(operands[0]) - at[0]) * ctm[0]))
+    return found
 
 
 def artifact_rules(path):
@@ -6515,7 +6550,9 @@ def default_checks(default_path, default_said, lacking_path, lacking_said):
                                               page_holding(default_path, "a plain link"))
               and page_holding(default_path, "Contents") is not None
               and LINK_BLUE not in page_fills(default_path,
-                                              page_holding(default_path, "Contents"))),
+                                              page_holding(default_path, "Contents"))
+              and not lines_in(default_path, page_holding(default_path, "a plain link"),
+                               LINK_BLUE)),
              ("a metadata file's toccolor colors the contents' links where links are "
               "colored, and is left out, with a word, where it names no color",
               lambda: (lambda c: build_pdf.contents_color({}) is None
@@ -7707,6 +7744,8 @@ def aaa_checks(aaa_path, aaa_said, latin_path, latin_said, lacking_path, lacking
                     and squeezed(last) in squeezed(line[3])), len(found) - 1)
         return found[start:end + 1]
     note = lines_from(opening, "The note.") if opening is not None else []
+    linked, contents = (page_holding(aaa_path, words) for words in ("Here is a link", "Contents"))
+    drawn = lines_in(aaa_path, linked, LINK_AAA)
     figure = page_holding(aaa_path, "Each sentence of this caption")
     caption = lines_from(figure, "Each sentence of this caption", "Henceforth") \
         if figure is not None else []
@@ -7725,6 +7764,19 @@ def aaa_checks(aaa_path, aaa_said, latin_path, latin_said, lacking_path, lacking
          lambda: len(note) > 2 and len(caption) > 2
          and abs(commonest_leading(note) - 1.5 * 10.38) < 0.15
          and abs(commonest_leading(caption) - 1.5 * 12.45) < 0.15),
+        # The link's two lines, the first from after its words to the line's
+        # end and the second from the margin, and the note's, set in from
+        # it; the picture, at the margin, has none.
+        ("its links are #0050B4 (oerlinkaaa), 7.5:1 against the page, over the 7:1 WCAG 1.4.6 "
+         "(AAA) asks, and underlined in it, over a line's end and in a note, but not a note's "
+         "mark, a linked picture, or a contents page's entry, which is black",
+         lambda: LINK_AAA in page_fills(aaa_path, linked) and len(drawn) == 3
+         and drawn[0][0] > 100 and abs(drawn[1][0] - 72) < 1 and drawn[0][1] > drawn[1][1] > drawn[2][1]
+         and drawn[2][0] > 100
+         and LINK_AAA in page_fills(aaa_path, opening)
+         and not lines_in(aaa_path, opening, LINK_AAA)
+         and contents is not None and LINK_AAA not in page_fills(aaa_path, contents)
+         and not lines_in(aaa_path, contents, LINK_AAA)),
         # build-pdf.py's line_warning and face_warning, from what the page's
         # measure of its lines said (latexbuild.LINE_LENGTH).
         # The poem's lines, each ended by a forced break, aren't full lines:
