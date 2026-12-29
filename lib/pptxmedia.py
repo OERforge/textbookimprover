@@ -373,10 +373,9 @@ def mark(doc, target, project, out_dir, to_png):
             if captions is None:
                 problems.append(f"{name}, which isn't a file the book may read")
                 continue
-            with open(captions, "rb") as fh:
-                if not fh.read(9).removeprefix(b"\xef\xbb\xbf").startswith(b"WEBVTT"):
-                    problems.append(f"{name}, which isn't WebVTT")
-                    continue
+            if not players.webvtt(captions):
+                problems.append(f"{name}, which isn't WebVTT")
+                continue
             language = said.get("srclang") or ""
             if not re.fullmatch(r"[A-Za-z0-9-]+", language):    # as a page's player takes one
                 language = ""

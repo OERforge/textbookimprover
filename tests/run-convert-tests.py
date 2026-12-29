@@ -10784,7 +10784,7 @@ def case_players(work):
     and a Markdown and an AsciiDoc copy read back to the same player. One
     whose file, or whose captions, aren't there stops the run, one on
     another server stops it but with --allow-remote-pictures, and one that
-    can't be kept is said."""
+    can't be kept is said. An EPUB claims the captions it holds alone."""
     def write(folder, files):
         for name, text in files.items():
             os.makedirs(os.path.dirname(place(folder, name)), exist_ok=True)
@@ -10883,6 +10883,38 @@ def case_players(work):
         "left", 'Before.\n\n<video src="javascript:void(0)">Words one.</video>\n\n'
         '<video src="a.mp4">\n\nWords two.', **{"a.mp4": DUMMY_MP4})
     left_page = page(left_in, "html", "one.html")
+
+    def claimed(name, first, second):
+        """What an EPUB of two videos, each with a file of captions, says
+        of them: (its features, its summary, its tracks, what the run said)."""
+        folder, _, said = stopped(name, "\n\n".join(
+            f'<video src="{n}.mp4"><track kind="captions" src="{track}" srclang="en"></video>'
+            for n, track in (("a", first[0]), ("b", second[0]))),
+            **dict([("a.mp4", DUMMY_MP4), ("b.mp4", DUMMY_MP4), first, second]))
+        for each in os.listdir(place(folder, "epub")) if exists(folder, "epub") else ():
+            with zipfile.ZipFile(place(folder, "epub", each)) as book:
+                texts = {n: book.read(n).decode("utf-8") for n in book.namelist()
+                         if n.endswith((".opf", ".xhtml"))}
+            package = next(text for n, text in texts.items() if n.endswith(".opf"))
+            return (re.findall(r'schema:accessibilityFeature">([^<]*)<', package),
+                    " ".join(re.findall(r'schema:accessibilitySummary">([^<]*)<', package)),
+                    len(re.findall("<track", "".join(texts.values()))), said)
+        return [], "", 0, said
+    # The second as an editor on Windows saves one.
+    both = claimed("captioned", ("a.vtt", DUMMY_VTT),
+                   ("b c.vtt", "\ufeff" + DUMMY_VTT.replace("\n", "\r\n")))
+    # A Markdown page's captions that name no kind.
+    bare_in = beside(work, "bare")
+    write(bare_in, {"a.mp4": DUMMY_MP4, "a.vtt": DUMMY_VTT, "one.md":
+                    "# One\n\n[![A dot.](a.mp4)[English](a.vtt){.track srclang=en}]{.player}\n"})
+    convert(bare_in, "targets:\n  epub:\n    format: epub3\n", fixtures=())
+    bare = ""
+    for each in os.listdir(place(bare_in, "epub")) if exists(bare_in, "epub") else ():
+        with zipfile.ZipFile(place(bare_in, "epub", each)) as book:
+            bare = "".join(book.read(n).decode("utf-8") for n in book.namelist()
+                           if n.endswith((".opf", ".xhtml")))
+    subrip = claimed("subrip", ("a.vtt", DUMMY_VTT),
+                     ("b.srt", "1\n00:00:00,000 --> 00:00:02,000\nDummy words.\n"))
     return [
         ("a page plays a <video> as its source has it, by name: its files, its captions, its "
          "description, and its size, but not a handler or autoplay",
@@ -10937,6 +10969,18 @@ def case_players(work):
          and "accessModeSufficient\">textual,visual,auditory<" in opf
          and "It plays 6 videos and 2 sound recordings, 1 with captions." in opf
          or fail(opf[:3000])),
+        ("and claims closed captions where every video has a WebVTT file of them, one with a "
+         "byte order mark and Windows' line ends too",
+         lambda: "closedCaptions" in both[0] and "2 videos, 2 with captions." in both[1]
+         and both[2] == 2 and "captions are left out" not in both[3] or fail(repr(both)[-1500:])),
+        ("and of a Markdown page's captions that name no kind, which are written as captions",
+         lambda: '<track kind="captions"' in bare and ">closedCaptions<" in bare
+         and "1 video, 1 with captions." in bare or fail(bare[-1500:])),
+        ("but not for a file of another kind, which is left out of it with a warning",
+         lambda: "closedCaptions" not in subrip[0] and "readingOrder" in subrip[0]
+         and "2 videos, 1 with captions." in subrip[1] and subrip[2] == 1
+         and "WARNING: a video's captions are left out of the EPUB: b.srt, which isn't WebVTT."
+         in subrip[3] or fail(repr(subrip)[-1500:])),
         ("a Word file has each one's description, or its file's name, after a word for what it "
          "describes, and no file; fidelity.csv names each",
          lambda: "Video: A dot &quot;crosses&quot; the screen." in word

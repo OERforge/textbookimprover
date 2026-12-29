@@ -27161,8 +27161,9 @@ def check_players():
     lib/players.py counts them: the extensions of each, one list written in
     Lua, in Python, and in lib/filekinds.py; what's kept of a stranger's
     <video>, by name and in quotes, its addresses only a file's or a
-    server's, and no mark a page could write; and which of a book's a
-    target has."""
+    server's, and no mark a page could write; which of a book's a target
+    has, and which of their captions it can play; and how a WebVTT file
+    begins."""
     import filekinds
     import players
     lua = os.path.join(ROOT, "bin", "players.lua")
@@ -27184,6 +27185,16 @@ def check_players():
     book = [{"t": "Para", "c": [player("a.mp4", ("source", "a.webm"), ("track", "a.vtt")),
                                 image("b.mp3"), image("c.png")]},
             {"t": "Para", "c": [image("https://example.org/far.mp4?x=1.png")]}, passage]
+    asked, begun = [], []
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "file")
+        for data in (b"WEBVTT", b"WEBVTT\n\n", b"WEBVTT\r\n", b"WEBVTT - Words", b"WEBVTT\tWords",
+                     b"\xef\xbb\xbfWEBVTT\n",
+                     b"", b"1\n00:00:00,000 --> 00:00:01,000\n", b"WEBVTTX\n", b"webvtt\n",
+                     b"\nWEBVTT\n", "WEBVTT\n".encode("utf-16")):
+            with open(path, "wb") as fh:
+                fh.write(data)
+            begun.append(players.webvtt(path))
     kinds = [players.kind(image(*given)) for given in (
         ("a.MP4",), ("a.b.ogg?x#t=1",), ("data:audio/mpeg;base64,AA",), ("a.png",), ("mp4",),
         ("https://example.org/watch", "", [("player", "video")]), ("a.png?b.mp4",))]
@@ -27202,6 +27213,19 @@ def check_players():
          "target's passage",
          lambda: players.held(book, "epub") == {"video": 1, "audio": 1, "captioned": 1}
          and players.held(book, "web") == {"video": 2, "audio": 1, "captioned": 1}),
+        ("and captions the target can't play aren't counted, the file's address asked",
+         lambda: players.held(book, "epub", asked.append)
+         == {"video": 1, "audio": 1, "captioned": 0} and asked == ["a.vtt"]
+         and players.held(book, "epub", lambda address: True)["captioned"] == 1),
+        ("a track that names no kind is captions, as the player writes it, and subtitles aren't",
+         lambda: [players.captions({"t": "Link", "c": [["", [mark], attributes], [], ["a.vtt", ""]]})
+                  for mark, attributes in (("track", []), ("track", [["kind", "captions"]]),
+                                           ("track", [["kind", "subtitles"]]),
+                                           ("track", [["kind", ""]]), ("source", []))]
+         == [True, True, False, False, False]),
+        ("a WebVTT file begins with its name and then a space, a line's end, or nothing, a byte "
+         "order mark before it or not",
+         lambda: begun == [True] * 6 + [False] * 6 or fail(repr(begun))),
         ("what a PDF doesn't play is said, each file once, and nothing where there's none",
          lambda: "WARNING: the pdf target can't play a video or a sound" in
          players.not_played(book + book, "pdf") and players.not_played(book + book, "pdf")

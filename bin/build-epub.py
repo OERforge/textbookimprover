@@ -1310,6 +1310,19 @@ PLAYED_TIME = re.compile(PLAYED_FROM + '([0-9.:,]+)"')
 PLAYED_SRC = re.compile(r'(\ssrc="[^"#]*)"')
 
 
+def captions_left(address, paths, readable):
+    """(the file a <track>'s address names, why it's left out of the EPUB
+    or None), by one rule for what add_captions puts in the package and
+    what the package says of its captions, which is written first."""
+    found = paths.referenced(unquote(address))
+    shown = os.path.basename(found)
+    if readable(found) or not os.path.isfile(found):
+        return found, f"{shown}, which isn't a file the book may read"
+    if not players.webvtt(found):
+        return found, f"{shown}, which isn't WebVTT"
+    return found, None
+
+
 def add_captions(path, paths):
     """A video's captions (<track>) put in the package beside it: Pandoc's
     writer puts there what a <video>, a <source>, and a poster name, and
@@ -1331,16 +1344,12 @@ def add_captions(path, paths):
     added, problems = {}, []               # {address: (name, bytes) or None}
 
     def read(address):
-        found = paths.referenced(unquote(html_unescape(address)))
-        shown = os.path.basename(found)
-        if readable(found) or not os.path.isfile(found):
-            problems.append(f"{shown}, which isn't a file the book may read")
+        found, problem = captions_left(html_unescape(address), paths, readable)
+        if problem:
+            problems.append(problem)
             return None
         with open(found, "rb") as fh:
             data = fh.read()
-        if not data.removeprefix(b"\xef\xbb\xbf").startswith(b"WEBVTT"):
-            problems.append(f"{shown}, which isn't WebVTT")
-            return None
         return "media/captions%d.vtt" % sum(1 for each in added.values() if each), data
 
     def fix(m):
@@ -1592,7 +1601,12 @@ def build(paths, name, resolved, keep, intermediates=None):
     else:
         assembly.add_tree(tree)
     assembly.finish()
-    assembly.found["players"] = players.held(assembly.blocks, name)
+    # The captions the EPUB will hold alone: one left out (add_captions)
+    # was claimed all the same, as closedCaptions and in the summary.
+    readable = texreads.rule(paths)
+    assembly.found["players"] = players.held(
+        assembly.blocks, name,
+        lambda address: captions_left(address, paths, readable)[1] is None)
     title_page = wants_title_page(str(resolved["title_page"]), tree, assembly)
     numbering = str(resolved["notes.numbering"])
     placement = str(resolved["notes.placement"])

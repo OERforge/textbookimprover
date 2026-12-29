@@ -217,7 +217,7 @@ A page has a video or a sound in either of two ways, in Markdown or in HTML, and
 [WebM](clip.webm){.source type="video/webm"}]{.player}
 ```
 
-`{time="10,20"}` after the file plays it from 10 seconds to 20 alone. A link of class `track` is a captions file, its text the name a reader chooses it by, `kind` what it holds (`captions`, `subtitles`, `descriptions`, or `chapters`), and `srclang` its language; a link of class `source` is the same video in another format. `poster` is the picture shown before the video plays. This is Pandoc's own Markdown (a [bracketed span](https://pandoc.org/MANUAL.html#extension-bracketed_spans) and [attributes](https://pandoc.org/MANUAL.html#extension-link_attributes)), but what makes a player of it is TextbookImprover: Pandoc alone shows the captions file as a link.
+`{time="10,20"}` after the file plays it from 10 seconds to 20 alone. A link of class `track` is a captions file, its text the name a reader chooses it by, `kind` what it holds (`captions`, as one with no `kind` is, `subtitles`, `descriptions`, or `chapters`), and `srclang` its language; a link of class `source` is the same video in another format. `poster` is the picture shown before the video plays. This is Pandoc's own Markdown (a [bracketed span](https://pandoc.org/MANUAL.html#extension-bracketed_spans) and [attributes](https://pandoc.org/MANUAL.html#extension-link_attributes)), but what makes a player of it is TextbookImprover: Pandoc alone shows the captions file as a link.
 
 **In HTML**, in a Markdown page or an HTML one, it's the element a browser reads:
 

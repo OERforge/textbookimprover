@@ -45,6 +45,9 @@ KINDS = {".mp4": "video", ".m4v": "video", ".mov": "video", ".webm": "video",
          ".opus": "audio", ".wav": "audio", ".flac": "audio"}
 DATA = re.compile(r"\s*data:(video|audio)/", re.I)
 REMOTE = re.compile(r"\s*(?:https?:|//)", re.I)
+# How a WebVTT file begins, which is what a <track> and PowerPoint play: a
+# file of another kind (SubRip's .srt) shows no captions.
+WEBVTT = re.compile(rb"(?:\xef\xbb\xbf)?WEBVTT(?:[ \t\r\n]|\Z)")
 # What beside the Image a player's Span holds: other files, and captions.
 BESIDE = {"source", "track"}
 
@@ -88,6 +91,12 @@ def files(node):
         return []
 
 
+def webvtt(path):
+    """Whether the file at path begins as a WebVTT file does."""
+    with open(path, "rb") as fh:
+        return bool(WEBVTT.match(fh.read(10)))
+
+
 def name_of(address):
     """The name of the file an address names, for a person."""
     if address.lstrip()[:5].lower() == "data:":
@@ -95,10 +104,21 @@ def name_of(address):
     return unquote(re.split(r"[?#]", address, maxsplit=1)[0].rstrip("/").rsplit("/", 1)[-1])
 
 
-def each(blocks, target):
+def captions(link):
+    """Whether a Link in a player is its captions: a track, of the kind
+    captions, which is what bin/players.lua writes for one that names none
+    (an HTML <track> with none, which is subtitles, says so there)."""
+    _, classes, attributes = link["c"][0]
+    return "track" in classes and next(
+        (value for key, value in attributes if key == "kind"), "captions") == "captions"
+
+
+def each(blocks, target, plays=None):
     """[(Image, whether it has captions)] of every video and sound in a
     page for the target, in order: not one in a passage the target leaves
-    out (its targets attribute)."""
+    out (its targets attribute). plays(address), where given, says whether
+    the target can play the captions in the file an address names, and
+    ones it can't aren't counted."""
     found, waiting = [], [(blocks, False)]
     while waiting:
         node, captioned = waiting.pop()
@@ -113,17 +133,18 @@ def each(blocks, target):
                 spec = next((value for key, value in content[0][2] if key == "targets"), None)
                 if spec is not None and not passage_wants(spec, target):
                     continue
-                captioned = any(["kind", "captions"] in link["c"][0][2] for link in beside(node))
+                captioned = any(captions(link) and (plays is None or plays(link["c"][2][0]))
+                                for link in beside(node))
             waiting += [(value, captioned) for value in node.values()]
     return found
 
 
-def held(blocks, target):
+def held(blocks, target, plays=None):
     """How many videos and sounds a target that holds its own files (an
-    EPUB) plays, and how many of them have captions: not one on another
-    server, which it links to."""
+    EPUB) plays, and how many of them have captions it can play (plays, as
+    each takes it): not one on another server, which it links to."""
     found = {"video": 0, "audio": 0, "captioned": 0}
-    for node, captioned in each(blocks, target):
+    for node, captioned in each(blocks, target, plays):
         if not REMOTE.match(node["c"][2][0]):
             found[kind(node)] += 1
             found["captioned"] += captioned

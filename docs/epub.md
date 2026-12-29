@@ -58,7 +58,7 @@ The assembler computes them from the build instead:
 
 - `accessMode` is `textual`, plus `visual` when the book has images or videos, and `auditory` when it has videos or sounds.
 - `accessModeSufficient` is `textual` only when every image has alternative text or is marked decorative; otherwise `textual,visual`, meaning a reader needs both. With a video or a sound it's every mode the book has, since a description doesn't say what's said in one.
-- `accessibilityFeature` always includes `structuralNavigation`, `tableOfContents`, and `readingOrder`; `alternativeText` is added when the images are all described, `MathML` when there are equations, and `closedCaptions` when every video and sound has captions.
+- `accessibilityFeature` always includes `structuralNavigation`, `tableOfContents`, and `readingOrder`; `alternativeText` is added when the images are all described, `MathML` when there are equations, and `closedCaptions` when every video and sound has captions the EPUB holds, in a WebVTT file: one of another kind (SubRip's `.srt`) is left out with a warning, and isn't counted.
 - `accessibilityHazard` is `none`, or `unknown` in a book with a video or a sound, since nothing here can tell whether one flashes or startles. `none` was written for Word files, out of which nothing that flashes, moves, or sounds comes, and nothing checks it for a picture: an EPUB makes a video in a frame a link to it, but a book whose own pages hold an animated image would want the claim looked at.
 - `accessibilitySummary` is derived from the same counts unless `epub.accessibility_summary` is set, and then that text is used as written.
 
