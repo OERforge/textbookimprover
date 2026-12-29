@@ -20,13 +20,18 @@ reads differently. The directory this writes has:
     would print, removed before it reads the page, never on a line of a
     code block as Pandoc's own CommonMark reader places them;
     kramdown's inline math ($$x$$ inside a sentence, which Pandoc reads
-    as display math) made inline; root-relative paths (/assets/x.png,
-    /routing/bgp.html) in links, images, and raw HTML made relative to
-    the flat directory. Those two are made on Pandoc's document tree,
-    where code of every kind (a code span, a fenced block, an indented
-    block) is an element neither looks inside: a textbook about the web
-    shows <img src="/logo.png"> as an example. Raw HTML is left for convert.py, which reads it as HTML
-    when the page is read (markdown-html.lua);
+    as display math) made inline; the paths in links, images, and raw
+    HTML, from the site's root (/assets/x.png, /routing/bgp.html) or from
+    the page's own folder (dhcp.html, ../index.html, figures/x.png), made
+    to lead from the flat directory. Those two are made on Pandoc's
+    document tree, where code of every kind (a code span, a fenced block,
+    an indented block) is an element neither looks inside: a textbook
+    about the web shows <img src="/logo.png"> as an example. A path as
+    Jekyll's Liquid gives it ({% link routing/bgp.md %}, {{ "/x.png" |
+    relative_url }}, {{ site.baseurl }}/x.png) is put as the path it
+    stands for before Pandoc reads the page, outside its code blocks. Raw
+    HTML is otherwise left for convert.py, which reads it as HTML when the
+    page is read (markdown-html.lua);
   - the files those pages use, where they were;
   - project.yaml: the site's title and language from _config.yml, and
     contents from the front matter's tree.
@@ -57,6 +62,7 @@ import posixpath
 import re
 import shutil
 import sys
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
@@ -86,8 +92,15 @@ SKIP_FILES = {"README.md", "LICENSE.md", "CONTRIBUTING.md", "CHANGELOG.md"}
 # but its front matter.
 FRONT = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
 ATTRIBUTE_LIST = re.compile(r"^\s*\{:[^}]*\}\s*$")
-RAW_PATH = re.compile(r"""(\b(?:src|href)\s*=\s*["'])(/[^/"'][^"']*|/)(["'])""",
-                      re.I)
+RAW_PATH = re.compile(r"""(\b(?:src|href|poster)\s*=\s*["'])([^"']+)(["'])""", re.I)
+# An address of its own, with a scheme or a server, not a path in the site.
+ELSEWHERE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:|//")
+# The ways a page gives a path through Jekyll's Liquid: the link tag, with
+# a file's path from the site's top; a path through one of its two URL
+# filters; and the site's own address before a path.
+LINK_TAG = re.compile(r"\{%-?\s*link\s([^%{}\n]+)%\}")
+URL_FILTER = re.compile(r"""\{\{-?\s*(["'])([^"'{}|\n]*)\1\s*\|\s*(?:relative|absolute)_url\s*-?\}\}""")
+SITE_ADDRESS = re.compile(r"(?:\{\{-?\s*site\.(?:base)?url\s*-?\}\})+(\{[%{]|/?)")
 
 
 def pandoc(arguments, text):
@@ -144,12 +157,34 @@ def code_lines(text):
     return lines
 
 
-def drop_attribute_lists(text, counts):
-    """kramdown's attribute lists, a line of their own each ({: .blue}),
-    removed before Pandoc reads the page. It has to be before: one on the
+def liquid_paths(line, counts):
+    """A line of a page with each path Jekyll's Liquid gives in it put as
+    the path from the site's top that it stands for, as Jekyll puts it
+    before the page is read as Markdown. A line that says what's in it is
+    no Liquid ({% raw %}) is left."""
+    if "{" not in line or "raw" in line and re.search(r"\{%-?\s*(?:end)?raw\b", line):
+        return line
+
+    def rooted(path):
+        counts["liquid"] += 1
+        return "/" + path.strip().lstrip("/")
+    # The site's address before a tag that gives a path from the root is
+    # part of that one path.
+    line = SITE_ADDRESS.sub(
+        lambda m: m.group(1) if m.group(1).startswith("{") else rooted(""), line)
+    line = LINK_TAG.sub(lambda m: rooted(m.group(1).strip().removesuffix("-")), line)
+    return URL_FILTER.sub(lambda m: rooted(m.group(2)), line)
+
+
+def prepared(text, counts):
+    """A page's text as Pandoc is given it. kramdown's attribute lists, a
+    line of their own each ({: .blue}), are removed before Pandoc reads
+    the page. It has to be before: one on the
     line above a blockquote applies to the quote in kramdown, and Pandoc,
     which doesn't know them, reads that line and the quote's > lines as
-    one paragraph of text, so the quote is gone from the tree. A line
+    one paragraph of text, so the quote is gone from the tree. And a path
+    in Jekyll's Liquid is put as what it stands for (liquid_paths), since
+    Pandoc reads [a link]({{ "/x.html" | relative_url }}) as words. A line
     inside a code block is never touched."""
     skip = code_lines(text)
     kept = []
@@ -157,14 +192,20 @@ def drop_attribute_lists(text, counts):
         if number not in skip and ATTRIBUTE_LIST.match(line):
             counts["attribute-list"] += 1
             continue
-        kept.append(line)
+        kept.append(line if number in skip else liquid_paths(line, counts))
     return "\n".join(kept)
 
 
-def fix_tree(node, relative, counts):
+def fix_tree(node, lead, counts):
     """The kramdown fixes, made on Pandoc's document tree. Code and
     CodeBlock hold strings, not elements, so nothing here reaches into
-    code; a Math, a Link, an Image, or raw HTML is never inside one."""
+    code; a Math, a Link, an Image, or raw HTML is never inside one.
+    lead(target) is where a link leads from the flat directory."""
+    def led(target):
+        new = lead(target)
+        if new != target:
+            counts["path" if target.startswith("/") else "relative-path"] += 1
+        return new
     if isinstance(node, list):
         for item in node:
             if isinstance(item, dict) and item.get("t") in ("Para", "Plain"):
@@ -176,22 +217,17 @@ def fix_tree(node, relative, counts):
                                 n["c"][0]["t"] == "DisplayMath":
                             n["c"][0] = {"t": "InlineMath"}
                             counts["inline-math"] += 1
-            fix_tree(item, relative, counts)
+            fix_tree(item, lead, counts)
     elif isinstance(node, dict):
         kind = node.get("t")
         if kind in ("Link", "Image"):
-            target = node["c"][2][0]
-            if target.startswith("/") and not target.startswith("//"):
-                node["c"][2][0] = relative(target)
-                counts["path"] += 1
+            node["c"][2][0] = led(node["c"][2][0])
         elif kind in ("RawInline", "RawBlock") and node["c"][0] == "html":
-            def fix(m):
-                counts["path"] += 1
-                return m.group(1) + relative(m.group(2)) + m.group(3)
-            node["c"][1] = RAW_PATH.sub(fix, node["c"][1])
+            node["c"][1] = RAW_PATH.sub(
+                lambda m: m.group(1) + led(m.group(2)) + m.group(3), node["c"][1])
         for value in node.values():
             if isinstance(value, (list, dict)):
-                fix_tree(value, relative, counts)
+                fix_tree(value, lead, counts)
 
 
 def page_name(relative):
@@ -203,19 +239,84 @@ def page_name(relative):
                     hashlib.sha256(relative.encode("utf-8", "surrogateescape")).hexdigest()[:8])
 
 
-def localize(target, pages_by_path):
-    """A root-relative reference, made relative to the flat directory: a
-    page becomes its flat name, anything else keeps its path."""
-    path, _, rest = target.partition("#")
-    path, _, query = path.partition("?")
-    bare = path.strip("/")
-    tail = ("?" + query if query else "") + ("#" + rest if rest else "")
-    stem = re.sub(r"\.html$", "", bare)
-    for candidate in (bare, *(name + ending for name in (bare, bare + "/index", stem)
-                              for ending in (".md", ".markdown"))):
-        if candidate in pages_by_path:
-            return pages_by_path[candidate] + ".html" + tail
-    return (bare or ".") + tail
+class Places:
+    """Where each page and file of the site is in the flat directory, for
+    a link in one of its pages: pages, each with its path (relative), its
+    front matter (meta), and the name it's written under; files, the paths
+    of the files that are copied; permalink, the site's own setting."""
+
+    def __init__(self, pages, files, permalink=None):
+        self.names = {p["relative"]: p["name"] for p in pages}
+        self.files = files
+        self.pretty = isinstance(permalink, str) and (
+            permalink == "pretty" or permalink.endswith("/"))
+        # A page that says its own address is linked by it.
+        self.addresses = {}
+        for page in pages:
+            address = self.address(page)
+            if address:
+                self.addresses.setdefault(re.sub(r"\.html$", "", address).strip("/"),
+                                          page["name"])
+
+    @staticmethod
+    def address(page):
+        """The address a page's front matter gives it, or None."""
+        address = page["meta"].get("permalink")
+        return address if isinstance(address, str) and address.startswith("/") \
+            and ":" not in address else None
+
+    def folders(self, page):
+        """The folders a path in a page may be from: its address's, which
+        is what a browser reads it from, and its file's, which is what one
+        that names a source (other.md) is from."""
+        own = posixpath.dirname(page["relative"])
+        address = self.address(page)
+        if address:
+            first = address.rpartition("/")[0].strip("/")
+        elif self.pretty and posixpath.splitext(posixpath.basename(page["relative"]))[0] != "index":
+            first = posixpath.splitext(page["relative"])[0]     # /routing/bgp/
+        else:
+            first = own
+        return [first] if first == own else [first, own]
+
+    def page_at(self, path):
+        """The name of the page at a path from the site's top, or None."""
+        stem = re.sub(r"\.html$", "", path)
+        for candidate in (path, *(name + ending
+                                  for name in (path, posixpath.join(path, "index"), stem)
+                                  for ending in (".md", ".markdown"))):
+            if candidate in self.names:
+                return self.names[candidate]
+        return self.addresses.get(stem)
+
+    def lead(self, target, page):
+        """target, a link's or a picture's in page, as it leads from the
+        flat directory: a page's flat name, or a file's path from the
+        site's top, where it's copied to. One from the site's root that's
+        neither keeps its path from there. Anything else is as it was: an
+        address elsewhere, and a path that's nothing of the site's, which
+        a run names."""
+        if ELSEWHERE.match(target):
+            return target
+        path, hash_, fragment = target.partition("#")
+        path, mark, query = path.partition("?")
+        tail = mark + query + hash_ + fragment
+        if not path:
+            return target
+        if path.startswith("/"):
+            bare = path.strip("/")
+            name = self.page_at(bare) or self.page_at(urllib.parse.unquote(bare))
+            return (name + ".html" if name else bare or ".") + tail
+        for folder in self.folders(page):
+            joined = posixpath.normpath(posixpath.join(folder, path))
+            joined = "" if joined == "." else joined
+            plain = urllib.parse.unquote(joined)
+            name = self.page_at(joined) or self.page_at(plain)
+            if name:
+                return name + ".html" + tail
+            if joined in self.files or plain in self.files:
+                return joined + tail
+        return target
 
 
 def tree_from_front_matter(pages):
@@ -393,37 +494,6 @@ def main():
                           f"{owners[page['name'].lower()]} comes to the same one: {name}.md"))
             page["name"] = name
         owners[name.lower()] = page["relative"]
-    by_path = {p["relative"]: p["name"] for p in pages}
-
-    counts = {"attribute-list": 0, "inline-math": 0, "path": 0}
-    # Every page read before anything is written, so a page that can't be
-    # read leaves nothing behind.
-    bodies = []
-    for page in pages:
-        try:
-            tree = tree_of(["-f", "markdown", "-t", "json"],
-                           drop_attribute_lists(page["body"], counts))
-        except pandocrun.TooDeep:
-            sys.exit(f"{projectpaths.shown(page['relative'])} nests more than "
-                     f"{pandocrun.MAX_JSON_DEPTH} levels deep as Pandoc reads it, deeper than a "
-                     "book's pages nest and than this unpacker reads. Nothing was unpacked.")
-        fix_tree(tree["blocks"], lambda t: localize(t, by_path), counts)
-        bodies.append(pandoc(["-f", "json", "-t", "markdown", "--wrap=none"],
-                             json.dumps(tree)))
-    os.makedirs(out, exist_ok=True)
-    for page, body in zip(pages, bodies):
-        front = yaml.safe_dump({"title": page["title"]}, allow_unicode=True,
-                               sort_keys=False)
-        # Through the one way an unpacker writes a part's file, which
-        # follows no link and refuses a name the rule above didn't see.
-        write_file(out, page["name"] + ".md",
-                   ("---\n" + front + "---\n\n" + body).encode("utf-8"))
-    for kind, label in (("inline-math", "kramdown inline formula(s) made "
-                         "inline"), ("attribute-list", "kramdown attribute "
-                         "list(s) removed"), ("path", "root-relative "
-                         "path(s) made relative")):
-        if counts[kind]:
-            notes.append(("site", kind, f"{counts[kind]} {label}"))
 
     # The files the pages use: everything outside the skipped directories
     # that isn't a page or the site's own machinery, or a name a program
@@ -452,6 +522,43 @@ def main():
                         continue
             copies.append((path, os.path.relpath(path, src).replace(os.sep, "/")))
     refused = settings_names([relative for _, relative in copies])
+    places = Places(pages, {relative for _, relative in copies if relative not in refused},
+                    config.get("permalink"))
+
+    counts = {"attribute-list": 0, "inline-math": 0, "path": 0, "relative-path": 0, "liquid": 0}
+    # Every page read before anything is written, so a page that can't be
+    # read leaves nothing behind.
+    bodies = []
+    for page in pages:
+        try:
+            tree = tree_of(["-f", "markdown", "-t", "json"],
+                           prepared(page["body"], counts))
+        except pandocrun.TooDeep:
+            sys.exit(f"{projectpaths.shown(page['relative'])} nests more than "
+                     f"{pandocrun.MAX_JSON_DEPTH} levels deep as Pandoc reads it, deeper than a "
+                     "book's pages nest and than this unpacker reads. Nothing was unpacked.")
+        fix_tree(tree["blocks"], lambda target: places.lead(target, page), counts)
+        bodies.append(pandoc(["-f", "json", "-t", "markdown", "--wrap=none"],
+                             json.dumps(tree)))
+    os.makedirs(out, exist_ok=True)
+    for page, body in zip(pages, bodies):
+        front = yaml.safe_dump({"title": page["title"]}, allow_unicode=True,
+                               sort_keys=False)
+        # Through the one way an unpacker writes a part's file, which
+        # follows no link and refuses a name the rule above didn't see.
+        write_file(out, page["name"] + ".md",
+                   ("---\n" + front + "---\n\n" + body).encode("utf-8"))
+    for kind, label in (("inline-math", "kramdown inline formula(s) made "
+                         "inline"), ("attribute-list", "kramdown attribute "
+                         "list(s) removed"), ("path", "root-relative "
+                         "path(s) made relative"),
+                        ("relative-path", "path(s) from a page's own folder "
+                         "made to lead from the part's"),
+                        ("liquid", "path(s) in Jekyll's Liquid put as the "
+                         "path each stands for")):
+        if counts[kind]:
+            notes.append(("site", kind, f"{counts[kind]} {label}"))
+
     for path, relative in copies:
         if relative in refused:
             notes.append((relative, SETTINGS_NAME, refused[relative]))

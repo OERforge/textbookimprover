@@ -822,6 +822,101 @@ def case_jekyll_one_name(work):
     ]
 
 
+def case_jekyll_relative(work):
+    """A Jekyll site's links from a page's own folder: to a page beside it
+    or above it, by its address or its source's name, to a picture beside
+    it, and by Jekyll's own tags, each made to lead from the flat
+    directory, where a page in a folder is at the top; a link from a page
+    whose address isn't its file's; what's in code, an address elsewhere,
+    and a path that's nothing of the site's as they were. Such links were
+    left as they stood, so a run named each as a file that isn't there."""
+    links = ("[beside](page.html) [above](../index.html#top) [source](page.md?a=b) "
+             "[tag]({% link sec/page.md %}#x) [filter]({{ '/sec/page.html' | relative_url }}) "
+             "[site]({{ site.baseurl }}/index.html) [both]({{site.url}}{{ site.baseurl }}"
+             "{%- link index.md -%}) [spaced](my%20notes.html) [folder](../) "
+             "[file](../assets/data.csv) [addressed](../moved/deep/)\n\n"
+             "![A dot.](dot.png) <img src=\"../assets/a.png\" alt=\"\"> "
+             "<a href='page.html'>raw</a>\n\n"
+             "[mail](mailto:a@example.com) [web](https://example.com/page.html) "
+             "[server](//example.com/page.html) [here](#top) [gone](gone.html) "
+             "[out](../../outside.html)\n\n"
+             "`[code](page.html)`\n\n    {% link sec/page.md %} [code](page.html)\n\n"
+             "{% raw %}`{{ site.baseurl }}/kept`{% endraw %}\n")
+    page = "---\ntitle: %s\n%s---\n%s\n"
+    files = {"_config.yml": "title: Relative\n",
+             "index.md": page % ("Home", "", "[down](sec/page.html) [dot](./sec/)"),
+             "sec/index.md": page % ("Section", "", links),
+             "sec/page.md": page % ("Page", "", "Words."),
+             "sec/my notes.md": page % ("Notes", "", "Words."),
+             "sec/placed.md": page % ("Placed", "permalink: /moved/deep/\n",
+                                      "[up](../../sec/page.html) [by file](page.md) "
+                                      "[by both](../../index.html)"),
+             "sec/dot.png": "dummy", "assets/a.png": "dummy", "assets/data.csv": "a,b\n"}
+
+    def unpacked(name, config):
+        src, out = os.path.join(work, name), os.path.join(work, name + "-book")
+        for at, text in dict(files, **{"_config.yml": config}).items():
+            path = os.path.join(src, *at.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        result = subprocess.run(["python3", os.path.join(BIN, "unpack-jekyll.py"), src, "-o",
+                                 out, "--part", "book"], capture_output=True, text=True)
+        if result.returncode:
+            return {"error": result.stderr[-600:]}, ""
+        return ({name: read(P(out).source(name)) for name in os.listdir(P(out).sources())
+                 if name.endswith(".md")}, read(P(out).report("unpack-report.csv")))
+    pages, report = unpacked("site", files["_config.yml"])
+    # Each page at an address that's a folder of its own, where the same
+    # links are a level further up, or by the source's name.
+    pretty, _ = unpacked("pretty", "title: Pretty\npermalink: pretty\n")
+    section = pages.get("sec-index.md", "")
+
+    def target(words, text=None):
+        return (re.search(r"\[" + words + r"\]\(([^)]*)\)", section if text is None else text)
+                or [None, None])[1]
+    return [
+        ("a link to a page beside it, above it, by its source's name, by Jekyll's link tag, URL "
+         "filter, or site address, and to the folder above leads to the page's flat name, its "
+         "query and fragment kept",
+         lambda: [target(words) for words in ("beside", "above", "source", "tag", "filter",
+                                              "site", "both", "spaced", "folder")]
+         == ["sec-page.html", "index.html#top", "sec-page.html?a=b", "sec-page.html#x",
+             "sec-page.html", "index.html", "index.html", "sec-my-notes.html", "index.html"]
+         or fail(repr(pages))),
+        ("a file's and a picture's lead to where it's copied, in raw HTML too, and a page's by "
+         "the address it gives itself",
+         lambda: target("file") == "assets/data.csv" and "](sec/dot.png)" in section
+         and '<img src="assets/a.png"' in section and "<a href='sec-page.html'>" in section
+         and target("addressed") == "sec-placed.html" or fail(section)),
+        ("an address elsewhere, a fragment, and a path that's nothing of the site's are as they "
+         "were",
+         lambda: "mailto:a@example.com" in section and "https://example.com/page.html" in section
+         and target("server") == "//example.com/page.html" and target("here") == "#top"
+         and target("gone") == "gone.html" and target("out") == "../../outside.html"
+         or fail(section)),
+        ("what's in code is as written",
+         lambda: "`[code](page.html)`" in section
+         and "    {% link sec/page.md %} [code](page.html)" in section
+         and "{{ site.baseurl }}/kept" in section or fail(section)),
+        ("a page at the top links into a folder, and one at another address from there or from "
+         "its file's folder",
+         lambda: [target(words, pages["index.md"]) for words in ("down", "dot")]
+         == ["sec-page.html", "sec-index.html"]
+         and [target(words, pages["sec-placed.md"]) for words in ("up", "by file", "by both")]
+         == ["sec-page.html", "sec-page.html", "index.html"] or fail(repr(pages))),
+        ("where each page is at a folder of its own, a link is read from there and then from "
+         "its file's folder",
+         lambda: target("beside", pretty["sec-index.md"]) == "sec-page.html"
+         and target("above", pretty["sec-index.md"]) == "index.html#top"
+         and target("by file", pretty["sec-placed.md"]) == "sec-page.html"
+         or fail(repr(pretty))),
+        ("the report counts them",
+         lambda: "path(s) from a page's own folder" in report
+         and "4 path(s) in Jekyll's Liquid" in report or fail(report)),
+    ]
+
+
 def case_jekyll_links(work):
     """A link in a Jekyll site's folder, to a file or a folder elsewhere
     or to a page of the site's own, is never read: a site cloned with git
@@ -2385,6 +2480,7 @@ CASES = [
     ("a Jekyll site's Markdown", case_jekyll),
     ("a Jekyll site's front matter that can't be read", case_jekyll_front_matter),
     ("a Jekyll site whose pages come to one name", case_jekyll_one_name),
+    ("a Jekyll site's links from a page's own folder", case_jekyll_relative),
     ("a Jekyll site with links in its folder", case_jekyll_links),
     ("packages and sites that can't be read whole", case_unread),
     ("an unpacker writing a part of a project", case_part),
