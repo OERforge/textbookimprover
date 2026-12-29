@@ -6022,9 +6022,12 @@ def check_browsers_folder():
 def check_sandbox_ends_all():
     """lib/sandbox.py's run under Landlock ends what the run left behind:
     a process started inside, which detaches (a session of its own, its
-    parent gone) and would write output/ after the run had ended, is
-    ended with the run, as bubblewrap's process namespace ends it; and a
-    process this one had already is spared."""
+    parent gone) and goes on adding to a file in output/ for as long as
+    it's left to, is ended with the run, as bubblewrap's process
+    namespace ends it; and a process this one had already is spared.
+    Whether it was ended is read from the file no longer growing, and not
+    from one that's to stay unwritten for two seconds, which a busy
+    machine can take longer than to end it, or to let it write."""
     import sandbox
     if not sandbox.landlock_version():
         return [("what a run under Landlock leaves behind is ended",
@@ -6043,26 +6046,40 @@ def check_sandbox_ends_all():
             import sandbox
             kind, base = sys.argv[2], sys.argv[3]
             # A process of this one's own, started before the run: spared.
-            own = subprocess.Popen(["sleep", "30"])
+            own = subprocess.Popen(["sleep", "300"])
             inside = sandbox.environment(base, kind)
             paths, _ = sandbox.shown(base, inside)
-            code = sandbox.run(kind, ["sh", "-c", "(setsid sh -c 'sleep 2; "
-                                      "echo success > output/linger.txt' &); exit 0"],
+            lingers = "output/linger.txt"
+            # The run ends once what it leaves behind has begun to write;
+            # left alone, that writes for a minute.
+            code = sandbox.run(kind, ["sh", "-c", f"(setsid sh -c 'i=0; while [ $i -lt 600 ]; "
+                                      f"do echo on >> {lingers}; sleep 0.1; i=$((i+1)); done' "
+                                      f"&); i=0; while [ ! -s {lingers} ] && [ $i -lt 600 ]; "
+                                      "do sleep 0.1; i=$((i+1)); done; exit 0"],
                                base, inside, paths)
-            time.sleep(4)
-            print(code, own.poll() is None)
+
+            def size():
+                try:
+                    return os.path.getsize(os.path.join(base, lingers))
+                except OSError:
+                    return 0
+            at_once = size()
+            time.sleep(1.5)
+            print(code, at_once, size(), own.poll() is None)
             own.kill()
             """))
     done = subprocess.run([sys.executable, launcher, os.path.join(ROOT, "lib"), "landlock",
-                           base], capture_output=True, text=True, timeout=120)
-    mark = os.path.join(base, "output", "linger.txt")
+                           base], capture_output=True, text=True, timeout=240)
+    # The run's exit, what had been written as it ended and a second and
+    # a half on, and whether the launcher's own process still ran.
+    said = (done.stdout.split() + [""] * 4)[:4]
     return [
         ("a process a run under Landlock left behind, detached, is ended with the run, and "
          "writes nothing after it",
-         lambda: done.returncode == 0 and done.stdout.split()[:1] == ["0"]
-         and not os.path.exists(mark) or fail(done.stdout + done.stderr[-1500:])),
+         lambda: done.returncode == 0 and said[0] == "0" and said[1] not in ("", "0")
+         and said[2] == said[1] or fail(done.stdout + done.stderr[-1500:])),
         ("a process this one had before the run is spared",
-         lambda: done.stdout.split()[1:2] == ["True"] or fail(done.stdout + done.stderr[-800:])),
+         lambda: said[3] == "True" or fail(done.stdout + done.stderr[-800:])),
     ]
 
 

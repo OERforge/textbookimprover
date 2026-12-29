@@ -6007,14 +6007,20 @@ def case_built_beside(work):
             held = ["its output was still held open after 20 s"]
             os.killpg(run.pid, signal.SIGKILL)
             out, err = run.communicate()
-        time.sleep(0.5)
         # What's left of its process group, but for one that has ended
-        # and waits to be reaped.
-        still = subprocess.run(["ps", "-o", "stat=,comm=", "-g", str(run.pid)],
-                               capture_output=True, text=True).stdout.split("\n") \
-            if shutil.which("ps") else []
-        still = held + [line.strip() for line in still
-                        if line.strip() and not line.strip().startswith("Z")]
+        # and waits to be reaped: looked for until nothing is, for twenty
+        # seconds, since a busy machine can take longer than half of one
+        # to end what was told to; the stand-in left alone waits a minute.
+        still, until = ["not looked for yet"], time.monotonic() + 20
+        while still and time.monotonic() < until:
+            listing = subprocess.run(["ps", "-o", "stat=,comm=", "-g", str(run.pid)],
+                                     capture_output=True, text=True).stdout.split("\n") \
+                if shutil.which("ps") else []
+            still = [line.strip() for line in listing
+                     if line.strip() and not line.strip().startswith("Z")]
+            if still:
+                time.sleep(0.1)
+        still = held + still
         stops[name] = (run.returncode, out + err, page("output", "html", "one.html"),
                        page("output", "md", "one.md"), still)
     return [
