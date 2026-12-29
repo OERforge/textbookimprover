@@ -37,9 +37,9 @@ import sys
 
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
 HOOK = """import os, sys
-if os.environ.get("STOP_AT") and os.path.basename((getattr(sys, "orig_argv", None)
-                                                   or sys.argv or [""])[1]).startswith(
-                                                       ("unpack-", "adopt-pages")):
+# The program's name: Python 3.9 has no orig_argv, whose first is Python's own.
+program = (getattr(sys, "orig_argv", [""] + sys.argv)[1:] or [""])[0]
+if os.environ.get("STOP_AT") and os.path.basename(program).startswith(("unpack-", "adopt-pages")):
     seen = [0]
     def hook(event, args):
         if event != "open" or not isinstance(args[2], int):
