@@ -2175,26 +2175,38 @@ def main():
         print(f"WARNING: {note}", file=sys.stderr)
 
     # ---- referenced files ------------------------------------------------
-    common_files = [str(f) for f in (config.get("common_files") or [])]
-    page_files, missing = {}, []
+    # What the package takes is in the pages' folder, whatever a page or
+    # the setting names (packagedecks.within), and each file goes in once.
+    common_files = []
+    page_files, missing, outside = {}, [], []
+
+    for ref in [str(f) for f in (config.get("common_files") or [])]:
+        clean = packagedecks.within(ref, pages_dir)
+        if clean is None:
+            outside.append(("common_files", ref))
+        elif not os.path.isfile(os.path.join(pages_dir, clean)):
+            missing.append(("common_files", ref))
+        elif clean not in common_files:
+            common_files.append(clean)
 
     for stem in flatten_pages(tree):
         refs = []
         for ref in page_references(os.path.join(pages_dir, stem + ".html"),
                                    pages_dir):
-            if ref[:-5] in available and ref.endswith(".html"):
+            clean = packagedecks.within(ref, pages_dir)
+            if clean is None:
+                outside.append((stem, ref))
+                continue
+            if clean[:-5] in available and clean.endswith(".html"):
                 continue        # a link to another page: its own resource
-            if ref in common_files:
+            if clean in common_files:
                 continue        # declared once, in the shared resource
-            if not os.path.isfile(os.path.join(pages_dir, ref)):
+            if not os.path.isfile(os.path.join(pages_dir, clean)):
                 missing.append((stem, ref))
                 continue
-            refs.append(ref)
+            if clean not in refs:
+                refs.append(clean)
         page_files[stem] = refs
-
-    for ref in common_files:
-        if not os.path.isfile(os.path.join(pages_dir, ref)):
-            missing.append(("common_files", ref))
 
     # Each deck's files, from its target's folder, under its part's.
     folders = {t.part: t.folder for t in deck_targets}
@@ -2229,6 +2241,13 @@ def main():
         for stem, ref in missing:
             print(f"  {stem} -> {ref}", file=sys.stderr)
         fatal.append("referenced files are missing.")
+    if outside:
+        print(f"ERROR: {len(outside)} referenced file(s) are outside the pages' folder "
+              f"({projectpaths.placed(pages_dir)}), and a package holds what's in it:",
+              file=sys.stderr)
+        for stem, ref in outside:
+            print(f"  {stem} -> {ref}", file=sys.stderr)
+        fatal.append("referenced files are outside the pages' folder.")
 
     # ---- act on what we found -------------------------------------------
     if fatal or args.init:

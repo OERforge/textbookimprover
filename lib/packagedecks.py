@@ -413,29 +413,46 @@ def lookup(decks):
     return find
 
 
+def within(ref, folder):
+    """ref, a page's local reference or a setting's file, as a path in
+    folder, the one its pages are in, written the short way
+    (./media//a.png is media/a.png); or None where it leads out: a full
+    path or a drive's, one with .. past the folder's top, one with a
+    backslash, which some systems part folders with, or one a link leads
+    out by. What a package holds is what's in that folder: a page's
+    ../notes.txt was put in the cartridge, under a name with .. in it,
+    whatever file it named (measured, 2026-12-29)."""
+    clean = posixpath.normpath(ref)
+    if ref.startswith("/") or "\\" in ref or re.match(r"^[A-Za-z]:", ref) \
+            or clean == ".." or clean.startswith("../"):
+        return None
+    path, real = os.path.join(folder, *clean.split("/")), os.path.realpath(folder)
+    if os.path.lexists(path) and not os.path.realpath(path).startswith(real + os.sep):
+        return None
+    return clean
+
+
 def page_files(deck, folder, references, target_pages):
     """For a deck of pages: {stem: [(path in its folder, path in the
     package)]} of the files each page refers to, and the references that
     can't be packaged, as (stem, reference): one that isn't a file in the
     folder, or leads out of it. references(path, folder) lists a page's
-    local references, as the packager reads a book's (page_references);
+    local references, as the packager reads a book's (page_references),
+    and within says which lead out of the folder;
     a link to a page of the folder (target_pages, every deck's) is that
     page's own resource, not a file of this one's."""
     out, missing = {}, []
-    real = os.path.realpath(folder)
     for stem, _ in deck.pages:
         refs = []
         for ref in references(os.path.join(folder, stem + ".html"), folder):
-            clean = posixpath.normpath(ref)
-            if ref.startswith(("/", "\\")) or "\\" in ref or re.match(r"^[A-Za-z]:", ref) \
-                    or clean == ".." or clean.startswith("../"):
+            clean = within(ref, folder)
+            if clean is None:
                 missing.append((stem, ref))
                 continue
             if clean.endswith(".html") and "/" not in clean and clean[:-5] in target_pages:
                 continue
             path = os.path.join(folder, *clean.split("/"))
-            if os.path.islink(path) or not os.path.isfile(path) \
-                    or not os.path.realpath(path).startswith(real + os.sep):
+            if os.path.islink(path) or not os.path.isfile(path):
                 missing.append((stem, ref))
                 continue
             refs.append((clean, deck.packaged(clean)))

@@ -60,7 +60,7 @@ Subject keywords recorded in the package metadata, where the book's own, project
 
 **`common_files`**—`list`; default `[]`
 
-Files every page depends on—a stylesheet, a shared image. Listed once as their own resource and referenced by each page rather than repeated.
+Files every page depends on—a stylesheet, a shared image—by their paths in the pages' folder, which each has to be in. Listed once as their own resource and referenced by each page rather than repeated.
 
 ## grouping
 

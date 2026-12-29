@@ -233,6 +233,45 @@ def check_contents_decks():
     decks = packagedecks.decks_in(target)
     files, unpackaged = packagedecks.page_files(decks["slides/talk"], folder,
                                                 cartridge.page_references, {"talk", "other"})
+    # A book's pages and the shared files by the same rule (within), and
+    # the package made by hand, as a person makes one.
+    os.symlink(os.path.join(folder, "media", "a.png"), os.path.join(folder, "media", "again.png"))
+    held = {ref: packagedecks.within(ref, folder) for ref in (
+        "media/a.png", "./media//a.png", "media/../media/a.png", "gone.png", "media/again.png",
+        "../secret.txt", "media/../../secret.txt", "../gone.txt", "..", "/etc/passwd", "C:x.png", "a\\b.png",
+        "media/linked.png")}
+    packed = {}
+    for name, body, settings in (
+            ("page", '<img src="../../secret.txt">', ""),
+            ("setting", "", 'defaults:\n  common_files: ["../../secret.txt"]\n'),
+            ("fine", '<img src="./media/a.png"><img src="media/a.png">',
+             'defaults:\n  common_files: ["./media/b.png"]\n')):
+        project = os.path.join(work, "by-hand-" + name)
+        pages = os.path.join(project, "output", "html")
+        os.makedirs(os.path.join(pages, "media"))
+        os.makedirs(os.path.join(project, "src", "book"))
+        for path, text in ((os.path.join(pages, "one.html"),
+                            f"<html><head><title>One</title></head><body>{body}</body></html>"),
+                           (os.path.join(pages, "media", "a.png"), "x"),
+                           (os.path.join(pages, "media", "b.png"), "x"),
+                           (os.path.join(project, "secret.txt"), "dummy"),
+                           (os.path.join(project, "output", ".textbookimprover"), ""),
+                           (os.path.join(project, "packaging.yaml"), settings),
+                           (os.path.join(project, "project.yaml"),
+                            "project:\n  identifier: org.example.dummy\n  title: Dummy\n")):
+            if text or path.endswith(".textbookimprover"):
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+        done = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "build-cartridge.py"),
+                               "-d", project, "--zip", "--no-sandbox"], capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+        zips = [os.path.join(here, one) for here, _, names in os.walk(project) for one in names
+                if one.endswith(".imscc")]
+        listed = []
+        if zips:
+            with zipfile.ZipFile(zips[0]) as archive:
+                listed = [one.split("/", 1)[-1] for one in archive.namelist()]
+        packed[name] = done.returncode, done.stderr, sorted(listed)
     find = packagedecks.lookup(decks)
     contents = [{"title": "One", "items": ["a", {"deck": "slides/talk"}]},
                 {"deck": "other.html", "title": "Own"}, "b", {"deck": "../../etc/passwd"}]
@@ -240,6 +279,9 @@ def check_contents_decks():
     book = bookcontents.walk_contents(contents, {"a", "b"}, set(), [])
     packaged = bookcontents.walk_contents(contents, {"a", "b"}, set(), problems, decks=find)
     bookcontents.number_tree(packaged)
+
+    def fail(message):
+        raise AssertionError(message)
     return [
         ("a book's own targets pass over a deck: entry, saying nothing",
          lambda: [e[0] for e in book] == ["group", "page"] and len(book[0][2]) == 1),
@@ -259,6 +301,21 @@ def check_contents_decks():
          lambda: files == {"talk": [("media/a.png", "slides/media/a.png")]}
          and sorted(r for _, r in unpackaged) == ["../secret.txt", "/etc/passwd",
                                                   "media/linked.png"]),
+        ("what a book's page or common_files names is a path in the pages' folder, written the "
+         "short way, or leads out of it: by .., a full path, a drive, a backslash, or a link",
+         lambda: held == dict({ref: None for ref in held}, **{
+             "media/a.png": "media/a.png", "./media//a.png": "media/a.png",
+             "media/../media/a.png": "media/a.png", "gone.png": "gone.png",
+             "media/again.png": "media/again.png"}) or fail(repr(held))),
+        ("the packager stops at one that leads out and names it, and packs nothing; and a file "
+         "named two ways goes in once",
+         lambda: all(packed[name][0] == 1 and packed[name][2] == []
+                     and "outside the pages' folder (output/html)" in packed[name][1]
+                     and f"{who} -> ../../secret.txt" in packed[name][1]
+                     for name, who in (("page", "one"), ("setting", "common_files")))
+         and packed["fine"][0] == 0 and packed["fine"][2] == [
+             "imsmanifest.xml", "media/a.png", "media/b.png", "one.html"]
+         or fail(repr(packed)[:3000])),
     ]
 
 

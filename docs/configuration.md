@@ -664,7 +664,7 @@ defaults:
     - shared/course.css
 ```
 
-Files used by more than one page. They are declared once in a `common_files` resource that every page depends on, instead of being repeated in each page's file list.
+Files used by more than one page. They are declared once in a `common_files` resource that every page depends on, instead of being repeated in each page's file list. Each is named by its path in the folder the pages are in (`output/html/`, for the `html` target), and has to be in it: a package holds what's in that folder, and one that names a file outside it, here or in a page, stops the packager.
 
 Files a page references on its own are found automatically and don't belong here. This list is for files you want shared, and for anything reached from the header or footer — the page scan sees those on every page and can't attribute them to one.
 
