@@ -429,11 +429,13 @@ end
 
 -- What a player is written with: its Image, the Links beside it, its
 -- description (none where it's only the file's name, as AsciiDoc's reader
--- gives a video it has no words for), and each file, in its order.
+-- gives a video it has no words for; its title where it has none, as an
+-- HTML page's tag is read), and each file, in its order.
 local function parts(img, links)
   local kind = M.kind(img)
   local label = trimmed(pandoc.utils.stringify(img.caption))
   if label == name_of(img.src) then label = '' end
+  if label == '' then label = trimmed(img.title) end
   local sources = pandoc.List({ { src = img.src, type = img.attributes.type } })
   local tracks = pandoc.List({})
   for _, link in ipairs(links or {}) do
@@ -582,7 +584,8 @@ end
 -- alone, as text.
 function M.stand_in(img, links)
   local kind, label, sources = parts(img, links)
-  local text = M.labeled(kind, label ~= '' and img.caption or words(name_of(img.src)))
+  local text = M.labeled(kind, #img.caption > 0 and label ~= '' and img.caption
+    or words(label ~= '' and label or name_of(img.src)))
   for _, source in ipairs(sources) do
     if is_remote(source.src) and plays(source.src) then
       text = pandoc.Inlines({ pandoc.Link(words(pandoc.utils.stringify(text)), source.src) })

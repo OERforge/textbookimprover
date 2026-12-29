@@ -45,6 +45,7 @@ import shutil
 import subprocess
 
 import pandocrun
+import players
 import pptxsource
 import projectpaths
 
@@ -133,8 +134,16 @@ def tex_text(tex):
 
 
 def picture(image):
-    """A picture as its image and its alt text, or the decorative mark."""
+    """A picture as its image and its alt text, or the decorative mark; a
+    video or a sound as its file, how it plays, and its alt text. Not a
+    video's poster: a PowerPoint file made with none has a drawn one."""
     src = image["c"][2][0].rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    kind = players.kind(image)
+    if kind:
+        said = dict(image["c"][0][2])
+        how = [said["time"]] if said.get("time") else []
+        how += [name for name in ("loop", "muted") if name in said]
+        return "[%s %s: %s]" % (kind, " ".join([src] + how), marked(image["c"][1], {}))
     if "decorative" in image["c"][0][1]:
         return "[picture %s, decorative]" % src
     return "[picture %s: %s]" % (src, marked(image["c"][1], {}))

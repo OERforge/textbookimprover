@@ -4503,12 +4503,13 @@ def case_reader(work):
             "Reader.pptx slide 9"], losses.get("hidden")
     objects = slide_blocks(doc, "Objects")
     yield "a group's pieces are read in turn, and its alt text said to be left out", \
-        [inline_text(b["c"]) for b in objects] == ["Left box", "Right box"] \
+        [inline_text(b["c"]) for b in objects][:2] == ["Left box", "Right box"] \
         and losses.get("group") == ["Reader.pptx slide 10: a group described as 'Two boxes'"], \
         objects
-    yield "a chart and a video are left out, and said to be", \
+    yield "a chart is left out, and said to be, and a video on a website is a link, said too", \
         losses.get("chart") == ["Reader.pptx slide 10: a chart"] \
-        and losses.get("media") == ["Reader.pptx slide 10: a video"], losses
+        and losses.get("media-link") == ["Reader.pptx slide 10: example.org"] \
+        and inline_text(objects[-1]["c"][0]["c"][1]) == "A talk", (losses, objects)
     yield "the slide-titles sidecar's title for a slide whose heading is a text box, the text " \
         "box its heading and not its text", \
         [inline_text(b["c"]) for b in slide_blocks(doc, "A Heading")] == ["Body text."], \
@@ -4745,6 +4746,325 @@ def case_deck_languages(work):
         (drafted, said[-1200:])
 
 
+def mp4(seconds, filler=b"\0" * 64, brand=b"mp42"):
+    """An MP4 of no pictures, whose movie header says how long it is."""
+    header = b"\0" * 12 + struct.pack(">II", 1000, int(seconds * 1000)) + b"\0" * 80
+    moov = struct.pack(">I", len(header) + 8) + b"mvhd" + header
+    return b"\0\0\0\x18ftyp" + brand + b"\0\0\0\0mp42isom" \
+        + struct.pack(">I", len(moov) + 8) + b"moov" + moov \
+        + struct.pack(">I", len(filler) + 8) + b"mdat" + filler
+
+
+MP3 = b"ID3\x04\x00\x00\x00\x00\x00\x00\xff\xfb\x90\x00" + b"\0" * 64
+MEDIA_REL = "http://schemas.microsoft.com/office/2007/relationships/media"
+
+
+def medium(shape_id, link, embed=None, poster="rId2", tag="videoFile", name=None, descr=None,
+           decorative=False, trim="", tracks="", box=(457200, 1600200, 3000000, 1500000)):
+    """A video or a sound as PowerPoint 2010 and later write one: named by
+    link for older versions, and by embed in the media extension."""
+    ext = ('<p:extLst><p:ext uri="{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}"><p14:media xmlns:p14='
+           '"http://schemas.microsoft.com/office/powerpoint/2010/main" r:embed="%s">%s%s'
+           '</p14:media></p:ext></p:extLst>' % (embed, trim, (
+               '<p14:extLst><p:ext uri="{3AFAAA56-56D3-431D-BCD4-E75A35582382}"><p173:tracksInfo '
+               'xmlns:p173="http://schemas.microsoft.com/office/powerpoint/2017/3/main" '
+               'displayLoc="media"><p173:trackLst>%s</p173:trackLst></p173:tracksInfo></p:ext>'
+               '</p14:extLst>' % tracks) if tracks else "")) if embed else ""
+    attribute = "embed" if tag == "wavAudioFile" else "link"
+    media = '<a:%s r:%s="%s"/>' % (tag, attribute, link) if link else ""
+    return ("<p:pic>%s<p:blipFill><a:blip r:embed=\"%s\"/><a:stretch><a:fillRect/></a:stretch>"
+            "</p:blipFill><p:spPr>%s</p:spPr></p:pic>" % (
+                nv("pic", shape_id, name or "Media %s" % shape_id, descr, decorative,
+                   extra=media + ext), poster, xfrm(*box)))
+
+
+def track(rid, label="English", lang="en"):
+    return ('<p173:track id="{00000001-6AC2-3BD8-4686-DAC71591EB65}" label="%s" lang="%s" '
+            'r:embed="%s"/>' % (esc(label), esc(lang), rid))
+
+
+def add_media(path, slides, parts, timing=None):
+    """The deck at path with relationships added to its slides, {slide
+    number: [(id, type, target)]}, a target with a scheme outside the file
+    and any other in ppt/media/; the parts, {name: bytes}, in ppt/media/;
+    and a slide's timing, {slide number: XML}."""
+    with zipfile.ZipFile(path) as z:
+        members = [(i.filename, z.read(i.filename)) for i in z.infolist()]
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in members:
+            found = re.match(r"ppt/slides/(_rels/)?slide(\d+)\.xml(?:\.rels)?$", name)
+            number = int(found.group(2)) if found else None
+            if found and found.group(1) and number in slides:
+                added = "".join('<Relationship Id="%s" Type="%s" Target="%s"%s/>' % (
+                    rid, kind if "://" in kind else REL + kind,
+                    esc(target) if ":" in target else "../media/" + target,
+                    ' TargetMode="External"' if ":" in target else "")
+                    for rid, kind, target in slides[number])
+                data = data.replace(b"</Relationships>",
+                                    added.encode("utf-8") + b"</Relationships>")
+            elif found and number in (timing or {}):
+                data = data.replace(b"</p:sld>", timing[number].encode("utf-8") + b"</p:sld>")
+            z.writestr(name, data)
+        for name, data in parts.items():
+            z.writestr("ppt/media/" + name, data)
+    return path
+
+
+def plays(shape_id, kind="video", attrs="", times=""):
+    """A slide's timing with a video's or a sound's node in it."""
+    return ('<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" nodeType="tmRoot">'
+            '<p:childTnLst><p:%s><p:cMediaNode vol="80000"%s><p:cTn id="2"%s fill="hold"/>'
+            '<p:tgtEl><p:spTgt spid="%s"/></p:tgtEl></p:cMediaNode></p:%s></p:childTnLst>'
+            '</p:cTn></p:par></p:tnLst></p:timing>' % (kind, attrs, times, shape_id, kind))
+
+
+CLIP = mp4(6)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def media_deck(path):
+    """A deck of videos and sounds, one or more a slide."""
+    images = {"rId2": BLUE}
+    second = (4000000, 1600200, 3000000, 2000000)
+    slides = [
+        {"shapes": [title(2, "A Course", "ctrTitle"), medium(4, "rId5", "rId6")],
+         "images": images},
+        {"shapes": [title(2, "A clip"), medium(
+            4, "rId5", "rId6", descr="A dot crosses.", trim='<p14:trim st="1500" end="2250"/>',
+            tracks=track("rId7", "English (US)", "en-US") + track("rId8", "Bad", 'x"y')
+            + track("rId9", "Gone"))], "images": images},
+        {"shapes": [title(2, "Sounds"), medium(4, "rId5", "rId6", tag="audioFile", name="Bell",
+                                                decorative=True),
+                    medium(5, "rId7", tag="wavAudioFile", descr="A buzz.", box=second)],
+         "images": images},
+        {"shapes": [title(2, "The clip again"), medium(4, "rId5", "rId6", descr="As before.")],
+         "images": images},
+        {"shapes": [title(2, "Not what they say"), medium(4, "rId5", "rId6"),
+                    medium(5, "rId7", "rId8", box=second)], "images": images},
+        {"shapes": [title(2, "Online"),
+                    medium(4, "rId5", name="Online Media 3", descr="How prices form"),
+                    medium(5, "rId6", name="An unlisted one", box=second)], "images": images},
+        {"shapes": [title(2, "Elsewhere"), medium(4, "rId5", descr="A talk"),
+                    medium(5, "rId6", box=second), medium(6, "rId7"), medium(7, "rId8")],
+         "images": images},
+        {"shapes": [title(2, "Hard ones"), medium(4, "rId5", "rId6"),
+                    medium(5, "rId7", "rId8", tag="audioFile", trim='<p14:trim end="10"/>',
+                           descr="A chime.", box=second),
+                    medium(6, None, "rId9", descr="Old and new")], "images": images},
+        {"shapes": [title(2, "Decided"), medium(4, "rId5", "rId6", descr="clip.mp4")],
+         "images": images}]
+    deck(path, slides)
+    two = [("rId5", "video", "media1.mp4"), ("rId6", MEDIA_REL, "media1.mp4")]
+    return add_media(path, {
+        1: two,
+        2: two + [("rId7", TRACK_REL, "t1.vtt"), ("rId8", TRACK_REL, "t2.vtt"),
+                  ("rId9", TRACK_REL, "t3.vtt")],
+        3: [("rId5", "audio", "media2.bin"), ("rId6", MEDIA_REL, "media2.bin"),
+            ("rId7", "audio", "media3.wav")],
+        4: two,
+        5: [("rId5", "video", "media4.mp4"), ("rId6", MEDIA_REL, "media4.mp4"),
+            ("rId7", "video", "media5.wmv"), ("rId8", MEDIA_REL, "media5.wmv")],
+        6: [("rId5", "video", "https://www.youtube.com/embed/abcDEF_-123?feature=oembed&autoplay=1"
+                              "&start=30\"onload=x"),
+            ("rId6", "video", "http://player.vimeo.com/video/123456?h=0a1b2c3d&app_id=1")],
+        7: [("rId5", "video", "https://user:word@example.org/talk.mp4"),
+            ("rId6", "video", "file:///C:\\Users\\Someone\\My%20talk.mp4"),
+            ("rId7", "video", "javascript:alert(1)//www.youtube.com/embed/abcDEF_-123"),
+            ("rId8", "video", "https://example.net/www.youtube.com/embed/abcDEF_-123")],
+        8: [("rId5", "video", "gone.mp4"), ("rId6", MEDIA_REL, "gone.mp4"),
+            ("rId7", "audio", "media2.bin"), ("rId8", MEDIA_REL, "media2.bin"),
+            ("rId9", MEDIA_REL, "media6.mp4")],
+        9: two},
+        {"media1.mp4": CLIP, "media2.bin": MP3,
+         "media3.wav": b"RIFF\x24\0\0\0WAVEfmt " + b"\0" * 28,
+         "media4.mp4": b"<!DOCTYPE html><script>alert(1)</script>",
+         "media5.wmv": b"\x30\x26\xb2\x75\x8e\x66\xcf\x11" + b"\0" * 40,
+         "media6.mp4": mp4(2, random.Random(1).randbytes(200000), b"qt  "),
+         "t1.vtt": VTT.encode(), "t2.vtt": VTT.replace("talk", "show").encode()},
+        {2: plays(4, attrs=' mute="1"', times=' repeatCount="indefinite"'),
+         3: plays(4, "audio", attrs=' mute="1"', times=' repeatCount="2000"')})
+
+
+def case_reader_media(work):
+    """A PowerPoint deck's videos and sounds read as a deck written in
+    Markdown has them: its files, by what they are and not what they're
+    called, with their captions, and what isn't in the file or can't be
+    played on a page."""
+    if not pandoc_ok():
+        return
+    import pptxsource
+    folder = os.path.join(work, "decks")
+    os.makedirs(folder)
+    path = media_deck(os.path.join(folder, "Media.pptx"))
+    doc, record = pptxsource.read(path, folder, work, {
+        "Media/slide-264/shape-4": "A decided dot.", rem.image_key(sha(BLUE)): "Blue"})
+    losses = {}
+    for kind, where in record.losses:
+        losses.setdefault(kind, []).append(where)
+    held = laidout.projectpaths.of(folder).media("media")
+    files = {name: open(os.path.join(held, name), "rb").read() for name in os.listdir(held)}
+
+    def named(data, ext):
+        return "media/%s%s" % (sha(data)[:16], ext)
+    poster = ["poster", named(BLUE, ".png")]
+    clip = slide_blocks(doc, "A clip")
+    yield "a video is a player: its file, its description, what shows before it plays, the part " \
+        "of it the slide plays, and whether it repeats and is muted", \
+        len(clip) == 1 and clip[0]["c"][0]["c"][1][0] == {"t": "Image", "c": [
+            ["", [], [poster, ["time", "1.5,3.75"], ["loop", "loop"], ["muted", "muted"]]],
+            [S("A"), SP, S("dot"), SP, S("crosses.")], [named(CLIP, ".mp4"), ""]]}, clip
+    links = clip[0]["c"][0]["c"][1][1:] if clip and clip[0]["c"][0]["t"] == "Span" else []
+    yield "with its captions, by the name and in the language the deck gives them, a language " \
+        "that isn't one left out, and a file that isn't there said", \
+        clip[0]["c"][0]["c"][0][1] == ["player"] and [
+            (link["c"][0][1:], inline_text(link["c"][1]), link["c"][2][0]) for link in links] == [
+            ([["track"], [["kind", "captions"], ["srclang", "en-US"]]], "English (US)",
+             named(VTT.encode(), ".vtt")),
+            ([["track"], [["kind", "captions"]]], "Bad",
+             named(VTT.replace("talk", "show").encode(), ".vtt"))] \
+        and losses.get("media-captions") == ["Media.pptx slide 2: a video, Gone"], (links, losses)
+    sounds = slide_blocks(doc, "Sounds")
+    yield "a sound is one, by its file's first bytes where its name says something else, " \
+        "without the loudspeaker shown for it, whose row in the sidecar describes one with no " \
+        "alt text and no other", \
+        [block["c"][0]["c"] for block in sounds] == [
+            [["", [], []], [S("Blue")], [named(MP3, ".mp3"), ""]],
+            [["", [], []], [S("A"), SP, S("buzz.")],
+             [named(b"RIFF\x24\0\0\0WAVEfmt " + b"\0" * 28, ".wav"), ""]]], sounds
+    yield "a file used on three slides is written once, whole, and no other than those played", \
+        files.get(os.path.basename(named(CLIP, ".mp4"))) == CLIP \
+        and sorted(os.path.splitext(name)[1] for name in files) == [
+            ".mov", ".mp3", ".mp4", ".png", ".vtt", ".vtt", ".wav"], sorted(files)
+    yield "a web page and a Windows Media file under a video's name are left out, each said for " \
+        "what it is", \
+        slide_blocks(doc, "Not what they say") == [] and losses.get("media") == [
+            "Media.pptx slide 5: a video, media4.mp4, a web page (HTML)",
+            "Media.pptx slide 5: a video, media5.wmv, a Windows Media file"], losses
+    online = slide_blocks(doc, "Online")
+    yield "a YouTube or a Vimeo video is its player's frame, of the address the site's id for it " \
+        "gives and nothing else the deck's has, with a link to its own page", \
+        [block["c"][0][1:] for block in online] == [
+            [["embed"], [["width", "560"], ["height", "280"],
+                         ["src", "https://www.youtube.com/embed/abcDEF_-123?start=30"],
+                         ["title", "How prices form"], ["allowfullscreen", "allowfullscreen"]]],
+            [["embed"], [["width", "560"], ["height", "373"],
+                         ["src", "https://player.vimeo.com/video/123456?h=0a1b2c3d"],
+                         ["title", "Blue"],
+                         ["allowfullscreen", "allowfullscreen"]]]] \
+        and [block["c"][1][0]["c"][0]["c"][2][0] for block in online] == [
+            "https://www.youtube.com/watch?v=abcDEF_-123&t=30s",
+            "https://vimeo.com/123456/0a1b2c3d"], online
+    elsewhere = slide_blocks(doc, "Elsewhere")
+    yield "one on another website is a link, one on its author's computer or at an address that " \
+        "isn't the web's is left out, and an address holding YouTube's isn't YouTube's", \
+        [(inline_text(b["c"][0]["c"][1]), b["c"][0]["c"][2][0]) for b in elsewhere] == [
+            ("A talk", "https://user:word@example.org/talk.mp4"),
+            ("Blue", "https://example.net/www.youtube.com/embed/abcDEF_-123")] \
+        and losses.get("media-link") == ["Media.pptx slide 7: example.org",
+                                         "Media.pptx slide 7: example.net"] \
+        and losses.get("media-outside", [""])[0] == "Media.pptx slide 7: My talk.mp4" \
+        and len(losses["media-outside"]) == 3, (elsewhere, losses)
+    hard = slide_blocks(doc, "Hard ones")
+    yield "one whose file isn't there is left out, one whose length can't be read plays to its " \
+        "end, each said, and one only PowerPoint 2010 and later know of is read", \
+        losses["media-outside"][-1:] == ["Media.pptx slide 8: a video"] \
+        and losses.get("media-end") == ["Media.pptx slide 8"] \
+        and [inline_text(b["c"][0]["c"][1]) for b in hard] == ["A chime.", "Old and new"] \
+        and hard[1]["c"][0]["c"][2][0].endswith(".mov"), (hard, losses)
+    yield "the sidecar's row for the shape describes it over the deck's own and its poster's", \
+        inline_text(slide_blocks(doc, "Decided")[0]["c"][0]["c"][1]) == "A decided dot.", \
+        slide_blocks(doc, "Decided")
+    yield "the title slide's video is left out with the rest of it, and what was read counted", \
+        losses.get("title-slide") == ["Media.pptx slide 1: a video"] \
+        and (record.counts["media"], record.counts["captions"], record.counts["pictures"],
+             record.counts["links"]) == (9, 2, 0, 2), (losses, record.counts)
+    bare = os.path.join(work, "marks")
+    marks = {}
+    pptxsource.read(path, bare, work, marks=marks)
+    wrote = [name for _top, _folders, names in os.walk(bare) for name in names]
+    yield "a deck read for its marks has its videos' descriptions marked, and none of their " \
+        "files written", \
+        ("picture", "ppt/slides/slide2.xml", "4") in marks.values() \
+        and not any(name.endswith((".mp4", ".mp3", ".wav", ".mov", ".vtt")) for name in wrote), \
+        (marks, wrote)
+    data = bytearray(open(path, "rb").read())
+    at = data.index(b"ppt/media/media6.mp4") + len(b"ppt/media/media6.mp4")
+    data[at + 150000:at + 150040] = b"\xff" * 40
+    broken = os.path.join(folder, "Broken.pptx")
+    with open(broken, "wb") as fh:
+        fh.write(data)
+    _doc, record = pptxsource.read(broken, folder, work)
+    yield "a video whose part doesn't unpack is left out and said, the deck read, and nothing " \
+        "left half written", \
+        ("media", "Broken.pptx slide 8: a video or a sound, media6.mp4, a part that can't be "
+         "unpacked") in record.losses \
+        and not any(name.startswith(".medium-") for name in os.listdir(held)), record.losses
+
+
+def case_converting_media(work):
+    """convert.py on a PowerPoint deck of videos and sounds: a page and a
+    presentation play them, its Markdown names them, a PowerPoint file on
+    a template holds them, and the report asks for each one's alt text by
+    itself."""
+    if not pandoc_ok():
+        return
+    folder = place(work, "media")
+    project(folder)
+    media_deck(place(folder, "Media.pptx"))
+    reference_deck(laidout.projectpaths.of(folder).top("template.pptx"))
+    with open(place(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  pages:\n    format: html\n  md:\n    format: markdown\n"
+                 "  again:\n    format: pptx\n    slides:\n"
+                 "      reference_doc: template.pptx\n")
+    result = convert(folder, "--quick")
+    out = result.stderr
+    page, md = (open(place(folder, *names), encoding="utf-8").read() if os.path.exists(
+        place(folder, *names)) else "" for names in (("pages", "Media.html"), ("md", "Media.md")))
+    clip = "media/%s.mp4" % sha(CLIP)[:16]
+    yield "the page plays each, its captions beside it, its files copied, and nothing starts by " \
+        "itself", \
+        result.returncode == 0 and re.search(
+            r'<video controls aria-label="A dot crosses\." poster="media/\w+\.png" loop muted '
+            r'src="%s#t=1\.5,3\.75"><track kind="captions" src="media/\w+\.vtt" srclang="en-US" '
+            r'label="English \(US\)">' % re.escape(clip), page) is not None \
+        and page.count("<audio controls") == 3 and "autoplay" not in page \
+        and open(place(folder, "pages", clip), "rb").read() == CLIP, (out[-1500:], page[-4000:])
+    yield "one with no alt text is called by its name there, in its label and its link", \
+        '<audio controls aria-label="Bell" title="Bell" src="media/' in page \
+        and ">Bell</a></audio>" in page, page[-4000:]
+    yield "a site's video in its frame, and one on another website a link", \
+        '<iframe width="560" height="280" src="https://www.youtube.com/embed/abcDEF_-123?start=30" ' \
+        'title="How prices form" allowfullscreen' in page \
+        and '<a href="https://user:word@example.org/talk.mp4">A talk</a>' in page, page[-4000:]
+    yield "its Markdown names each as a deck's page does", \
+        "[![A dot crosses.](%s){" % clip in md and 'time="1.5,3.75"' in md \
+        and ".track" in md and '::: {.embed width="560" height="280" src="https://www.' in md, md
+    if pptx_pandoc_ok():
+        parts = {}
+        if os.path.exists(place(folder, "again", "Media.pptx")):
+            with zipfile.ZipFile(place(folder, "again", "Media.pptx")) as z:
+                parts = {name: z.read(name) for name in z.namelist()}
+        yield "the PowerPoint file on a template holds them again, the same files, one with no " \
+            "alt text under its name", \
+            CLIP in parts.values() and MP3 in parts.values() and VTT.encode() in parts.values() \
+            and any(b' name="Bell"' in data for name, data in parts.items()
+                    if name.startswith("ppt/slides/slide")), (sorted(parts), out[-1500:])
+    yield "the run says what isn't converted, and why", \
+        all(words in out for words in (
+            "2 video(s) and sound(s) in a kind of file a browser doesn't play in 1 deck(s) are "
+            "left out", "3 video(s) and sound(s) that aren't in the deck's file",
+            "2 video(s) and sound(s) on a website, at other than a YouTube or a Vimeo video's "
+            "address",
+            "1 captions file(s) that are missing, empty, or not WebVTT")), out
+    rows = {row[0]: row for row in rows_of(place(folder, "image-alt-missing.csv"))}
+    yield "a video or a sound with no alt text has a row of its own, not its poster's", \
+        "Media/slide-256/shape-4" in rows and "Media/slide-264/shape-4" in rows \
+        and not any(key.startswith("media/") for key in rows), sorted(rows)
+
+
 def case_unconverted(work):
     """A deck its checks read and the conversion can't, here for a reader
     made to stop on one, is named with why and fails the run, and the
@@ -4846,11 +5166,11 @@ def case_converting(work):
         any(c.startswith("pptx-") for c in checks) \
         and any(not c.startswith("pptx-") for c in checks), sorted(checks)
     yield "what the conversion leaves out is said: the title slide's picture, a hidden slide, a " \
-        "chart, a video, a group's alt text, a crop, a macro's link", \
+        "chart, a video elsewhere, a group's alt text, a crop, a macro's link", \
         all(s in out for s in ("1 title slide(s) holding more than a title and a subtitle",
                                "1 hidden slide(s) in 1 deck(s) are left out",
                                "1 chart(s) in 1 deck(s) aren't converted yet",
-                               "1 video(s) and sound(s)", "1 group(s) of shapes",
+                               "1 video(s) and sound(s) on a website", "1 group(s) of shapes",
                                "1 picture(s) a slide shows cropped",
                                "link(s) that don't go to an address or to a slide shown")), out
     yield "and the filter says nothing again of the deck's pictures and tables", \
@@ -8208,6 +8528,8 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
          ("a deck read for converting", case_reader),
          ("a Two Content or Comparison slide read as columns", case_reader_columns),
          ("convert.py converting decks", case_converting),
+         ("a deck's videos and sounds read", case_reader_media),
+         ("a deck's videos and sounds converted", case_converting_media),
          ("a deck checked that can't be converted", case_unconverted),
          ("convert.py converting decks, their math report", case_converting_math),
          ("a display paragraph of two equations", case_display_paragraph),

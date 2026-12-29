@@ -205,7 +205,7 @@ Pandoc's HTML writer hides a figure's caption from a screen reader where it says
 
 ### A video or a sound
 
-A page has a video or a sound in either of two ways, in Markdown or in HTML, and either can have captions.
+A page has a video or a sound in either of two ways, in Markdown or in HTML, and either can have captions. A PowerPoint deck's own are read as they are in Markdown ([Converting a PowerPoint deck](slides.md#converting-a-powerpoint-deck)).
 
 **In Markdown**, a page names one as it names a picture. The file's extension says what it is (`.mp4`, `.m4v`, `.mov`, `.webm`, `.mkv`, and `.ogv` a video; `.mp3`, `.m4a`, `.ogg`, `.oga`, `.opus`, `.wav`, and `.flac` a sound), and the words in the brackets are its description. One with captions, or with the video in a second format, is that in a span of class `player`, with a link to each other file:
 
@@ -231,7 +231,7 @@ A page has a video or a sound in either of two ways, in Markdown or in HTML, and
 
 Its description is its `aria-label`, else its `title`, else the words between its tags, unless they're only the usual ones for an old browser ("Your browser does not support the video tag.").
 
-However it's written, a row of `image-alt.csv` ([Sidecars](sidecars.md)) gives it a description, or another, as it gives a picture one, and a video or a sound with none is listed in `image-alt-missing.csv`. The captions are a WebVTT file (`.vtt`). AsciiDoc's `video::clip.mp4[]` and `audio::talk.mp3[]` are read too, and have no description of their own and no captions; for those, an AsciiDoc page has the HTML in a passthrough (`++++`).
+However it's written, a row of `image-alt.csv` ([Sidecars](sidecars.md)) gives it a description, or another, as it gives a picture one, and a video or a sound with none is listed in `image-alt-missing.csv`. Until it has one it's called by its title, the words in quotation marks in `![](clip.mp4 "Supply curve")`, or else by its file's name. The captions are a WebVTT file (`.vtt`). AsciiDoc's `video::clip.mp4[]` and `audio::talk.mp3[]` are read too, and have no description of their own and no captions; for those, an AsciiDoc page has the HTML in a passthrough (`++++`).
 
 What each target has:
 
@@ -269,7 +269,7 @@ From a server of any kind, a script in a page can read every file in the folder 
 
 #### What a video's file says about its people
 
-What a video's or a sound's file says about its people isn't taken out, as [a picture's is](configuration.md#what-a-pictures-file-says-about-its-people): a phone's video can say where it was made. `ffprobe -show_entries format_tags clip.mp4` shows what one says, and `ffmpeg -i clip.mp4 -map_metadata -1 -c copy clean.mp4` writes a copy without it.
+What a video's or a sound's file says about its people isn't taken out, as [a picture's is](configuration.md#what-a-pictures-file-says-about-its-people): a phone's video can say where it was made. That goes for a PowerPoint deck's videos and sounds too, whose files its page and its other outputs have as they were put in the deck. `ffprobe -show_entries format_tags clip.mp4` shows what one says, and `ffmpeg -i clip.mp4 -map_metadata -1 -c copy clean.mp4` writes a copy without it.
 
 ### EPUB
 

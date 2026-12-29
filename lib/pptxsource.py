@@ -48,6 +48,13 @@ checks and the copy, and keeps:
 - pictures, each image written once to media/ under the key its alt text
   is decided by (the first 16 characters of its SHA-256), with its alt
   text, or PowerPoint's decorative mark as the class decorative;
+- videos and sounds the deck holds, each file written once to media/ as a
+  picture's is, in the shape a deck written in Markdown has one
+  (Reader.player, bin/players.lua): its alt text, its captions, the
+  picture shown before it plays, the part of it the slide plays, and
+  whether it repeats or is muted; a YouTube or Vimeo video as its player's
+  frame, and one at another web address as a link to it. What a file is,
+  its first bytes say, not its name (filekinds);
 - equations, Office math, through Pandoc's Word reader: PowerPoint keeps
   them in the same OMML a Word file does, so each deck's go into one stub
   Word file, a paragraph each, and come back as TeX, a display equation
@@ -74,8 +81,9 @@ page.
 
 What a deck holds that a deck in Markdown can't is reported, not guessed
 at (Record.losses): the rest of the title slide (its pictures, a text box
-beside its title), charts, SmartArt, video and audio, a group's
-arrangement, a picture in a format browsers don't show, a picture's crop,
+beside its title), charts, SmartArt, a video or a sound a page can't play
+or that isn't in the file, a group's arrangement, a picture in a format
+browsers don't show, a picture's crop,
 and a link that does something other than go to an address or a slide,
 or goes to a slide that's hidden or has no title.
 
@@ -95,8 +103,10 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -108,8 +118,11 @@ from xml.etree import ElementTree as ET
 import bags
 import decks as decklib
 import docxrepair
-import pptxcheck
+import filekinds
 import pandocrun
+import players
+import pptxcheck
+import pptxmedia
 import pptxparse
 import pptxremediate
 import pptxtitle
@@ -133,6 +146,34 @@ MEDIA = "media"
 # Image formats a browser shows; a picture in another (an EMF, a WMF, a
 # TIFF) is kept, and reported.
 SHOWN_FORMATS = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp")
+# The extensions a video's or a sound's file keeps, by what its first bytes
+# are (filekinds.sniff), and the one a video and a sound get in place of
+# any other: a browser is told what a file is by its extension, and it's
+# whoever made the deck that named it.
+PLAYED = {"mp4": ((".mp4", ".m4v", ".m4a", ".mov"), ".mp4", ".m4a"),
+          "quicktime": ((".mov",), ".mov", ".mov"),
+          "matroska": ((".webm", ".mkv"), ".webm", ".webm"),
+          "ogg": ((".ogv", ".ogg", ".oga", ".opus"), ".ogv", ".ogg"),
+          "mp3": ((".mp3",), ".mp3", ".mp3"), "wav": ((".wav",), ".wav", ".wav"),
+          "flac": ((".flac",), ".flac", ".flac")}
+# A video on one of the two sites whose player a page is given in a frame,
+# by the address PowerPoint keeps for an online video: only the site's own
+# id for it, Vimeo's key to an unlisted one, and where it starts are taken
+# from the address, so that a frame shows nothing else.
+YOUTUBE = re.compile(r"(?:https?:)?//(?:www\.|m\.)?(?:(youtube(?:-nocookie)?)\.com/"
+                     r"(?:embed/|v/|shorts/|watch\?(?:[^#\s]*&)?v=)|youtu\.be/)"
+                     r"([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])", re.I)
+VIMEO = re.compile(r"(?:https?:)?//(?:www\.)?(?:player\.vimeo\.com/video|vimeo\.com)/"
+                   r"([0-9]{1,12})(?![0-9])(?:/([0-9a-f]{6,20})(?![0-9a-f]))?", re.I)
+VIMEO_KEY = re.compile(r"[?&]h=([0-9a-f]{6,20})(?![0-9a-f])", re.I)
+FROM_SECOND = re.compile(r"[?&](?:start|t)=([0-9]{1,6})(?![0-9])")
+FRAME_WIDTH = 560
+# Any other web address's server.
+SERVER = re.compile(r"https?://(?:[^\s/@?#]*@)?([^\s/@:?#]+)", re.I)
+LANGUAGE = re.compile(r"[A-Za-z0-9-]+")
+# What reading a part of the deck that's packed wrong raises, and not what
+# writing it does.
+UNPACKING = tuple(error for error in bags.UNREAD_ZIP if error is not OSError)
 # PowerPoint's numbering schemes as Pandoc's list styles and delimiters;
 # one of the others (circled, East Asian, Thai, Hindi) is numbered 1, 2,
 # 3, and reported.
@@ -487,6 +528,10 @@ class Reader:
         self.order = {}             # slide part: the slide shown before and after it
         self.dry = False            # reading what's left out, with nothing written
         self.repeated = set()       # the ids the slide gives more than one shape
+        self.files = {}             # (a medium's part, its kind): what file() made of it
+        self.lengths = {}           # a medium's path: its seconds, or None
+        self.track_names = {}       # a captions file's part: its path in the intermediate
+        self.playing = {}           # slide part: what plays() found in its timing
         # With marks, a dict: {key: ("paragraph", part, n), the part's n-th
         # a:p in document order, or ("picture", part, shape id)}.
         self.marks = marks
@@ -924,6 +969,208 @@ class Reader:
             image = self.link_inline(key, [image])
         return [{"t": "Para", "c": [image]}]
 
+    # ---- videos and sounds ----------------------------------------------
+
+    def file(self, part, media):
+        """(its path in the intermediate, the path it was written to) of a
+        video's or a sound's file, written once beside the decks under a
+        key as an image's is, or (None, what it is instead) where a page
+        can't play it, (None, None) where it isn't there. It's copied a
+        piece at a time, since a video can be larger than memory. For a
+        deck read for its marks alone (MINUS_MARK), or a title slide, it's
+        named and not written."""
+        key = (part, media)
+        if key in self.files:
+            return self.files[key]
+        folder, written = P(self.base).media(self.media_dir), None
+        try:
+            pieces = bags.member_pieces(self.zip, self.zip.getinfo(part))
+            first = next(pieces, b"")
+            kind = filekinds.sniff(first[:filekinds.HEAD])
+            if kind not in PLAYED:
+                self.files[key] = (None, filekinds.WORDS[kind] if kind else
+                                   "of a kind this run doesn't know")
+                return self.files[key]
+            kept, video, sound = PLAYED[kind]
+            ext = posixpath.splitext(part)[1].lower()
+            if ext not in kept:
+                ext = sound if media == "audio" else video
+            if self.dry or self.marks is not None:
+                return self.media_dir + "/medium" + ext, None
+            digest = hashlib.sha256(first)
+            os.makedirs(folder, exist_ok=True)
+            handle, written = projectpaths.mkstemp(prefix=".medium-", dir=folder)
+            with os.fdopen(handle, "wb") as fh:
+                fh.write(first)
+                for piece in pieces:
+                    digest.update(piece)
+                    fh.write(piece)
+            name = pptxremediate.image_key(digest.hexdigest()) + ext
+            target = P(self.base).media(*name.split("/"))
+            projectpaths.as_written(written)
+            os.replace(written, target)
+            written = None
+            self.files[key] = (name, target)
+        except KeyError:
+            self.files[key] = (None, None)
+        except UNPACKING:
+            self.files[key] = (None, "a part that can't be unpacked")
+        finally:
+            if written:
+                os.unlink(written)
+        return self.files[key]
+
+    def plays(self, slide):
+        """{shape id: (whether it repeats, whether it's muted)} for each
+        video and sound a slide's timing says how to play."""
+        if slide.part not in self.playing:
+            found = {}
+            for node in slide.root.iter(q("p:cMediaNode")) if slide.root is not None else ():
+                target, times = node.find(".//" + q("p:spTgt")), node.find(q("p:cTn"))
+                if target is not None:
+                    found[target.get("spid")] = (
+                        times is not None and times.get("repeatCount") == "indefinite",
+                        node.get("mute") in TRUE)
+            self.playing[slide.part] = found
+        return self.playing[slide.part]
+
+    def part_played(self, shape, path):
+        """The time a player is given (time="1.5,3"), from what the slide
+        trims off the ends of its video or sound, or None for all of it.
+        PowerPoint keeps how much of the end isn't played, so the file's
+        length is needed too, which an MP4 or a QuickTime file says."""
+        trim = shape.element.find(".//" + q("p14:trim"))
+        if trim is None:
+            return None
+        start, after = (
+            float(value) / 1000 if re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,6})?", value or "")
+            else 0 for value in (trim.get("st"), trim.get("end")))
+        times = [start]
+        if after and path:
+            if path not in self.lengths:
+                self.lengths[path] = pptxmedia.movie(path)[1]
+            length = self.lengths[path]
+            if length is None:
+                self.record.lose("media-end", self.where())
+            elif length - after > start:
+                times.append(length - after)
+        said = ",".join(("%.3f" % n).rstrip("0").rstrip(".") for n in times)
+        return said if said != "0" else None
+
+    def captions(self, shape, what):
+        """A Link of class track to each of a video's or a sound's captions
+        files, each written once under its own key. One that's missing,
+        isn't WebVTT, or has nothing in it is left out, and said."""
+        links = []
+        for part, label, language, cues in shape.tracks:
+            label = " ".join(label.split())
+            if not cues:
+                self.record.lose("media-captions", "%s: %s%s" % (
+                    self.where(), what, ", " + projectpaths.shown(label) if label else ""))
+                continue
+            name = self.media_dir + "/captions.vtt"
+            if not self.dry and self.marks is None:
+                if part not in self.track_names:
+                    digest = hashlib.sha256(bags.read_member(self.zip, part)).hexdigest()
+                    self.track_names[part] = self.media(part, digest, ".vtt")
+                name = self.track_names[part]
+            language = language if LANGUAGE.fullmatch(language) else ""
+            links.append({"t": "Link", "c": [
+                attr(classes=["track"], pairs=[["kind", "captions"]]
+                     + ([["srclang", language]] if language else [])),
+                words(label or language or "CC"), [name, ""]]})
+        return links
+
+    def online(self, shape, address, text):
+        """A video linked from another site: YouTube's or Vimeo's player in
+        a frame, as html-raw.lua reads one from a page, the link in it to
+        the video's own page; a link to any other web address, since a page
+        that played it would have each reader's browser fetch it; and
+        nothing for a file on its author's computer."""
+        youtube, vimeo = YOUTUBE.match(address), VIMEO.match(address)
+        if youtube:
+            start = FROM_SECOND.search(address)
+            site = "www.youtube-nocookie.com" if "-" in (youtube[1] or "") else "www.youtube.com"
+            frame = "https://%s/embed/%s" % (site, youtube[2])
+            page = "https://www.youtube.com/watch?v=" + youtube[2]
+            if start:
+                frame, page = frame + "?start=" + start[1], page + "&t=%ss" % start[1]
+        elif vimeo:
+            key = vimeo[2] or next(iter(VIMEO_KEY.findall(address)), None)
+            site = "player.vimeo.com"
+            frame = "https://%s/video/%s" % (site, vimeo[1]) + ("?h=" + key if key else "")
+            page = "https://vimeo.com/" + vimeo[1] + ("/" + key if key else "")
+        elif SERVER.match(address) and not re.search(r"\s", address):
+            self.record.lose("media-link", "%s: %s" % (
+                self.where(), projectpaths.shown(SERVER.match(address)[1])))
+            return [{"t": "Para", "c": [{"t": "Link", "c": [
+                attr(), words(text or address), [address, ""]]}]}]
+        else:
+            self.record.lose("media-outside", "%s: %s" % (
+                self.where(),
+                projectpaths.shown(players.name_of(address.replace("\\", "/")) or "a file")))
+            return []
+        text = text or "Embedded content at " + site
+        box, height = shape.box, 315
+        if box is not None and box.cx > 0 and box.cy > 0:
+            height = round(FRAME_WIDTH * min(max(box.cy / box.cx, 0.2), 2))
+        return [{"t": "Div", "c": [
+            attr(classes=["embed"], pairs=[
+                ["width", str(FRAME_WIDTH)], ["height", str(height)], ["src", frame],
+                ["title", composed(text)], ["allowfullscreen", "allowfullscreen"]]),
+            [{"t": "Para", "c": [{"t": "Link", "c": [attr(), words(text), [page, ""]]}]}]]}]
+
+    def player(self, slide, shape):
+        """A video or a sound as a paragraph holding its player, in the
+        shape bin/players.lua reads: an Image of the file, in a span of
+        class player with a link to each captions file where it has any.
+        Its description is the sidecar's decision, else the deck's own.
+        One with none has its title, or its name, as its title, which a
+        player is called by where nothing describes it: PowerPoint names a
+        video for its file. A decorative mark is passed over, since what a
+        reader can play needs a name."""
+        known, alt = pptxremediate.decision(self.alts, self.name, slide, shape) \
+            if shape.id not in self.repeated else (False, None)
+        text = " ".join(((alt if known else None) or shape.descr or "").split())
+        called = " ".join((shape.title or shape.name or "").split())
+        part, address = shape.medium
+        what = {"video": "a video", "audio": "a sound"}.get(shape.media, "a video or a sound")
+        if address:
+            return self.online(shape, address, text or called)
+        name, path = self.file(part, shape.media) if part else (None, None)
+        if not name:
+            if path is None:
+                self.record.lose("media-outside", "%s: %s" % (self.where(), what))
+            else:
+                self.record.lose("media", "%s: %s, %s, %s" % (
+                    self.where(), what, projectpaths.shown(posixpath.basename(part)), path))
+            return []
+        kind, pairs = players.KINDS[posixpath.splitext(name)[1]], []
+        if shape.media in ("video", "audio") and shape.media != kind:
+            kind = shape.media
+            pairs.append(["player", kind])
+        if kind == "video" and shape.image and shape.image[1] and shape.image[2] in SHOWN_FORMATS:
+            pairs.append(["poster", self.media(*shape.image)])
+        time = self.part_played(shape, path)
+        if time:
+            pairs.append(["time", time])
+        loop, muted = self.plays(slide).get(shape.id, (False, False)) \
+            if shape.id not in self.repeated else (False, False)
+        if loop:
+            pairs.append(["loop", "loop"])
+        if muted and kind == "video":
+            pairs.append(["muted", "muted"])
+        if self.marks is not None and not self.dry and text:
+            key = "i%d" % len(self.marks)
+            self.marks[key] = ("picture", slide.part, shape.id)
+            pairs.append([MINUS_MARK, key])
+        image = {"t": "Image", "c": [attr(pairs=pairs), words(text),
+                                     [name, "" if text else composed(called)]]}
+        links = self.captions(shape, what)
+        if links:
+            image = {"t": "Span", "c": [attr(classes=["player"]), [image] + links]}
+        return [{"t": "Para", "c": [image]}]
+
     # ---- tables ---------------------------------------------------------
 
     def table(self, slide, shape):
@@ -1076,8 +1323,7 @@ class Reader:
             if shape.hidden or shape.furniture or shape.is_title:
                 return
             if shape.media:
-                self.record.lose("media", "%s: %s" % (self.where(slide), {
-                    "video": "a video", "audio": "a sound"}.get(shape.media, "a video or sound")))
+                out.extend(self.player(slide, shape))
                 return
             if shape.kind == "graphicFrame":
                 if shape.frame == "table":
@@ -1303,13 +1549,16 @@ class Reader:
 
 
 def describe(blocks):
-    """What blocks hold, in a few words: a picture, a table, text."""
+    """What blocks hold, in a few words: a picture, a video, a table, text."""
     kinds = []
     for block in blocks:
         inlines = block["c"] if block["t"] == "Para" else []
-        if len(inlines) == 1 and inlines[0]["t"] == "Link":
+        if len(inlines) == 1 and inlines[0]["t"] in ("Link", "Span"):
             inlines = inlines[0]["c"][1]
-        kind = ("a table" if block["t"] == "Table" else
+        played = "video" if block["t"] == "Div" and "embed" in block["c"][0][1] else \
+            players.kind(inlines[0]) if inlines and inlines[0]["t"] == "Image" else None
+        kind = ({"video": "a video", "audio": "a sound"}[played] if played else
+                "a table" if block["t"] == "Table" else
                 "a picture" if len(inlines) == 1 and inlines[0]["t"] == "Image" else "text")
         if kind not in kinds:
             kinds.append(kind)
@@ -1491,8 +1740,9 @@ def api_version(pandoc="pandoc"):
 
 def tally(doc, record):
     """What the deck's intermediate holds, counted: pictures described and
-    marked decorative, tables, equations, lists, links, and slides with
-    notes."""
+    marked decorative, videos and sounds, a site's in a frame among them,
+    and their captions files, tables, equations, lists, links, and slides
+    with notes."""
     def walk(node):
         if isinstance(node, list):
             for item in node:
@@ -1502,7 +1752,8 @@ def tally(doc, record):
             return
         kind = node.get("t")
         if kind == "Image":
-            record.counts["decorative" if "decorative" in node["c"][0][1] else "pictures"] += 1
+            record.counts["media" if players.kind(node) else "decorative"
+                          if "decorative" in node["c"][0][1] else "pictures"] += 1
         elif kind == "Table":
             record.counts["tables"] += 1
         elif kind == "Math":
@@ -1510,7 +1761,10 @@ def tally(doc, record):
         elif kind in ("BulletList", "OrderedList"):
             record.counts["lists"] += 1
         elif kind == "Link":
-            record.counts["links"] += 1
+            record.counts["captions" if "track" in node["c"][0][1] else "links"] += 1
+        elif kind == "Div" and "embed" in node["c"][0][1]:
+            record.counts["media"] += 1
+            return
         elif kind == "Div" and "notes" in node["c"][0][1]:
             record.counts["notes"] += 1
         for value in node.values():
@@ -1531,7 +1785,17 @@ LOSSES = OrderedDict([
     ("smartart", ("WARNING", "SmartArt graphic(s)", "aren't converted yet, and are left out")),
     ("ole", ("WARNING", "embedded object(s) with no picture", "are left out")),
     ("object", ("WARNING", "other object(s)", "are left out")),
-    ("media", ("WARNING", "video(s) and sound(s)", "aren't converted yet, and are left out")),
+    ("media", ("WARNING", "video(s) and sound(s) in a kind of file a browser doesn't play",
+               "are left out: save a video as an .mp4 and a sound as an .m4a or an .mp3, and "
+               "insert that in its place")),
+    ("media-outside", ("WARNING", "video(s) and sound(s) that aren't in the deck's file",
+                       "are left out: insert each in the deck, rather than link to it")),
+    ("media-link", ("NOTE", "video(s) and sound(s) on a website, at other than a YouTube or a "
+                    "Vimeo video's address", "are links to them")),
+    ("media-captions", ("WARNING", "captions file(s) that are missing, empty, or not WebVTT",
+                        "are left out, the video or the sound there without them")),
+    ("media-end", ("NOTE", "video(s) and sound(s) that a slide stops before the end, in a kind "
+                   "of file whose length isn't read", "play to the end")),
     ("ink", ("WARNING", "ink drawing(s)", "are left out")),
     ("picture", ("WARNING", "picture(s) linked from outside the file", "are left out")),
     ("format", ("WARNING", "picture(s) in a format a browser doesn't show",

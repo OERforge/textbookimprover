@@ -42,11 +42,13 @@ ALT_MAX_CHARS = 120
 # a dash, and its author.
 TITLE_MAX_CHARS = 120
 IMAGE_EXTENSIONS = r"png|jpe?g|jpe|jfif|gif|bmp|tiff?|svgz?|emf|wmf|webp|heic|heif|avif|ico|eps|pdf"
+# A video's and a sound's, whose descriptions are read as a picture's are.
+MEDIA_EXTENSIONS = r"mp4|m4[av]|mov|webm|mkv|ogv|wm[av]|avi|mp3|og[ag]|opus|wav|flac"
 # A file name or extension anywhere in the alt text, which PowerPoint's
 # checker counts as missing alt text: its rule is that "the alt text doesn't
 # contain image names or file extensions" (Microsoft, Rules for the
 # Accessibility Checker). Not a name's label before another (www.jpeg.org).
-FILE_NAME = re.compile(r"\.(%s)(?!\w|\.\w)" % IMAGE_EXTENSIONS, re.I)
+FILE_NAME = re.compile(r"\.(%s|%s)(?!\w|\.\w)" % (IMAGE_EXTENSIONS, MEDIA_EXTENSIONS), re.I)
 # What says nothing about an image, matched against the whole alt text
 # with its case, surrounding space, and closing punctuation ignored.
 GENERIC_WORDS = {

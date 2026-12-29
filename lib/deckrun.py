@@ -676,7 +676,10 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
             known, _alt = pptxremediate.decision(alts, dname, slide, shape)
             if known:
                 return
-            if shape.image and shape.image[1]:
+            # A video's or a sound's row is its own, not the picture's that
+            # stands for it: a deck's sounds all have PowerPoint's one
+            # loudspeaker.
+            if shape.image and shape.image[1] and not shape.media:
                 digest, ext = shape.image[1], shape.image[2]
                 key = pptxremediate.image_key(digest) + ext
                 images.setdefault(digest, (path, shape.image[0], key))
@@ -700,6 +703,7 @@ def run(base, decks, targets, paths, reports, language=None, alt_max_chars=120,
                 if shape.image and shape.image[1]:
                     present["alt"].update((pptxremediate.image_key(shape.image[1]),
                                            pptxremediate.image_key(shape.image[1], dname)))
+                if shape.image and shape.image[1] and not shape.media:
                     where = ("%s slide %d" % (name, slide.number) if slide is not None
                              else "%s layout or master" % name)
                     now = ("(decorative)" if shape.decorative else

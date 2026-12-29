@@ -353,7 +353,10 @@ def mark(doc, target, project, out_dir, to_png):
         if os.path.getsize(path) > LARGEST:
             left.append((players.name_of(address), LARGE))
             continue
-        medium = Medium(os.path.splitext(os.path.basename(path))[0], path, kind)
+        # A player's title is what it's called where nothing describes it
+        # (players.lua), as the name PowerPoint keeps for it is.
+        called = " ".join(image["c"][2][1].split())
+        medium = Medium(called or os.path.splitext(os.path.basename(path))[0], path, kind)
         if medium.extension in ("mp4", "mov", "m4a"):
             medium.size, medium.seconds = movie(path)
         times = (_attribute(image, "time") or "").split(",")
@@ -394,7 +397,7 @@ def mark(doc, target, project, out_dir, to_png):
             shown = os.path.join(out_dir, key + ".png")
             medium.poster_size = still(kind, medium.size, shown)
         image["c"][0][2] += [[f"oer-{what}-{word}", value] for what, value in (
-            ("still", shown), ("medium", key), ("name", players.name_of(address)))]
+            ("still", shown), ("medium", key), ("name", called or players.name_of(address)))]
         media[key] = medium
     return media, left, problems, word
 

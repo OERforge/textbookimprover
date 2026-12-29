@@ -27480,9 +27480,11 @@ def check_pptx_media():
          "target",
          lambda: list(media) == ["video-1", "video-2", "audio-3"]
          and media["video-1"].path.endswith("clip.mp4")
-         and [name for name, _why in left] == ["clip.ogv", "gone.mp4", "far.mp4", "x.mp4",
-                                                "large.mp4"]
-         and [why for _name, why in left][2::2] == [pptxmedia.REMOTE, pptxmedia.LARGE]
+         and [name for name, _why in left] == ["clip.mp4", "clip.ogv", "gone.mp4", "far.mp4",
+                                                "x.mp4", "large.mp4", "clip.mp4"]
+         and [why for _name, why in left][::3] == [pptxmedia.LINKED, pptxmedia.REMOTE,
+                                                   pptxmedia.IN_NOTES]
+         and left[5][1] == pptxmedia.LARGE
          and "oer-" not in json.dumps([linked, spoken]) or fail(repr((list(media), left)))),
         ("the marks' names end in a word a page can't know",
          lambda: len(word) == 24 and given[0][f"oer-medium-{word}"] == "video-1"

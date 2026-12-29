@@ -335,13 +335,15 @@ def slide_orders(orders, deck):
 
 def decision(alts, deck, slide, shape):
     """(found, alt, None for decorative, or "" to keep what it has) for a
-    shape: its image's row, this deck's first, else its own row."""
+    shape: its own row, else its image's, this deck's first. A video's or
+    a sound's image is only what stands for it, one loudspeaker for all a
+    deck's sounds, so its row isn't taken over alt text the shape has."""
     keys = []
     # The most particular row wins: this shape's own, then its image's in
     # this deck, then its image's anywhere.
     if slide is not None and shape.id:
         keys.append(object_key(deck, slide, shape))
-    if shape.image and shape.image[1]:
+    if shape.image and shape.image[1] and not (shape.media and (shape.descr or "").strip()):
         keys += [image_key(shape.image[1], deck), image_key(shape.image[1])]
     for key in keys:
         if key in alts:

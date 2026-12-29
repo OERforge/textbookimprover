@@ -99,7 +99,8 @@ WORDS = {
     "avif": "an AVIF picture", "heic": "a HEIC picture", "ico": "an icon",
     "mp4": "an MP4 file", "quicktime": "a QuickTime file", "matroska": "a WebM file",
     "mp3": "an MP3 file", "ogg": "an Ogg file", "wav": "a WAV file",
-    "flac": "a FLAC file", None: "nothing this check knows", "empty": "empty",
+    "flac": "a FLAC file", "asf": "a Windows Media file", "avi": "an AVI file",
+    "aiff": "an AIFF file", "midi": "a MIDI file", "mpeg": "an MPEG file", None: "nothing this check knows", "empty": "empty",
 }
 
 _SVG = re.compile(rb"<svg[\s>/]", re.I)
@@ -119,7 +120,9 @@ def sniff(head):
         (b"\xd7\xcd\xc6\x9a", "wmf"), (b"\x00\x00\x00\x0cjP  \r\n\x87\n", "jp2"),
         (b"\x00\x00\x01\x00", "ico"), (b"\xc5\xd0\xd3\xc6", "postscript"),
         (b"%!", "postscript"), (b"\x1a\x45\xdf\xa3", "matroska"), (b"OggS", "ogg"),
-        (b"fLaC", "flac"),
+        (b"fLaC", "flac"), (b"\x30\x26\xb2\x75\x8e\x66\xcf\x11", "asf"),
+        (b"MThd\x00\x00\x00\x06", "midi"), (b"\x00\x00\x01\xba", "mpeg"),
+        (b"\x00\x00\x01\xb3", "mpeg"),
         (b"PK\x03\x04", "zip"), (b"PK\x05\x06", "zip"), (b"PK\x07\x08", "zip"),
         (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "ole"), (b"\x1f\x8b", "gzip"),
         (b"7z\xbc\xaf\x27\x1c", "7z"), (b"Rar!\x1a\x07", "rar"),
@@ -140,7 +143,9 @@ def sniff(head):
         if head[at:at + 4] == b"PE\x00\x00" or b"\x00" in head[2:64]:
             return "pe"
     if head[:4] == b"RIFF" and len(head) >= 12:
-        return {b"WEBP": "webp", b"WAVE": "wav"}.get(head[8:12])
+        return {b"WEBP": "webp", b"WAVE": "wav", b"AVI ": "avi"}.get(head[8:12])
+    if head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC"):
+        return "aiff"
     if head[:2] == b"BM" and len(head) >= 14 and head[6:10] == b"\x00\x00\x00\x00":
         return "bmp"
     if head[:4] == b"\x01\x00\x00\x00" and head[40:44] == b" EMF":

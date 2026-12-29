@@ -302,7 +302,7 @@ class Shape:
                  "ph_type", "ph_idx", "text", "paragraphs", "box", "children", "image",
                  "links", "table", "prog_id", "media", "depth", "alternate", "math",
                  "malformed", "rotation", "stroke", "extent", "tracks", "styled", "crop",
-                 "element", "paints", "insets")
+                 "element", "paints", "insets", "medium")
 
     def __init__(self, kind):
         self.kind = kind            # sp, pic, graphicFrame, grpSp, cxnSp, contentPart
@@ -319,7 +319,10 @@ class Shape:
         self.links = []
         self.table = None
         self.prog_id = None
-        self.media = None           # video or audio
+        self.media = None           # video or audio, or media where the deck doesn't say
+        # Where its file is: (its part, None), one in the deck; (None, its
+        # address), one linked from outside it; or (None, None) for neither.
+        self.medium = (None, None)
         self.depth = 0
         self.alternate = False      # read from mc:AlternateContent's Choice
         self.math = 0               # Office math formulas in the shape's text
@@ -796,6 +799,14 @@ def _decorative(cnvpr):
     return False
 
 
+# The elements that make a picture a video or a sound (EG_Media), and the
+# attribute naming the relationship to its file: PowerPoint writes the
+# first two, and the rest are older files'.
+MEDIA_FILES = (("a:videoFile", "video", "r:link"), ("a:audioFile", "audio", "r:link"),
+               ("a:quickTimeFile", "video", "r:link"), ("a:wavAudioFile", "audio", "r:embed"),
+               ("a:audioCd", "audio", None))
+
+
 class _Reader:
     """Reads one slide's, layout's, or master's shape tree. seen: what the
     deck's other readers found in a part they read, by part, shared, so a
@@ -833,6 +844,28 @@ class _Reader:
             target = self.rels[rid][1]
             return (target, None, posixpath.splitext(target)[1].lower())
         return None
+
+    def medium(self, nvpr):
+        """(video, audio, media, or None; Shape.medium) of a picture's
+        properties. PowerPoint 2010 and later name a file in the deck
+        twice, by the element older versions read and in the media
+        extension (p14:media), whose r:embed is the file itself where the
+        two differ."""
+        kind, rids = None, []
+        extension = nvpr.find(".//" + q("p14:media"))
+        if extension is not None:
+            kind = "media"
+            rids += [extension.get(q("r:embed")), extension.get(q("r:link"))]
+        for tag, said, attribute in MEDIA_FILES:
+            element = nvpr.find(q(tag))
+            if element is not None:
+                kind = said
+                rids.append(element.get(q(attribute)) if attribute else None)
+                break
+        targets = [self.rels[rid] for rid in rids if rid and rid in self.rels]
+        inside = next((target for _type, target, external in targets if not external), None)
+        outside = next((target for _type, target, external in targets if external), None)
+        return kind, (inside, None if inside else outside)
 
     def tracks(self, nvpr):
         """A media shape's caption tracks. PowerPoint lists them in the
@@ -903,14 +936,7 @@ class _Reader:
             shape.ph_type = ph.get("type") or "obj"
             shape.ph_idx = ph.get("idx") or "0"
         if nvpr is not None:
-            if nvpr.find(q("a:videoFile")) is not None:
-                shape.media = "video"
-            elif nvpr.find(q("a:audioFile")) is not None:
-                shape.media = "audio"
-            else:
-                for ext in nvpr.iter(q("a:ext")):
-                    if ext.find(q("p14:media")) is not None:
-                        shape.media = "media"
+            shape.media, shape.medium = self.medium(nvpr)
             if shape.media:
                 shape.tracks = self.tracks(nvpr)
         # Position: the shape's own, or its placeholder's on the layout

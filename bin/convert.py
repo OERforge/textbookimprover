@@ -5509,7 +5509,8 @@ def read_pptx_to_json(base, decks, env, work, paths):
         for _name, record in records:
             counts.update(record.counts)
         say(f"# {len(stems)} deck(s) read: {counts['slides']} slide(s), {counts['pictures']} "
-            f"picture(s) and {counts['decorative']} marked decorative, {counts['tables']} "
+            f"picture(s) and {counts['decorative']} marked decorative, {counts['media']} "
+            f"video(s) and sound(s), {counts['captions']} captions file(s), {counts['tables']} "
             f"table(s), {counts['equations']} equation(s), {counts['lists']} list(s), "
             f"{counts['links']} link(s), {counts['columns']} slide(s) in two columns, and "
             f"speaker notes on {counts['notes']} slide(s)")
