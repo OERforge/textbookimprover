@@ -37697,6 +37697,153 @@ def check_sandbox_shows_no_secrets():
     ]
 
 
+def check_sandbox_linked_programs():
+    """What lib/sandbox.py shows of a program reached through a link: on a
+    path made for the check, program_folders gives the install around
+    each program a link leads to, in a folder of the person's own every
+    one, and in one of the system's only a program TextbookImprover starts
+    or a variable names (a service's, in /opt with its settings, isn't
+    one); a Java's or a LibreOffice's own folder on the path with what's
+    around it; a program in ~/bin or loose in the home folder without the
+    home folder; and STARTED holds each program the code starts. And in
+    each sandbox this machine has, a program runs that's reached by a
+    folder on the path that's a link, or by a link whose target's folder
+    is one, and a file is read that a variable or a person names through
+    a link: bubblewrap showed the real files and none of the links, so
+    the program wasn't found."""
+    import acecheck
+    import buildrecord
+    import latexbuild
+    import outputcheck
+    import pandocrun
+    import sandbox
+    import stamps
+    work = os.path.realpath(scratch("linked-programs-"))
+    system, home = os.path.join(work, "system"), os.path.join(work, "home")
+    local, own = os.path.join(system, "local", "bin"), os.path.join(work, "own", "bin")
+
+    def program(*parts):
+        """A program that reads what's beside its own folder."""
+        path = os.path.join(work, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('#!/bin/sh\ncat "$(dirname "$(readlink -f "$0")")/../words.txt"\n')
+        os.chmod(path, 0o755)
+        with open(os.path.join(os.path.dirname(os.path.dirname(path)), "words.txt"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("success\n")
+        return path
+    os.makedirs(local)
+    os.makedirs(own)
+    os.makedirs(home)
+    for folder, name, target in (
+            (local, "pandoc", program("opt", "pandoc-3", "bin", "pandoc")),
+            (local, "service", program("opt", "service", "bin", "service")),
+            (local, "office26", program("opt", "office26", "program", "soffice")),
+            (local, "node", program("home", "bin", "node")),
+            (local, "vnu", program("home", "vnu")),
+            (local, "gs", program("system", "lib", "gs", "bin", "gs")),
+            (local, "epubcheck", os.path.join(work, "gone", "bin", "epubcheck")),
+            (own, "thing", program("opt", "thing-1", "bin", "thing"))):
+        os.symlink(target, os.path.join(folder, name))
+    program("opt", "office26", "program", "soffice.bin")
+    program("opt", "jdk-21", "bin", "java")
+    program("opt", "plain", "bin", "pandoc")
+    for name in ("jdk-21", "thing-1", "jar-1", "read-1"):
+        os.symlink(name, os.path.join(work, "opt", name.partition("-")[0]))
+    for name in ("jar-1", "read-1"):
+        os.makedirs(os.path.join(work, "opt", name))
+        shutil.copy(os.path.join(work, "opt", "thing-1", "words.txt"),
+                    os.path.join(work, "opt", name))
+    # A link that says a way up, as a package manager's do.
+    os.symlink(os.path.join("..", "..", "opt", "thing", "bin", "thing"),
+               os.path.join(own, "again"))
+    chain = sandbox.link_chain(os.path.join(own, "again"))
+    path = [local, own, os.path.join(work, "opt", "jdk", "bin"),
+            os.path.join(work, "opt", "plain", "bin")]
+    variables = {"PATH": os.pathsep.join(path), "LIBREOFFICE": "office26",
+                 "VNU_JAR": os.path.join(work, "opt", "jar", "words.txt")}
+    kept = {name: os.environ.get(name) for name in variables}
+    os.environ.update(variables)
+    try:
+        folders = sandbox.program_folders(mounts=[], system=system, home=home)
+        away = [link for link, _said in sandbox.named_links([], mounts=[])
+                if link.startswith(work + os.sep)]
+    finally:
+        for name, value in kept.items():
+            if value is None:
+                os.environ.pop(name)
+            else:
+                os.environ[name] = value
+    wanted = [os.path.join(work, *parts) for parts in (
+        ("opt", "pandoc-3"), ("opt", "office26"), ("home", "bin"), ("home", "vnu"),
+        ("own", "bin"), ("opt", "thing-1"), ("opt", "jdk-21", "bin"), ("opt", "jdk-21"),
+        ("opt", "plain", "bin"))]
+    # Each program the code names where it looks for one or starts one.
+    named = set(acecheck.COMMANDS) | {command for _, command in outputcheck.VALIDATORS.values()} \
+        | {command[0] for command in (*stamps.VERSION_COMMANDS.values(),
+                                      *buildrecord.OTHER_TOOLS.values())} \
+        | {latexbuild.ENGINE, pandocrun.PANDOC[0]}
+    for folder in ("bin", "lib"):
+        for name in os.listdir(os.path.join(ROOT, folder)):
+            if name.endswith(".py"):
+                with open(os.path.join(ROOT, folder, name), encoding="utf-8") as fh:
+                    named.update(re.findall(
+                        r"""(?:\bwhich\(|\b(?:run|Popen|check_output)\(\s*\[)"([a-z][\w-]*)\"""",
+                        fh.read()))
+    # This Python, the sandbox itself, and what only a check here starts.
+    named -= {"python3", "bwrap", "strace"}
+    base = os.path.join(work, "project")
+    os.makedirs(os.path.join(base, "output"))
+    os.makedirs(os.path.join(base, "src", "book"))
+    given = os.path.join(work, "opt", "read", "words.txt")
+    script = ('(java || echo "java: $?"; again || echo "again: $?"; '
+              f'cat "$VNU_JAR" || echo no; cat "{given}" || echo no) > output/said.txt 2>&1')
+    kinds = (["bwrap"] if sandbox.bwrap_works() is None else []) + (
+        ["landlock"] if sandbox.landlock_version() else [])
+    said = {}
+    os.environ.update(variables, PATH=os.pathsep.join(
+        [os.path.join(work, "opt", "jdk", "bin"), own, kept["PATH"] or os.defpath]))
+    try:
+        for kind in kinds:
+            inside = sandbox.environment(base, kind)
+            paths, _left = sandbox.shown(base, inside, also=[os.path.realpath(given)])
+            sandbox.run(kind, ["/bin/sh", "-c", script], base, inside, paths, names=[given])
+            with open(os.path.join(base, "output", "said.txt"), encoding="utf-8") as fh:
+                said[kind] = fh.read().split("\n")
+    finally:
+        for name, value in kept.items():
+            if value is None:
+                os.environ.pop(name)
+            else:
+                os.environ[name] = value
+
+    def fail(message):
+        raise AssertionError(message)
+    return [
+        ("a linked program's install is shown: of the links in a folder of the system's, those "
+         "to a program TextbookImprover starts or a variable names, and in a folder of the "
+         "person's own, each; a Java's own bin/ on the path with what's around it, another's "
+         "alone; and a program in ~/bin or loose in the home folder without the rest of it",
+         lambda: sorted(set(folders)) == sorted(wanted) or fail(
+             repr((sorted(set(folders) - set(wanted)), sorted(set(wanted) - set(folders)))))),
+        ("a link's place is a real path, whatever way up the one before it said",
+         lambda: chain == [(os.path.join(own, "again"),
+                            os.path.join("..", "..", "opt", "thing", "bin", "thing")),
+                           (os.path.join(work, "opt", "thing"), "thing-1")] or fail(repr(chain))),
+        ("no link is made to what isn't shown",
+         lambda: away == [] or fail(repr(away))),
+        ("the programs followed out of the system's folders are those the code starts",
+         lambda: len(named) > 15 and named <= set(sandbox.STARTED)
+         or fail(repr(sorted(named - set(sandbox.STARTED))))),
+        ("in each sandbox here, a program runs that's on the path by a folder that's a link, or "
+         "by a link through one, with what's around it, and a file is read that a variable or "
+         "a person names through a link" + ("" if kinds else " (no sandbox here to try)"),
+         lambda: all(lines == ["success"] * 4 + [""] for lines in said.values())
+         or fail(repr(said))),
+    ]
+
+
 def check_svg_ids_in_time():
     """build-epub.py's reading of an SVG for the ids it repeats, in about
     the file's length: a megabyte of "<a" that nothing closes, of
@@ -40858,6 +41005,7 @@ GROUPS = [
      check_run_folders_through_no_link),
     ("what the sandbox shows of /etc/ssl and of a linked program's folder",
      check_sandbox_shows_no_secrets),
+    ("programs reached through a link, in the sandbox", check_sandbox_linked_programs),
     ("an SVG's repeated ids found in time", check_svg_ids_in_time),
     ("XSLT, found by the active-content check", check_active_xslt),
     ("a manifest that declares a document type", check_manifest_declares_nothing),

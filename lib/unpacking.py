@@ -625,16 +625,16 @@ def start_inside(kind, script, given, out, also=(), more=(), variables=None):
     # The parts that hold something already: should a signal end the
     # unpacker inside, what it began is known by them.
     before = holding(out) if out else set()
-    # A name that goes through a link, which bubblewrap shows too; of also,
+    # A name that goes through a link, which bubblewrap makes too; of also,
     # only what's shown, since what can't be is left out without a word.
-    named = [(os.path.abspath(name), os.path.realpath(name))
+    named = [os.path.abspath(name)
              for name in list(given) + ([out] if out else [])
              + [name for name in also if sandbox.is_shown(name, paths)]
              if os.path.exists(name) and os.path.abspath(name) != os.path.realpath(name)]
     try:
         code = sandbox.unpack_inside(
             kind, [sys.executable, os.path.abspath(script), "--inside", *more] + sys.argv[1:],
-            out, paths, named if kind == "bwrap" else (), variables)
+            out, paths, named, variables)
         why = limits.ended_by_signal(code, "the unpacker in its sandbox")
         if why is None:
             return code

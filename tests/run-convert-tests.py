@@ -7680,8 +7680,10 @@ def case_sandbox(work):
 
 def case_sandbox_shown(work):
     """What a run shows inside its sandbox: --sandbox-env keeps a variable
-    inside and --sandbox-read shows a folder, each warned of. Skips
-    without a sandbox here, LuaLaTeX, or pdftotext."""
+    inside and --sandbox-read shows a folder, each warned of, and one
+    given through a link, by its path from another folder than the
+    project's, too. Skips without a sandbox here, LuaLaTeX, or
+    pdftotext."""
     def fail(message):
         raise AssertionError(message)
     made = sandbox_book(work)
@@ -7691,6 +7693,16 @@ def case_sandbox_shown(work):
     kind, folder, secret, alt, build = made
     env_run, env_said, env_text = build("--sandbox-env", "TI_SANDBOX_PROBE")
     shown_run, shown_said, shown_text = build("--sandbox-read", secret)
+    elsewhere = os.path.join(work, "elsewhere")
+    os.makedirs(elsewhere)
+    os.symlink(secret, os.path.join(elsewhere, "linked"))
+    # A way up from a link leads from the folder it names.
+    up = os.path.join("linked", os.pardir, os.path.basename(secret))
+    away = {option: subprocess.run(
+        ["python3", os.path.join(BIN, "convert.py"), "-d", folder, "--check-only", *option],
+        cwd=elsewhere, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        for option in (("--sandbox-read", "linked"), ("--sandbox-read=linked",),
+                       ("--allow-read", "linked"), ("--sandbox-read", up))}
     return [
         ("--sandbox-env keeps a variable inside, warned of",
          lambda: env_run.returncode == 0 and "ENVprobe-value" in env_text
@@ -7700,6 +7712,11 @@ def case_sandbox_shown(work):
          lambda: shown_run.returncode == 0 and "LEAKSECRETWORDS" in shown_text
          and f"WARNING: --sandbox-read {os.path.realpath(secret)}: shown inside the sandbox, "
          "read-only." in shown_said or fail(shown_said[-600:] + shown_text)),
+        ("and one given through a link, from another folder than the project's, is found by the "
+         "run inside, as --allow-read's is",
+         lambda: all(done.returncode == 0 and "there's no" not in done.stderr
+                     for done in away.values())
+         or fail(repr([done.stderr[-400:] for done in away.values()]))),
     ]
 
 

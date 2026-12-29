@@ -2365,6 +2365,37 @@ def part_folders(base):
     projectpaths.forget(base)
 
 
+# The options that name a file or a folder outside the project.
+PATHS_READ = ("--allow-read", "--allow-read-anyway", "--sandbox-read")
+
+
+def full_path(path):
+    """path as a person gave it, in full, from the folder this process is
+    in: the links in it kept, but where a .. follows one, which written
+    out would name another folder."""
+    path = os.path.expanduser(path)
+    full = os.path.abspath(path)
+    return full if os.path.realpath(full) == os.path.realpath(path) else os.path.realpath(path)
+
+
+def with_full_paths(arguments):
+    """A command line's arguments with each path the options of PATHS_READ
+    name written in full, from the folder this process is in: the run
+    inside the sandbox, and each part's, read them again in the project's
+    folder, where a path given from another named nothing."""
+    kept, value_next = [], False
+    for argument in arguments:
+        option, sign, value = argument.partition("=")
+        if value_next:
+            kept.append(full_path(argument))
+        elif sign and option in PATHS_READ:
+            kept.append(f"{option}={full_path(value)}")
+        else:
+            kept.append(argument)
+        value_next = not value_next and argument in PATHS_READ
+    return kept
+
+
 def without_dir(arguments):
     """A command line's arguments less -d DIR, for a run started in the
     folder itself."""
@@ -3182,6 +3213,9 @@ REMOTE_SAID = []
 # (enter_sandbox); each counted in the targets' stamps.
 SANDBOX_ENV = []
 SANDBOX_READ = []
+# The paths of PATHS_READ in full, as they were given, for a link on the
+# way to one to be made inside too (sandbox.named_links).
+NAMED_PATHS = []
 # What each program the run starts may use, and how many run side by side
 # (--max-memory, --max-time, --max-file-size, --max-processes, --jobs;
 # lib/limits.py), and what a Word source, a reference document, or a deck
@@ -6398,7 +6432,8 @@ def enter_sandbox(base, args, before=None):
         saves = False
     sockets = sandbox.LIBREOFFICE_SOCKETS if kind == "landlock" and saves else ()
     if before:
-        before(lambda program: sandbox.run(kind, program, base, inside, paths))
+        before(lambda program: sandbox.run(kind, program, base, inside, paths,
+                                           names=NAMED_PATHS))
     return run_inside(kind, command, base, inside, paths, sockets)
 
 
@@ -6409,7 +6444,7 @@ def run_inside(kind, command, base, inside, paths, sockets=()):
     stored them by are taken out here, outside the sandbox
     (stored_media_out)."""
     try:
-        code = sandbox.run(kind, command, base, inside, paths, sockets)
+        code = sandbox.run(kind, command, base, inside, paths, sockets, NAMED_PATHS)
     except BaseException:
         stored_media_out(base)
         raise
@@ -11775,6 +11810,9 @@ def main():
             say(line)
     SANDBOX_ENV[:] = sandbox_names(args.sandbox_env)
     SANDBOX_READ[:] = sandbox_paths(args.sandbox_read)
+    NAMED_PATHS[:] = [full_path(path) for path in
+                      args.sandbox_read + args.allow_read + args.allow_read_anyway]
+    sys.argv[1:] = with_full_paths(sys.argv[1:])
     # Before the run moves to the project's folder, so a folder given
     # from where it was started is that one.
     try:

@@ -18,9 +18,10 @@ waits for it (convert.py's enter_sandbox). Inside:
   /etc/ssl the certificates and OpenSSL's settings alone, SHOWN_SSL), a
   passwd, group, and hosts file of its own, TeX's trees,
   TextbookImprover's folder, its Python, the programs on the path and
-  the tools the environment names (program_folders; of a folder that
-  keeps a person's secrets, its bin/ alone, keeps_secrets), the person's
-  own fonts, and the project, all read-only; output/ writable; /tmp and
+  the tools the environment names (program_folders, installed; of a
+  folder that keeps a person's secrets, its bin/ alone, keeps_secrets),
+  and the links on the way to them (links_made), the person's own fonts,
+  and the project, all read-only; output/ writable; /tmp and
   the home folder empty and writable, and gone when the run ends; no
   network; a new session, so it can't type into the terminal it was
   started from.
@@ -338,43 +339,95 @@ def on_other_drive(path, mounts=None):
                for point, kind in (_mounts() if mounts is None else mounts))
 
 
-def program_folders(mounts=None):
-    """The folders of the programs on the path, and of what a link there
-    leads to, outside /usr: a tool installed in the home folder or /opt,
-    reached through a link in ~/.local/bin. A folder on another drive
-    (on_other_drive) isn't one, and isn't looked into, which under WSL
-    would read Windows' folders over its slow file system on every run.
-    A program in a bin/ folder is shown with the install around it, but
-    for one that holds a temporary folder (projectpaths'
-    shared_temporary_folders) or keeps a person's secrets (keeps_secrets),
-    whose bin/ alone is shown then."""
-    temporary = projectpaths.shared_temporary_folders()
+# The programs TextbookImprover starts, and those that TeX and latexmk
+# do: of the links in a folder of /usr's on the path, the ones followed
+# (program_names).
+STARTED = ("ace", "ace-cli", "ace-puppeteer", "biber", "bibtex", "epstopdf", "epubcheck",
+           "fc-list", "git", "gs", "java", "kpsewhich", "latexmk", "libreoffice", "lualatex",
+           "luaotfload-tool", "luatex", "makeindex", "node", "pandoc", "pdfinfo", "pdfseparate",
+           "pdftex", "pdftocairo", "perl", "rsvg-convert", "soffice", "tlmgr", "verapdf", "vnu")
+
+
+def program_names(mounts=None, system="/usr"):
+    """(folder, programs) for each folder on the path that's here: its
+    name there, and in it, the name of each program whose files are
+    elsewhere or around it. A folder on another drive (on_other_drive)
+    isn't one, and isn't looked into, which under WSL would read Windows'
+    folders over its slow file system on every run.
+
+    In a folder of the person's own, ~/.local/bin or one in /opt, that's
+    every link that leads out of system, and a Java or a LibreOffice.
+    In one of system's (/usr/local/bin, /usr/bin) it's the link only of a
+    program TextbookImprover starts (STARTED) or a variable names (NAMING;
+    LIBREOFFICE takes a command): the links there are the whole machine's,
+    and lead into the folders of software a build has no use for, a
+    service's in /opt with its settings among them, which a book's own
+    code could read and write into its output."""
+    named = [value for value in (os.environ.get(name, "").strip() for name in NAMING)
+             if value and os.sep not in value]
     found = []
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         if not folder or not os.path.isabs(folder) or on_other_drive(folder, mounts) \
                 or not os.path.isdir(folder):
             continue
         real = os.path.realpath(folder)
-        if _under(real, "/usr"):
-            continue
-        found.append(real)
         try:
-            entries = os.listdir(real)
+            entries = sorted({*STARTED, *named}) if _under(real, system) \
+                else sorted(os.listdir(real))
         except OSError:
-            continue
+            entries = ()
+        programs = []
         for name in entries:
             path = os.path.join(real, name)
-            if not os.path.islink(path):
-                continue
-            target = os.path.realpath(path)
-            if _under(target, "/usr") or on_other_drive(target, mounts) \
-                    or not os.path.exists(target):
-                continue
-            parent = os.path.dirname(target)
-            install = os.path.dirname(parent)
-            found.append(install if os.path.basename(parent) == "bin" and not any(
-                _under(t, install) for t in temporary) and not keeps_secrets(install)
-                else parent)
+            if os.path.islink(path):
+                target = os.path.realpath(path)
+                if os.path.exists(target) and not on_other_drive(target, mounts) \
+                        and not any(_under(target, top) for top in
+                                    [system] + [os.path.join(os.sep, n) for n in TOP_SYSTEM]):
+                    programs.append(path)
+            elif name in ("java", "soffice") and os.path.isfile(path) \
+                    and not _under(real, system):
+                programs.append(path)
+        found.append((folder, programs))
+    return found
+
+
+def installed(program, home=None):
+    """What to show for a program by its real file: the folder it's in, or
+    the install around that, where the folder is a bin/ or LibreOffice's
+    program/, since Java, Node, and LibreOffice read what's beside it;
+    but not an install that's the home folder or holds it (a program in
+    ~/bin), that holds a temporary folder (projectpaths'
+    shared_temporary_folders), or that keeps a person's secrets
+    (keeps_secrets). A program loose in the home folder, or in a temporary
+    one, is shown alone."""
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    temporary = projectpaths.shared_temporary_folders()
+
+    def unfit(folder):
+        return _under(home, folder) or any(_under(t, folder) for t in temporary)
+    folder = os.path.dirname(program)
+    install = os.path.dirname(folder)
+    if unfit(folder):
+        return program
+    whole = os.path.basename(folder) == "bin" \
+        or os.path.isfile(os.path.join(folder, "soffice.bin"))
+    return install if whole and not unfit(install) and not keeps_secrets(install, home) \
+        else folder
+
+
+def program_folders(mounts=None, system="/usr", home=None):
+    """What to show of the programs on the path, outside system: each
+    folder on it, and what each program there needs that's elsewhere or
+    around it (program_names, installed), as a tool in the home folder or
+    /opt does that's reached through a link in ~/.local/bin or
+    /usr/local/bin."""
+    found = []
+    for folder, programs in program_names(mounts, system):
+        real = os.path.realpath(folder)
+        if not _under(real, system):
+            found.append(real)
+        found += [installed(os.path.realpath(path), home) for path in programs]
     return found
 
 
@@ -416,12 +469,17 @@ def link_chain(path):
     """The links a path goes through to its file, each (where the link
     is, what it says), in the order they're met: a Python that uv or pyenv
     keeps under the home folder is often reached by a link to a folder of
-    links."""
+    links. Each link's own place is a real path, a .. in what one says
+    followed to the folder above."""
     found, seen = [], set()
     todo = [p for p in os.path.abspath(path).split(os.sep) if p]
     here = os.sep
     while todo and len(seen) < 40:
-        here = os.path.join(here, todo.pop(0))
+        part = todo.pop(0)
+        if part in (os.curdir, os.pardir):
+            here = here if part == os.curdir else os.path.dirname(here)
+            continue
+        here = os.path.join(here, part)
         if os.path.islink(here) and here not in seen:
             seen.add(here)
             said = os.readlink(here)
@@ -443,10 +501,37 @@ def python_links():
     return found
 
 
-def links_made(shown, links=None):
+def named_links(shown, names=(), mounts=None):
+    """The links (link_chain) on the way to each program on the path, to
+    each tool a variable names (NAMING), and to each of names, the paths
+    a person gave, that's inside: in /usr, or in one of shown. The real
+    file is what's shown, and the name isn't, so a program in
+    /opt/node/bin, where /opt/node is a link to /opt/node-26, was inside
+    and started by nobody: a program on the path wasn't found, or one of
+    the same name further along it was, and a jar a variable names wasn't
+    there (measured, 2026-12-28)."""
+    there = ["/usr"] + list(shown)
+    wanted = []
+    for folder, programs in program_names(mounts):
+        wanted += [folder] + programs
+    for name in NAMING:
+        wanted += [value.strip() for value in os.environ.get(name, "").split(os.pathsep)]
+    found = []
+    for path in wanted + list(names):
+        if not os.path.isabs(path) \
+                or not any(_under(os.path.realpath(path), top) for top in there):
+            continue
+        for link in link_chain(path):
+            if link not in found:
+                found.append(link)
+    return found
+
+
+def links_made(shown, links=None, names=()):
     """bubblewrap's arguments that make again, inside, each link this
-    Python's names go through (python_links, or links) that isn't there
-    as it stands. One under /usr, under a system folder at the top (/bin),
+    Python's names go through (python_links), and the programs', the
+    tools', and names' (named_links), or links, that isn't there as it
+    stands. One under /usr, under a system folder at the top (/bin),
     under an entry of /etc that's shown, or under a folder that's shown
     (shown) is there. Any other is in a folder the sandbox makes itself
     and leaves empty, and so it's made, wherever it is: in the home
@@ -459,16 +544,18 @@ def links_made(shown, links=None):
     started nothing (measured, 2026-12-27)."""
     there = ["/usr", "/proc", "/dev"] + [os.path.join(os.sep, name) for name in TOP_SYSTEM] \
         + etc_shown() + list(shown)
-    args = []
-    for link, said in (python_links() if links is None else links):
-        if not any(_under(link, top) for top in there):
+    args, made = [], set()
+    for link, said in (python_links() + named_links(shown, names) if links is None else links):
+        if link not in made and not any(_under(link, top) for top in there):
+            made.add(link)
             args += ["--symlink", said, link]
     return args
 
 
 def named_folders(environment):
-    """The files and folders the kept environment's variables name, a
-    file's folder for a file (a jar finds its libraries beside it)."""
+    """The files and folders the kept environment's variables name, for a
+    file the folder it's in, where a jar finds its libraries, or the
+    install around that (installed)."""
     found = []
     for name in NAMING:
         for value in environment.get(name, "").split(os.pathsep):
@@ -477,7 +564,7 @@ def named_folders(environment):
                 continue
             real = os.path.realpath(value)
             if os.path.isfile(real):
-                found.append(os.path.dirname(real))
+                found.append(installed(real))
             elif os.path.isdir(real):
                 found.append(real)
     return found
@@ -771,9 +858,10 @@ def written(base, home):
     return made
 
 
-def bwrap_command(base, command, paths, home=None):
+def bwrap_command(base, command, paths, home=None, names=()):
     """The bubblewrap command that runs command, a list, in base inside the
-    sandbox, paths shown read-only besides the system's."""
+    sandbox, paths shown read-only besides the system's, and names, those
+    a person gave by hand, as they were given (named_links)."""
     home = os.path.realpath(home or os.path.expanduser("~"))
     root = os.path.realpath(projectpaths.of(base).top())
     output = os.path.realpath(projectpaths.of(base).run_output())
@@ -789,10 +877,10 @@ def bwrap_command(base, command, paths, home=None):
         args += ["--tmpfs", home]
     for path in sorted(paths, key=lambda p: p.count(os.sep)):
         args += ["--ro-bind", path, path]
-    # A link of Python's that isn't inside as it stands, made again
-    # where it is; one in a folder that's shown, the project's among
-    # them, is there.
-    args += links_made(list(paths) + [root])
+    # A link on the way to Python, a program, or a tool that isn't inside
+    # as it stands, made again where it is; one in a folder that's shown,
+    # the project's among them, is there.
+    args += links_made(list(paths) + [root], names=names)
     args += ["--ro-bind", root, root, "--bind", output, output, "--chdir", root]
     return args + list(command)
 
@@ -1099,6 +1187,7 @@ def apart(command, readable, work, environment_inside, timeout, network=False):
         args += ["--tmpfs", real_home]
     for path in sorted(readable, key=lambda p: p.count(os.sep)):
         args += ["--ro-bind", path, path]
+    args += links_made(list(readable) + [work], named_links(readable, command[:1]))
     args += ["--bind", work, work, "--chdir", work]
     process = subprocess.Popen(args + list(command), env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -1330,6 +1419,8 @@ def build_by_hand(base, script, arguments, args, paths=(), also=(), say=None, pa
         return None
     names = env_names(args.sandbox_env)
     shown_too = read_paths(args.sandbox_read)
+    # --sandbox-read's too, which the build inside reads again.
+    paths = tuple(paths) + ("--sandbox-read",)
     command, named = arguments_inside(list(arguments), base, paths)
     differs = _same_paths(parser, args, command, base, paths) if parser else None
     if differs:
@@ -1363,7 +1454,7 @@ def build_by_hand(base, script, arguments, args, paths=(), also=(), say=None, pa
     for path in left:
         say(f"NOTE: {path} isn't shown inside the sandbox: {left_why(path)}.")
     return run(kind, [sys.executable, os.path.abspath(script), "--locked"] + command, base,
-               environment_inside, shown_paths)
+               environment_inside, shown_paths, names=named)
 
 
 # -- an unpacker ---------------------------------------------------------------
@@ -1447,10 +1538,10 @@ def unpack_inside(kind, command, out, paths, named=(), variables=None):
     read-only; it can write out, the project's folder, which is there
     (None for an unpacker that writes nothing), and a temporary folder of
     its own that's gone when it ends, and nothing else; and it has no
-    network (under Landlock, from its version 4). named: (name, real
-    path) for each file or folder the command names by a path that goes
-    through a link, which bubblewrap shows under that name too, since the
-    links of the folders above aren't inside. The environment is the kept
+    network (under Landlock, from its version 4). named: each file or
+    folder the command names by a path that goes through a link, whose
+    links bubblewrap makes inside too (links_made), since the folders
+    they're in aren't there. The environment is the kept
     one (kept_environment), with the limits' own variables, which a run
     gave the unpacker, variables (a dictionary), and INSIDE.
 
@@ -1498,11 +1589,10 @@ def unpack_inside(kind, command, out, paths, named=(), variables=None):
                 args += ["--dir", cwd]
             for path in sorted(paths, key=lambda p: p.count(os.sep)):
                 args += ["--ro-bind", path, path]
-            args += links_made(list(paths) + ([out] if out else []))
-            if out:
-                args += ["--bind", out, out]
-            for name, real in named:
-                args += ["--bind" if out and _under(real, out) else "--ro-bind", real, name]
+            written_to = [os.path.realpath(out)] if out else []
+            args += links_made(list(paths) + written_to, names=named)
+            for path in written_to:
+                args += ["--bind", path, path]
             args += ["--chdir", cwd]
             env.pop("TMPDIR", None)
             process = subprocess.Popen(args + list(command), env=env, start_new_session=True)
@@ -1531,7 +1621,7 @@ def unpack_inside(kind, command, out, paths, named=(), variables=None):
 
 # -- running inside -----------------------------------------------------------
 
-def run(kind, command, base, environment_inside, paths, sockets=()):
+def run(kind, command, base, environment_inside, paths, sockets=(), names=()):
     """Run command, a list, in base inside the sandbox kind, and wait:
     its exit code. It runs in a session of its own (bubblewrap's
     --new-session, and Landlock's start_new_session), so a book's program
@@ -1541,7 +1631,9 @@ def run(kind, command, base, environment_inside, paths, sockets=()):
     it started (stop), and is stopped itself. sockets: folders where,
     under Landlock, a program may make and remove a socket and nothing
     else (LIBREOFFICE_SOCKETS, for a run that saves a deck through
-    LibreOffice); bubblewrap's /tmp is its own already."""
+    LibreOffice); bubblewrap's /tmp is its own already. names: the paths
+    among those shown that a person gave, as they were given, for a link
+    in one to be inside too (named_links)."""
     root = os.path.realpath(projectpaths.of(base).top())
     # Made outside the sandbox, and a step in a sandbox may have run since
     # the links were looked for (a first run's reading of the sources'
@@ -1557,8 +1649,8 @@ def run(kind, command, base, environment_inside, paths, sockets=()):
         # the run inside ended with it, told nothing (measured, 2026-12-21:
         # SIGINT to bubblewrap alone ended a run that was reading a Word
         # file, before it took out what it had written).
-        process = subprocess.Popen(bwrap_command(base, command, paths), env=environment_inside,
-                                   start_new_session=True)
+        process = subprocess.Popen(bwrap_command(base, command, paths, names=names),
+                                   env=environment_inside, start_new_session=True)
         try:
             return process.wait()
         except KeyboardInterrupt:
