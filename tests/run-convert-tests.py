@@ -7218,7 +7218,8 @@ def case_remote_pictures(work):
     they do, with a dummy picture on a server on this machine: in the
     sandbox nothing is asked for, a Word file comes out without the
     picture, and a PowerPoint file isn't written; without one, each
-    fetches it."""
+    fetches it. A Pandoc convert.py writes no PowerPoint file with
+    (PPTX_PANDOC) is tried on the Word file alone."""
     import http.server
     import sandbox
 
@@ -7276,17 +7277,21 @@ def case_remote_pictures(work):
             with zipfile.ZipFile(found[0]) as made:
                 held = [n for n in made.namelist() if "/media/" in n]
         return done.returncode, said, f"/{name}.png" in asked, held
+    kinds = ["docx", "pptx"]
+    version = subprocess.run(["pandoc", "--version"], capture_output=True,
+                             text=True).stdout.split()[1]
+    if tuple(int(p) for p in re.findall(r"\d+", version)[:3]) < (3, 10, 1):
+        print(f"  skip  Pandoc {version} writes no PowerPoint file here; 3.10.1 or later does")
+        kinds.remove("pptx")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         address = f"http://127.0.0.1:{server.server_port}"
-        fetched = {target: built("open-" + target, target, False)
-                   for target in ("docx", "pptx")}
+        fetched = {target: built("open-" + target, target, False) for target in kinds}
         kind, why = sandbox.available()
         shut = None
         if sandbox.no_network(kind):
-            shut = {target: built("shut-" + target, target, True)
-                    for target in ("docx", "pptx")}
+            shut = {target: built("shut-" + target, target, True) for target in kinds}
             shut_stop = run(project("shut-stop", f"# One\n\n![a picture]({address}/x.png)\n"),
                             sandboxed=True)[1]
     finally:
@@ -7354,7 +7359,8 @@ def case_remote_pictures(work):
          lambda: shut is None and print("  skip  no sandbox here that refuses the network"
                                         + (f" ({why})" if why else "")) is None
          or shut["docx"][0] == 0 and not shut["docx"][2] and shut["docx"][3] == []
-         and shut["pptx"][0] != 0 and not shut["pptx"][2] and shut["pptx"][3] is None
+         and ("pptx" not in shut or shut["pptx"][0] != 0 and not shut["pptx"][2]
+              and shut["pptx"][3] is None)
          and all(left_out in got[1] and "fetches a picture as it builds" not in got[1]
                  for got in shut.values())
          or fail(repr({t: (g[0], g[2], g[3], g[1][-600:]) for t, g in shut.items()}))),

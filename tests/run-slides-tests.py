@@ -5035,18 +5035,19 @@ def case_media_timing(work):
 def case_converting_media(work):
     """convert.py on a PowerPoint deck of videos and sounds: a page and a
     presentation play them, its Markdown names them, a PowerPoint file on
-    a template holds them, and the report asks for each one's alt text by
-    itself."""
+    a template holds them, where Pandoc writes one, and the report asks for
+    each one's alt text by itself."""
     if not pandoc_ok():
         return
     folder = place(work, "media")
     project(folder)
+    writes_pptx = pptx_pandoc_ok()
     media_deck(place(folder, "Media.pptx"))
     reference_deck(laidout.projectpaths.of(folder).top("template.pptx"))
     with open(place(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  pages:\n    format: html\n  md:\n    format: markdown\n"
-                 "  again:\n    format: pptx\n    slides:\n"
-                 "      reference_doc: template.pptx\n")
+                 + ("  again:\n    format: pptx\n    slides:\n"
+                    "      reference_doc: template.pptx\n" if writes_pptx else ""))
     result = convert(folder, "--quick")
     out = result.stderr
     page, md = (open(place(folder, *names), encoding="utf-8").read() if os.path.exists(
@@ -5070,7 +5071,7 @@ def case_converting_media(work):
     yield "its Markdown names each as a deck's page does", \
         "[![A dot crosses.](%s){" % clip in md and 'time="1.5,3.75"' in md \
         and ".track" in md and '::: {.embed width="560" height="280" src="https://www.' in md, md
-    if pptx_pandoc_ok():
+    if writes_pptx:
         parts = {}
         if os.path.exists(place(folder, "again", "Media.pptx")):
             with zipfile.ZipFile(place(folder, "again", "Media.pptx")) as z:

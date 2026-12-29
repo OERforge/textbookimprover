@@ -23895,6 +23895,7 @@ def check_filters_in_time():
     seconds or more is counted less Pandoc's own on the same file without
     the filters, so a busy machine, which stretches both, isn't counted
     against a filter."""
+    import pandocversion
     slow = re.compile(r"""\(\.-\)%s\*\$'|%s\+\$'|%s\*;%s\*\$'|%s\*\\\\%s\+\$'""")
     found = []
     for name in sorted(os.listdir(os.path.join(ROOT, "bin"))):
@@ -23990,7 +23991,9 @@ def check_filters_in_time():
                "A <https://example.org/a> link.\n",
                {"BARE_LINKS": os.path.join(work, "marks.csv"),
                 "BARE_LINKS_FOUND": os.path.join(work, "found.csv")})
-    runs = run("runs.md", ["-f", "markdown", "-t", "html", "-L", lua("math-repair.lua")],
+    # MathML asked for, since 3.9 writes a formula as plain text unless it is.
+    runs = run("runs.md", ["-f", "markdown", "-t", "html"] + pandocversion.mathml()
+               + ["-L", lua("math-repair.lua")],
                "So " + "1 + " * 5000 + "1 = 2 here.\n\nSo " + "a + " * 5000 + "a = 2 here.\n\n"
                "So *x* = " + "*x* + " * 5000 + "1 here.\n\nA " + "a" * 1200000 + " word.\n")
     dashes = run("dashes.md", ["-f", "markdown", "-t", "html", "-L", lua("math-repair.lua")],
