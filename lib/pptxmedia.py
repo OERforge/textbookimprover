@@ -83,6 +83,7 @@ CAPTIONED = ("captions", "subtitles")
 # Why one isn't in the file, in the words of the run's warning.
 REMOTE, KIND, INLINE, LARGE = "on another server", "of a kind PowerPoint doesn't play", \
     "in a line of text, a list, or a table", "larger than a gigabyte"
+LINKED, IN_NOTES = "in a link, which a click on it follows", "in the speaker notes"
 # The largest file put in one: a zip without the longer sizes PowerPoint
 # would have to read holds no more than two gigabytes in a part.
 LARGEST = 1 << 30
@@ -258,9 +259,26 @@ def still(kind, size, out):
 # ---------------------------------------------------------------------
 
 def _text(inlines):
-    """A caption track's name, of its link's words."""
-    return " ".join("".join(each["c"] if each.get("t") == "Str" else " "
-                            for each in inlines).split())
+    """A caption track's name, of its link's words, as a page's player has
+    it (players.lua, by Pandoc's stringify): the words in a quotation, in
+    emphasis, or in code too, a quotation's marks with them."""
+    def said(node):
+        if isinstance(node, list):
+            return "".join(said(each) for each in node)
+        kind, content = node.get("t"), node.get("c")
+        if kind == "Str":
+            return content
+        if kind == "Quoted":
+            marks = "\u201c\u201d" if content[0]["t"] == "DoubleQuote" else "\u2018\u2019"
+            return marks[0] + said(content[1]) + marks[1]
+        if kind in ("Code", "Math"):
+            return content[1]
+        if kind in ("Span", "Link", "Image", "Cite"):
+            return said(content[1])
+        if kind in ("RawInline", "Note"):
+            return ""
+        return said(content) if isinstance(content, list) else " "
+    return " ".join(said(inlines).split())
 
 
 def _attribute(node, name):
@@ -268,9 +286,10 @@ def _attribute(node, name):
 
 
 def _found(doc, target):
-    """(an Image that's a video or a sound, the Links beside it) for each
-    in a deck's blocks, in order: not one in its speaker notes, in a link,
-    which a click on it follows, or in a passage the target leaves out."""
+    """(an Image that's a video or a sound, the Links beside it, None) for
+    each in a deck's blocks, in order, or (Image, [], why) for one that
+    can't be in the file: in its speaker notes, or in a link, which a click
+    on it follows. Not one in a passage the target leaves out."""
     waiting = [doc.get("blocks", [])]
     while waiting:
         node = waiting.pop()
@@ -279,6 +298,8 @@ def _found(doc, target):
         elif isinstance(node, dict):
             kind, content = node.get("t"), node.get("c")
             if kind == "Link" or kind == "Div" and "notes" in content[0][1]:
+                for image, _captioned in players.each(content[1], target):
+                    yield image, [], LINKED if kind == "Link" else IN_NOTES
                 continue
             spec = _attribute(node, "targets") if kind in ("Div", "Span") else None
             if spec is not None and not passage_wants(spec, target):
@@ -287,9 +308,9 @@ def _found(doc, target):
             image = next((each for each in content[1] if each.get("t") == "Image"
                           and players.kind(each)), None) if links else None
             if image:
-                yield image, links
+                yield image, links, None
             elif kind == "Image" and players.kind(node):
-                yield node, []
+                yield node, [], None
             else:
                 waiting += reversed(list(node.values()))
 
@@ -314,8 +335,11 @@ def mark(doc, target, project, out_dir, to_png):
         path = project.referenced(unquote(re.split(r"[?#]", address, maxsplit=1)[0]))
         return path if os.path.isfile(path) and not unreadable(path) else None
 
-    for image, links in list(_found(doc, target)):
+    for image, links, why in list(_found(doc, target)):
         kind, address = players.kind(image), image["c"][2][0]
+        if why:
+            left.append((players.name_of(address), why))
+            continue
         addresses = [address] + [link["c"][2][0] for link in links
                                  if "source" in link["c"][0][1]]
         playable = [(each, local(each)) for each in addresses if os.path.splitext(
@@ -350,8 +374,10 @@ def mark(doc, target, project, out_dir, to_png):
                 if not fh.read(9).removeprefix(b"\xef\xbb\xbf").startswith(b"WEBVTT"):
                     problems.append(f"{name}, which isn't WebVTT")
                     continue
-            medium.tracks.append((_text(link["c"][1]) or said.get("srclang") or name,
-                                  said.get("srclang") or "", captions))
+            language = said.get("srclang") or ""
+            if not re.fullmatch(r"[A-Za-z0-9-]+", language):    # as a page's player takes one
+                language = ""
+            medium.tracks.append((_text(link["c"][1]) or language or name, language, captions))
         key = f"{kind}-{len(media) + 1}"
         shown, poster = None, _attribute(image, "poster") if kind == "video" else None
         if poster:

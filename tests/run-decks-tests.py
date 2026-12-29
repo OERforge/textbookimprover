@@ -2063,7 +2063,11 @@ def case_pptx_media(work):
             '# In words\n\n- See ![a listed dot](a.mp4) here.\n\n![An open one.](c.ogv)\n\n'
             '::: {targets=pages}\n- ![Elsewhere](a.mp4)\n:::\n\n'
             '# Its own\n\n![Mine.](d.png){oer-still="img/chart.png" oer-medium="video-1"}\n\n'
-            '![](a.mp4){oer-still="img/chart.png" oer-medium="video-1"}\n')
+            '![](a.mp4){oer-still="img/chart.png" oer-medium="video-1"}\n\n'
+            '# Linked\n\n[![A linked dot.](a.mp4)](https://example.org)\n\n'
+            '::: notes\n![A noted dot.](b.wav)\n:::\n\n# Named\n\n'
+            '[![Named.](a.mp4)[In *plain* "words"](a.vtt){.track kind=captions '
+            'srclang="en\\"x"}]{.player}\n')
     work = folder(work, "targets:\n  powerpoint:\n    format: pptx\n"
                         "    media:\n      video_label: \"Clip:\"\n", decks_given={"one.md": deck})
     sources = os.path.dirname(place(work, "one.md"))
@@ -2101,13 +2105,17 @@ def case_pptx_media(work):
         ("each is a video or a sound to PowerPoint's own markup, its description its alt text",
          lambda: [(shape.media, shape.descr) for shape in read] == [
              ("video", "A dot crosses."), ("video", "A dot returns."), ("audio", "A bell."),
-             ("video", "After them."), ("video", "")]
+             ("video", "After them."), ("video", ""), ("video", "Named.")]
          or fail(repr([(shape.media, shape.descr) for shape in read]))),
         ("the one with captions has them, by the name and in the language its page gives, and the "
          "checks find the others without",
          lambda: [(label, language, cues) for _p, label, language, cues in read[0].tracks]
          == [("English", "en", 1)] and parts["ppt/media/oer-track1.vtt"] == captions.encode()
-         and not any(shape.tracks for shape in read[1:]) or fail(repr(read[0].tracks))),
+         and not any(shape.tracks for shape in read[1:-1]) or fail(repr(read[0].tracks))),
+        ("captions whose name is quoted or in italics keep all of it, and a language that isn't "
+         "one is left out",
+         lambda: [(label, language, cues) for _p, label, language, cues in read[-1].tracks]
+         == [("In plain \u201cwords\u201d", "", 1)] or fail(repr(read[-1].tracks))),
         ("a figure's caption is under it, marked decorative where it says the same",
          lambda: any("A dot returns." in text and "adec:decorative" in slide
                      for slide, text in zip(slides, texts)) or fail(repr(texts))),
@@ -2119,11 +2127,16 @@ def case_pptx_media(work):
          "target's own word, and the run says which and why",
          lambda: any("See Clip: a listed dot here." in text and "Clip: An open one." in text
                      for text in texts)
-         and "2 video(s) or sound(s) aren't in the powerpoint target's files" in result.stderr
+         and "4 video(s) or sound(s) aren't in the powerpoint target's files" in result.stderr
          and "c.ogv (of a kind PowerPoint doesn't play)" in result.stderr
          and "a.mp4 (in a line of text, a list, or a table)" in result.stderr
-         and "4 video(s) and 1 sound(s) put in the files, 1 with captions" in result.stderr
+         and "5 video(s) and 1 sound(s) put in the files, 2 with captions" in result.stderr
          or fail(repr(texts) + result.stderr[-2500:])),
+        ("so are one in a link, which stays a link, and one in the speaker notes, said too",
+         lambda: any("Clip: A linked dot." in text for text in texts)
+         and any("A noted dot." in parts[n] for n in parts if n.startswith("ppt/notesSlides/notes"))
+         and "a.mp4 (in a link, which a click on it follows)" in result.stderr
+         and "b.wav (in the speaker notes)" in result.stderr or fail(result.stderr[-2500:])),
         ("a page's own attributes of the marks' names make no picture a medium",
          lambda: own and "videoFile" not in own.split('descr="Mine."')[1].split("</p:pic>")[0]
          or fail(own)),
