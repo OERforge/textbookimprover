@@ -52,6 +52,7 @@ import shutil
 import zipfile
 import subprocess
 import sys
+import xml.parsers.expat
 from urllib.parse import unquote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1296,6 +1297,127 @@ def mark_page_languages(path, assembly, book):
     return len(changed)
 
 
+# The namespaces an attribute can be in that Pandoc's template doesn't
+# declare (it declares epub's), by the prefix an XHTML page gives each:
+# SSML's, by which it says how a word sounds (ssml:ph).
+NAMESPACES = {"ssml": "http://www.w3.org/2001/10/synthesis"}
+# The vocabularies epub:type takes a value from by a prefix, which a page
+# declares with epub:prefix: DAISY's, which the first EPUB 3s used, and
+# Standard Ebooks'. EPUB declares two itself.
+VOCABULARIES = {"z3998": "http://www.daisy.org/z3998/2012/vocab/structure/#",
+                "se": "https://standardebooks.org/vocab/1.0"}
+DECLARED_VOCABULARIES = {"msv", "prism"}
+START_TAG = re.compile(rb"""<[^\s/>]+(?:[^"'>]|"[^"]*"|'[^']*')*>""")
+TAG_ATTRIBUTE = re.compile(rb"""\s+([^\s=/>]+)\s*=\s*(?:"[^"]*"|'[^']*')""")
+
+
+def with_prefixes(text):
+    """(a chapter's text with each prefix its attributes, and its epub:type
+    values, use declared on its <html>, the attributes and values left
+    out). A page's declarations are on its own <html>, whose attributes
+    Pandoc's reader keeps none of, so what used them came out undeclared: an
+    attribute in no namespace anyone said (ssml:ph), which makes a page
+    that isn't well-formed XML, and a value of no vocabulary (epub:type
+    "z3998:author"), an error to epubcheck (OPF-028). One whose prefix
+    isn't known here (NAMESPACES, VOCABULARIES) can't be declared, and is
+    left out. A chapter that isn't well-formed otherwise is left as it is,
+    for the output check to say so."""
+    data = text.encode("utf-8")
+    parser = xml.parsers.expat.ParserCreate("utf-8")
+    parser.ordered_attributes = True
+    scopes, edits, used, left = [frozenset(("xml", "xmlns"))], [], set(), []
+
+    def start(_name, attributes):
+        pairs = list(zip(attributes[::2], attributes[1::2]))
+        here = scopes[-1].union(n[6:] for n, _ in pairs if n.startswith("xmlns:"))
+        scopes.append(here)
+        gone, types = set(), None
+        for name, value in pairs:
+            prefix, _, local = name.partition(":")
+            if name == "epub:type":
+                known = []
+                for one in value.split():
+                    vocabulary = one.partition(":")[0] if ":" in one else None
+                    if vocabulary in VOCABULARIES:
+                        used.add(vocabulary)
+                    if vocabulary is None or vocabulary in VOCABULARIES \
+                            or vocabulary in DECLARED_VOCABULARIES:
+                        known.append(one)
+                    else:
+                        left.append(one)
+                if len(known) < len(value.split()):
+                    types = " ".join(known)
+            elif local and prefix not in here:
+                if prefix in NAMESPACES:
+                    used.add(prefix)
+                else:
+                    gone.add(name)
+                    left.append(name)
+        if gone or types is not None:
+            edits.append((parser.CurrentByteIndex, gone, types))
+
+    def end(_name):
+        scopes.pop()
+    parser.StartElementHandler, parser.EndElementHandler = start, end
+    try:
+        parser.Parse(data, True)
+    except xml.parsers.expat.ExpatError:
+        return text, []
+    pieces, last = [], 0
+    for at, gone, types in edits:
+
+        def kept(match):
+            name = match.group(1).decode("utf-8")
+            if name in gone or name == "epub:type" and types == "":
+                return b""
+            if name == "epub:type" and types is not None:
+                return b' epub:type="' + html_escape(types).encode("utf-8") + b'"'
+            return match.group(0)
+        tag = START_TAG.match(data, at)
+        pieces += [data[last:at], TAG_ATTRIBUTE.sub(kept, tag.group(0))]
+        last = tag.end()
+    text = (b"".join(pieces) + data[last:]).decode("utf-8")
+    declared = "".join(f' xmlns:{prefix}="{NAMESPACES[prefix]}"'
+                       for prefix in sorted(used & set(NAMESPACES)))
+    vocabularies = ", ".join(f"{prefix}: {VOCABULARIES[prefix]}"
+                             for prefix in sorted(used & set(VOCABULARIES)))
+    if vocabularies:
+        declared += f' epub:prefix="{vocabularies}"'
+    if declared:
+        text = HTML_ROOT.sub(lambda root: root.group(0)[:-1] + declared + ">", text, count=1)
+    return text, left
+
+
+def declare_prefixes(path):
+    """with_prefixes for each page of the EPUB at path, the navigation
+    document, which holds the headings' own words, among them. Returns
+    {what was left out: how many}."""
+    changed, left = {}, {}
+    with zipfile.ZipFile(path) as archive:
+        for name in archive.namelist():
+            if name.endswith(".xhtml"):
+                text = bags.read_member(archive, name).decode("utf-8")
+                new, gone = with_prefixes(text)
+                for what in gone:
+                    left[what] = left.get(what, 0) + 1
+                if new != text:
+                    changed[name] = new
+    if changed:
+        tmp = path + ".tmp"
+        with zipfile.ZipFile(path) as zin, \
+                zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+            for info in zin.infolist():
+                data = bags.read_member(zin, info.filename)
+                if info.filename == "mimetype":
+                    zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
+                    continue
+                if info.filename in changed:
+                    data = changed[info.filename].encode("utf-8")
+                zout.writestr(info, data)
+        os.replace(tmp, path)
+    return left
+
+
 SECTION_ID = re.compile(r'<section id="([^"]+)"')
 
 
@@ -1715,6 +1837,12 @@ def build(paths, name, resolved, keep, intermediates=None):
         mark_page_languages(out_path, assembly, project["language"])
         mark_licenses(out_path, project, [page[0] for page in assembly.pages],
                       assembly.sources)
+        undeclared = declare_prefixes(out_path)
+        if undeclared:
+            print(f"NOTE: {sum(undeclared.values())} attribute(s) and epub:type value(s) with a "
+                  "prefix the page they came from declared, and TextbookImprover doesn't know, "
+                  "are left out of the EPUB: " + ", ".join(sorted(undeclared)[:6])
+                  + (", ..." if len(undeclared) > 6 else "") + ".", file=sys.stderr)
         pictures, renamed, left = unique_svg_ids(out_path)
         if pictures:
             print(f"{pictures} SVG picture(s) held an id more than once; the "

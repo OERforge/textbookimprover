@@ -51,6 +51,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
@@ -1283,6 +1284,41 @@ def case_cover(work):
     ]
 
 
+def case_prefixes(work):
+    """A chapter's prefixes declared on its <html> (with_prefixes), each
+    attribute and value whose prefix can't be left out, whatever a value
+    beside it says, and nothing else changed."""
+    root = ('<?xml version="1.0" encoding="UTF-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" '
+            'xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en">')
+    body = "<head><title>T</title></head><body>%s</body></html>"
+    plain = root + body % ('<p epub:type="bridgehead msv:gallery" title="a &gt; b">x</p>'
+                           '<svg xmlns:xlink="http://www.w3.org/1999/xlink"><image '
+                           'xlink:href="a.png"/></svg><p xml:space="preserve">y</p>')
+    mixed = root + body % ('<p title=\' ssml:ph="no" x:y="z" \' x:y = "gone" id="p">'
+                           '<i epub:type="se:name.person my:q" ssml:ph="\u00e6 &gt; b">W</i>'
+                           "<b epub:type='my:r'>V</b></p>")
+    text, left = epub.with_prefixes(mixed)
+    spoken = epub.with_prefixes(root + body % '<p ssml:ph="a">x</p>')
+    return [
+        ("a chapter that uses none, or declares its own, or EPUB's, is as it was",
+         lambda: epub.with_prefixes(plain) == (plain, [])),
+        ("one that uses them declares each it knows, and leaves out the rest",
+         lambda: text.startswith(root[:-1] + ' xmlns:ssml="http://www.w3.org/2001/10/synthesis" '
+                                 'epub:prefix="se: https://standardebooks.org/vocab/1.0">')
+         and '<p title=\' ssml:ph="no" x:y="z" \' id="p">'
+             '<i epub:type="se:name.person" ssml:ph="\u00e6 &gt; b">W</i><b>V</b></p>' in text
+         and sorted(left) == ["my:q", "my:r", "x:y"] or print(text, left)),
+        ("the first of them alone, where a chapter uses one",
+         lambda: spoken == ((root[:-1] + ' xmlns:ssml="http://www.w3.org/2001/10/synthesis">'
+                             + body % '<p ssml:ph="a">x</p>'), [])),
+        ("one that isn't well-formed otherwise is left for the output check to name",
+         lambda: epub.with_prefixes(mixed.replace("</p>", "")) == (
+             mixed.replace("</p>", ""), [])),
+        ("and a chapter written so is well-formed XML, its namespaces resolved",
+         lambda: ET.fromstring(text.encode("utf-8")) is not None),
+    ]
+
+
 CASES = [
     ("a cover", case_cover),
     ("the shape of the book", case_structure),
@@ -1300,6 +1336,7 @@ CASES = [
     ("a one-page book's notes", case_one_page_notes),
     ("a one-page book's formulas in its titles and contents", case_one_page_formulas),
     ("an SVG picture's repeated ids", case_svg_ids),
+    ("the prefixes a chapter's attributes use", case_prefixes),
 ]
 
 

@@ -59,6 +59,9 @@
 -- on a page and in an EPUB, its style its own: the writers made it the
 -- heading's section with the heading's style in place of its own.
 --
+-- An attribute in a namespace, which an XHTML source may give a word
+-- (ssml:ph, epub:type), isn't written on a page, whose HTML has none.
+--
 -- Copyright 2026 Robert Szarka
 --
 -- This program is free software: you can redistribute it and/or modify
@@ -1256,6 +1259,51 @@ local function drop_title_block(meta)
   return meta
 end
 
+-- An HTML page has no namespaces, so an attribute in one, a word's sounds
+-- (ssml:ph) or a section's part in the book (epub:type), says nothing
+-- there and isn't valid (the Nu checker's "Attribute ssml:ph not allowed
+-- on element span"). An EPUB's pages are XHTML and keep both, declared
+-- (build-epub.py's with_prefixes); a Markdown or AsciiDoc file keeps them
+-- to be read back.
+local function without_namespaces(doc)
+  if FORMAT:match('epub') or not (FORMAT:match('html') or FORMAT == 'revealjs') then
+    return nil
+  end
+  local function clear(attributes)
+    local gone = {}
+    for name in pairs(attributes) do
+      if name:match('^[%w_.-]+:') and not name:match('^xml:') then gone[#gone + 1] = name end
+    end
+    for _, name in ipairs(gone) do attributes[name] = nil end
+    return #gone > 0
+  end
+  local function one(el) if clear(el.attributes) then return el end end
+  local function rows(list)
+    local changed = false
+    for _, row in ipairs(list) do
+      changed = clear(row.attr.attributes) or changed
+      for _, cell in ipairs(row.cells) do
+        changed = clear(cell.attr.attributes) or changed
+      end
+    end
+    return changed
+  end
+  return doc:walk({
+    Span = one, Div = one, Header = one, Link = one, Image = one, Code = one,
+    CodeBlock = one, Figure = one,
+    Table = function(tbl)
+      local changed = clear(tbl.attributes)
+      changed = rows(tbl.head.rows) or changed
+      for _, body in ipairs(tbl.bodies) do
+        changed = rows(body.head) or changed
+        changed = rows(body.body) or changed
+      end
+      changed = rows(tbl.foot.rows) or changed
+      if changed then return tbl end
+    end,
+  })
+end
+
 -- The footer setting at the end of a Markdown or AsciiDoc target's file,
 -- from the document pagefooter.py writes: added before any other filter
 -- runs, so the file's own filters write it as they write the page
@@ -1294,6 +1342,7 @@ return {
   separate_notes,
   { Pandoc = display_styles },
   { Pandoc = own_colors },
+  { Pandoc = without_namespaces },
   { Div = kept_div },
   { CodeBlock = focusable_code },
   { Pandoc = title_heading },

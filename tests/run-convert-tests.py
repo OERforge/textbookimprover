@@ -15457,6 +15457,73 @@ def case_html_svg_pictures(work):
     ]
 
 
+# An XHTML page that uses each kind of prefix a page may: SSML's, with its
+# alphabet named once, on <html>; DAISY's vocabulary in epub:type; one of
+# the publisher's own; and an attribute in another namespace.
+SPOKEN = """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"
+ xmlns:ssml="http://www.w3.org/2001/10/synthesis" xmlns:ev="http://www.w3.org/2001/xml-events"
+ ssml:alphabet="x-sampa" epub:prefix="z3998: http://www.daisy.org/z3998/2012/vocab/structure/#,
+ my: http://example.org/v#" lang="en"><head><title>Bass</title></head><body>
+<h1>The <span ssml:ph="b&amp;s">bass</span></h1>
+<p>Caught by <span epub:type="z3998:author my:own">Ann</span>, not
+<span ssml:ph="\u00e6n" ssml:alphabet="ipa" epub:type="my:other">An</span>.
+<a href="https://example.org/" ev:event="click">More</a></p>
+<table><tr><th ssml:ph="fIS">Fish</th><th>Weight</th></tr><tr><td>One</td><td>2</td></tr></table>
+</body></html>
+"""
+
+
+def case_namespaces(work):
+    """An XHTML page's attributes in a namespace: a word's sounds with the
+    alphabet they're written in, which the page names on its <html>, and
+    epub:type's values of a vocabulary it declares there. An EPUB's page
+    declares what it uses, and has nothing it can't, so that it's
+    well-formed XML; an HTML page, which has no namespaces, has none; and
+    a Markdown file has them all, to be read back."""
+    import importlib.util
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    os.makedirs(work)
+    with open(place(work, "bass.html"), "w", encoding="utf-8") as fh:
+        fh.write(SPOKEN)
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
+                 "  markdown:\n    format: markdown\n")
+    ran = run_in(work, "  contents:\n    - bass\n")
+    page = read(work, "html", "bass.html") if exists(work, "html", "bass.html") else ""
+    written = read(work, "markdown", "bass.md") if exists(work, "markdown", "bass.md") else ""
+    built, chapter, contents = glob.glob(place(work, "epub", "*.epub")), "", ""
+    if built:
+        with zipfile.ZipFile(built[0]) as z:
+            chapter = z.read("EPUB/text/ch001.xhtml").decode()
+            contents = z.read("EPUB/nav.xhtml").decode()
+    checked = epubcheck(built[0]) if built else None
+    word = '<span ssml:alphabet="x-sampa" ssml:ph="b&amp;s">bass</span>'
+    return [
+        ("in the EPUB a word has its sounds and their alphabet, in the chapter and in the "
+         "contents, and one with an alphabet of its own that",
+         lambda: word in chapter and word in contents
+         and 'ssml:ph="\u00e6n" ssml:alphabet="ipa"' in chapter
+         and '<th ssml:alphabet="x-sampa" ssml:ph="fIS" scope="col">' in chapter),
+        ("each page declares the prefixes it uses, and those alone",
+         lambda: 'xmlns:ssml="http://www.w3.org/2001/10/synthesis"' in chapter
+         and 'epub:prefix="z3998: http://www.daisy.org/z3998/2012/vocab/structure/#"' in chapter
+         and "xmlns:ssml=" in contents and "epub:prefix" not in contents),
+        ("what no one here knows the meaning of is left out, and said",
+         lambda: 'epub:type="z3998:author"' in chapter and "my:own" not in "".join(
+             re.findall(r'epub:type="[^"]*"', chapter)) and "ev:event" not in chapter
+         and "ev:event, my:other, my:own" in ran.stderr),
+        ("epubcheck finds nothing wrong with it",
+         lambda: len(built) == 1 and (not checked or fail([f.row() for f in checked]))),
+        ("the HTML page has none of them", lambda: page and not re.search(
+            r"\s(?:ssml|epub|ev):[a-z]+=", page)),
+        ("the Markdown has each",
+         lambda: '[bass]{ssml:alphabet="x-sampa" ssml:ph="b&s"}' in written
+         and 'epub:type="z3998:author my:own"' in written and 'ev:event="click"' in written),
+    ]
+
+
 def case_frame_schemes(work):
     """A frame's address is read as a browser reads it: a tab or a line
     break in its scheme (java&#9;script:), which a browser takes out, and
@@ -22190,6 +22257,7 @@ CASES = [
     ("ids with spaces in HTML sources", case_html_ids),
     ("decorative images and frame sizes in HTML sources", case_html_images),
     ("a picture an HTML source frames in an SVG", case_html_svg_pictures),
+    ("attributes in a namespace", case_namespaces),
     ("a frame's scheme read as a browser reads it", case_frame_schemes),
     ("AsciiDoc to Markdown and back", case_asciidoc_markdown),
     ("an AsciiDoc target", case_asciidoc_target),

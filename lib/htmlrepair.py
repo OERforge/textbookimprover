@@ -57,6 +57,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import html
 import re
+import xml.parsers.expat
 from urllib.parse import unquote
 
 import headercells
@@ -106,6 +107,51 @@ def header_ids(markup):
             for name in (match.group(1) or match.group(2) or "").split()}
 
 
+# SSML's namespace, whose ph attribute says how a word sounds, in the
+# alphabet its alphabet attribute names.
+SSML = "http://www.w3.org/2001/10/synthesis"
+_SSML_PREFIX = re.compile(r"""\sxmlns:([\w.-]+)\s*=\s*(["'])""" + re.escape(SSML) + r"\2")
+
+
+def alphabets_said(markup):
+    """An XHTML page's markup with the alphabet each word's sounds are
+    written in (ssml:alphabet) on the element that gives them (ssml:ph). A
+    page most often names it once, on its <html>, whose attributes the
+    reader keeps none of, so "b&s", which is "bass" in X-SAMPA, was left
+    with nothing to say so. A page that isn't well-formed XML, whose
+    elements can't be told from it, loses both, and so does one that
+    declares entities of its own, which a parser would expand."""
+    declared = _SSML_PREFIX.search(markup)
+    if not declared:
+        return markup
+    prefix = declared.group(1)
+    data, places, alphabets = markup.encode("utf-8", "replace"), [], [None]
+    parser = xml.parsers.expat.ParserCreate("utf-8", " ")
+
+    def start(_name, attributes):
+        own = attributes.get(SSML + " alphabet")
+        if own is None and alphabets[-1] is not None and SSML + " ph" in attributes:
+            places.append((parser.CurrentByteIndex, alphabets[-1]))
+        alphabets.append(own if own is not None else alphabets[-1])
+
+    def end(_name):
+        alphabets.pop()
+    parser.StartElementHandler, parser.EndElementHandler = start, end
+    try:
+        if "<!ENTITY" in markup:
+            raise xml.parsers.expat.ExpatError
+        parser.Parse(data, True)
+    except xml.parsers.expat.ExpatError:
+        return re.sub(rf"""(?<!\s)\s+{re.escape(prefix)}:(?:ph|alphabet)\s*=\s*"""
+                      r"""(?:"[^"]*"|'[^']*')""", "", markup)
+    pieces, last = [], 0
+    for at, alphabet in places:
+        after = at + re.compile(rb"<[^\s/>]+").match(data, at).end() - at
+        pieces += [data[last:after], f' {prefix}:alphabet="{html.escape(alphabet)}"'.encode("utf-8")]
+        last = after
+    return (b"".join(pieces) + data[last:]).decode("utf-8")
+
+
 def note_ids(markup):
     """The ids note references point at, which stay on their elements."""
     found = set()
@@ -122,6 +168,7 @@ def repaired(markup, linked=()):
     the book's other pages link to, for an element whose own goes unless a
     link names it (DROPPED_BLOCKS, DROPPED_INLINES)."""
     count = 0
+    markup = alphabets_said(markup)
     keep = note_ids(markup)
     named = linked_ids(markup).union(linked)
     heading = header_ids(markup)
