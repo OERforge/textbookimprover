@@ -104,6 +104,7 @@ MANY_MEMBERS = "too many members to check"
 PART_NOT_XML = "a part that isn't XML the check can read"
 PACKED_TOO_BIG = "compressed markup too big or broken to check"
 MARKUP_UNREAD = "markup that couldn't be read whole"
+PDF_UNREAD = "a PDF that couldn't be read whole"
 
 # A field's instruction in raw Office markup, which can be a piece no
 # parser would read (ooxml_fragment).
@@ -447,7 +448,7 @@ def pdf(path, local_links=False):
     as strip_pdf_bytes keeps it; the run's own PDFs are checked so
     (check_folder), where a page's link to a handout is one."""
     import pikepdf
-    found = _Finding()
+    found, files = _Finding(), _Files()
     counted = set()          # attached files counted, by their object
     with pikepdf.open(path) as doc:
         root = doc.Root
@@ -457,20 +458,20 @@ def pdf(path, local_links=False):
             if kind and kind != "/GoTo":
                 found.add("an action on opening", kind)
         if "/AA" in root:
-            found.add("document actions", ", ".join(str(k) for k in root.AA.keys()))
+            found.add("document actions", ", ".join(sorted(str(k) for k in root.AA.keys())))
         names = root.get("/Names")
         if isinstance(names, pikepdf.Dictionary):
             if "/JavaScript" in names:
                 found.add("JavaScript", "named scripts")
             if "/EmbeddedFiles" in names:
-                formulas = _formula_files(doc)
+                formulas = _formula_files(doc, files)
                 entries, whole = _name_entries(names.EmbeddedFiles)
                 claims = _claims_pdfa4f(root)
                 gone = []
                 for key, spec in entries:
-                    if _kept_file(spec, formulas):
+                    if _kept_file(spec, formulas, files):
                         continue
-                    if claims and _is_plain_note(key, spec):
+                    if claims and _is_plain_note(key, spec, files):
                         found.add(PDFA4F_KEPT, PDFA4F_NAME)
                     else:
                         gone.append(spec)
@@ -483,40 +484,112 @@ def pdf(path, local_links=False):
             found.add("a form", "with XFA" if "/XFA" in form
                       else f"{len(form.get('/Fields', []))} field(s)")
         # Every dictionary, an indirect object's and those written inside
-        # it (an annotation's action is often direct), each reference
-        # left to the loop that reaches its object.
-        for obj in doc.objects:
-            if isinstance(obj, pikepdf.Stream):
-                obj = obj.stream_dict
-            if not isinstance(obj, (pikepdf.Dictionary, pikepdf.Array)):
-                continue
-            waiting, seen = [(obj, 0)], 0
-            while waiting and seen < 10000:
-                here, depth = waiting.pop()
-                seen += 1
-                if isinstance(here, pikepdf.Dictionary):
-                    _pdf_dictionary(here, found, here is obj and obj.is_indirect
-                                    and obj.objgen == root.objgen, local_links, counted)
-                    # keys(), not values(), which pikepdf 9 lacks
-                    children = [here[key] for key in here.keys()]
-                elif isinstance(here, pikepdf.Array):
-                    children = list(here)
-                else:
-                    continue
-                if depth < 32:
-                    waiting += [(child, depth + 1) for child in children
-                                if isinstance(child, (pikepdf.Dictionary, pikepdf.Array))
-                                and not child.is_indirect]
+        # it (an annotation's action is often direct).
+        try:
+            for obj in doc.objects:
+                for here in _nested(obj):
+                    if isinstance(here, pikepdf.Dictionary):
+                        _pdf_dictionary(here, found, here is obj and obj.is_indirect
+                                        and obj.objgen == root.objgen, local_links, counted, files)
+        except _Nested:
+            found.add(PDF_UNREAD)
+        if _given_up(doc):
+            found.add(PDF_UNREAD)
     return found.rows()
 
 
-def _pdf_dictionary(obj, found, is_root, local_links=False, counted=None):
+# How many dictionaries and arrays are read of those written inside one
+# object of a PDF, one in another to any depth. A tagged book of 1,035
+# pages has 990 in its largest, three deep (measured, 2026-12-29).
+MOST_NESTED = 1000000
+# What qpdf says, among its warnings, where it gives up on an object and
+# reads it as nothing at all: one in another past 500 deep, or past
+# another of its limits.
+GIVEN_UP = re.compile(r"limits error\(|ignoring excessively|giving up on reading")
+
+
+class _Nested(Exception):
+    """An object holds more than MOST_NESTED."""
+
+
+def _nested(obj):
+    """obj, an object of a PDF's, and each dictionary and array written
+    inside it, one in another; a reference is left to whoever reads the
+    object it names. What's inside one is looked at once the caller has
+    done with it, so a caller may take things out as it goes. Raises
+    _Nested past MOST_NESTED: what isn't read is never passed over."""
+    import pikepdf
+    both = (pikepdf.Dictionary, pikepdf.Array)
+    if isinstance(obj, pikepdf.Stream):
+        obj = obj.stream_dict
+    waiting, seen = [obj] if isinstance(obj, both) else [], 0
+    while waiting:
+        here = waiting.pop()
+        seen += 1
+        if seen > MOST_NESTED:
+            raise _Nested
+        yield here
+        # keys(), not values(), which pikepdf 9 lacks, and in order: it
+        # gives a set, whose order isn't the same from one run to the next.
+        inside = [here[key] for key in sorted(here.keys())] \
+            if isinstance(here, pikepdf.Dictionary) else list(here)
+        waiting += [child for child in reversed(inside)
+                    if isinstance(child, both) and not child.is_indirect]
+
+
+def _given_up(doc):
+    """Whether qpdf read any object of doc, whose objects have all been
+    asked for, as nothing for its size (GIVEN_UP): a reader may read it."""
+    return any(GIVEN_UP.search(str(warning)) for warning in doc.get_warnings())
+
+
+class _Files:
+    """What's been asked of one PDF's attached files and addresses, so
+    that each is read once, however many tags, names, and links share it;
+    and how many more of the files' bytes are read. A formula's file named
+    a hundred times by one tag, a PDF of 1,324 bytes, took 90 seconds
+    (measured, 2026-12-29)."""
+
+    def __init__(self):
+        self.told, self.room = {}, ATTACHED_MOST
+
+    def ask(self, question, obj, *rest):
+        """question's answer about obj, a PDF's object (question(obj,
+        *rest, files=self)), asked once for one that's shared."""
+        import pikepdf
+        if not (isinstance(obj, pikepdf.Object) and obj.is_indirect):
+            return question(obj, *rest, files=self)
+        key = (question, obj.objgen) + rest
+        if key not in self.told:
+            self.told[key] = question(obj, *rest, files=self)
+        return self.told[key]
+
+    def read(self, stream, limit):
+        """An attached file's bytes, unpacked no further than limit
+        (bags.read_stream), whatever the stream says of its own length, or
+        None where that isn't all of them, or it can't be read."""
+        try:
+            if int(stream.stream_dict.get("/Length", 0)) > 4 * limit:
+                return None
+            data, whole = bags.read_stream(stream, min(limit, self.room))
+        except Exception:
+            return None
+        self.room -= len(data)
+        return data if whole else None
+
+
+# The most of a PDF's attached files that's read in all, unpacked: a book
+# of 434 pages and 4,521 formulas has 1.5 MB.
+ATTACHED_MOST = 64 * 1024 * 1024
+
+
+def _pdf_dictionary(obj, found, is_root, local_links, counted, files):
     if "/AF" in obj:
-        _attached(obj, is_root, found, set() if counted is None else counted)
+        _attached(obj, is_root, found, counted, files)
     kind = str(obj.get("/S", ""))
-    if kind in PDF_ACTIONS and not (local_links and _local_link(obj)):
+    if kind in PDF_ACTIONS and not (local_links and _local_link(obj, files)):
         found.add(f"{kind[1:]} actions")
-    elif _script_link(obj):
+    elif _script_link(obj, files):
         found.add(SCRIPT_LINKS)
     subtype = str(obj.get("/Subtype", ""))
     if subtype in PDF_ANNOTATIONS:
@@ -542,53 +615,42 @@ MATHML_ROOT = re.compile(rb"(?:\xef\xbb\xbf)?\s*(?:<\?xml\b[^>]*\?>\s*)?"
 FORMULA_LIMIT = 1024 * 1024
 
 
-def _formula_files(doc):
+def _formula_files(doc, files):
     """The objects (objgen) of the file specs that are a formula's MathML."""
     import pikepdf
     kept = set()
     for obj in doc.objects:
         if not isinstance(obj, pikepdf.Dictionary) or str(obj.get("/Type", "")) != "/StructElem":
             continue
-        specs = obj.get("/AF")
-        if isinstance(specs, pikepdf.Dictionary):
-            specs = [specs]
-        if not isinstance(specs, (pikepdf.Array, list)):
-            continue
-        for spec in list(specs)[:100]:
-            if _is_formula_file(spec):
+        for spec in _af_specs(obj.get("/AF")) or []:
+            if files.ask(_is_formula_file, spec):
                 kept.add(spec.objgen)
     return kept
 
 
-def _is_formula_file(spec):
+def _is_formula_file(spec, files):
     import pikepdf
     if not isinstance(spec, pikepdf.Dictionary) or not spec.is_indirect \
             or any(key in spec for key in ("/FS", "/RF", "/Thumb")):
         return False
     names = [spec.get(key) for key in ("/F", "/UF", "/DOS", "/Mac", "/Unix") if key in spec]
-    files = spec.get("/EF")
-    if not names or not isinstance(files, pikepdf.Dictionary) or not files.keys():
+    held = spec.get("/EF")
+    if not names or not isinstance(held, pikepdf.Dictionary) or not held.keys():
         return False
     return all(isinstance(name, pikepdf.String) and FORMULA_FILE.match(str(name))
                for name in names) \
-        and all(isinstance(files[key], pikepdf.Stream)
-                and str(files[key].stream_dict.get("/Subtype", "")) == MATHML
-                and _is_mathml(files[key])
-                for key in files.keys())
+        and all(isinstance(held[key], pikepdf.Stream)
+                and str(held[key].stream_dict.get("/Subtype", "")) == MATHML
+                and files.ask(_is_mathml, held[key])
+                for key in held.keys())
 
 
-def _is_mathml(stream):
+def _is_mathml(stream, files):
     """Whether an embedded file holds MathML alone: its root math, in
     MathML's namespace, its prefix the one it declares, and nothing the
-    markup check finds, read to FORMULA_LIMIT and unpacked no further
-    (bags.read_stream), whatever the stream says of its own length."""
-    try:
-        if int(stream.stream_dict.get("/Length", 0)) > 4 * FORMULA_LIMIT:
-            return False
-        data, whole = bags.read_stream(stream, FORMULA_LIMIT)
-    except Exception:
-        return False
-    if not whole:
+    markup check finds, read to FORMULA_LIMIT and unpacked no further."""
+    data = files.read(stream, FORMULA_LIMIT)
+    if data is None:
         return False
     root = MATHML_ROOT.match(data)
     if not root or root.group(1) != root.group(2):
@@ -600,13 +662,18 @@ def _is_mathml(stream):
     return markup_bytes(data, html=True) == []
 
 
-def _name_entries(tree, depth=0):
+def _name_entries(tree, depth=0, seen=None):
     """([(key, value)], whole) of a name tree: whole, False where it's
     one the reading doesn't follow all of (too deep, too many, or not a
-    tree)."""
+    tree: a branch met again (seen), which could be the tree itself, and
+    then each level would have the last one's branches over again)."""
     import pikepdf
-    if not isinstance(tree, pikepdf.Dictionary) or depth > 8:
+    seen = set() if seen is None else seen
+    if not isinstance(tree, pikepdf.Dictionary) or depth > 8 \
+            or tree.is_indirect and tree.objgen in seen:
         return [], False
+    if tree.is_indirect:
+        seen.add(tree.objgen)
     entries, whole = [], True
     flat = tree.get("/Names")
     if flat is not None:
@@ -618,18 +685,18 @@ def _name_entries(tree, depth=0):
         if not isinstance(kids, pikepdf.Array) or len(kids) > 1000:
             return entries, False
         for kid in kids:
-            more, all_read = _name_entries(kid, depth + 1)
+            more, all_read = _name_entries(kid, depth + 1, seen)
             entries += more
             whole = whole and all_read
     return entries, whole
 
 
-def _kept_file(spec, formulas):
+def _kept_file(spec, formulas, files):
     """Whether a file the name tree lists is kept: a formula's MathML
     (formulas, _formula_files) or a known file LaTeX lists there."""
     import pikepdf
     return isinstance(spec, pikepdf.Dictionary) and spec.is_indirect \
-        and (spec.objgen in formulas or _is_known_file(spec, "names"))
+        and (spec.objgen in formulas or files.ask(_is_known_file, spec, "names"))
 
 
 # A formula's TeX source, as LaTeX's tagging attaches it beside the
@@ -748,7 +815,7 @@ def _claims_pdfa4f(root):
     return bool(PDFA_PART.search(packet) and PDFA_F.search(packet))
 
 
-def _is_plain_note(key, spec):
+def _is_plain_note(key, spec, files):
     """Whether a name tree's entry is a PDF/A-4f note in plain text: the
     key pdf-A4f, a file spec named pdf-A4f.txt alone, AFRelationship
     Unspecified, one embedded file of type text/plain, under NOTE_LIMIT,
@@ -758,7 +825,7 @@ def _is_plain_note(key, spec):
     import pikepdf
     if not isinstance(key, pikepdf.String) or bytes(key) != PDFA4F_KEY.encode():
         return False
-    found = _spec_files(spec, NOTE_LIMIT)
+    found = files.ask(_spec_files, spec, NOTE_LIMIT)
     if found is None or str(spec.get("/AFRelationship", "")) != "/Unspecified":
         return False
     names, streams = found
@@ -784,7 +851,7 @@ def _note_date(specs):
     import time
     for spec in specs:
         try:
-            for key in spec.EF.keys():
+            for key in sorted(spec.EF.keys()):
                 date = str(spec.EF[key].stream_dict.Params.ModDate)
                 if re.match(r"D:\d{8}", date):
                     return date
@@ -811,7 +878,7 @@ def _pdfa4f_note(doc, date):
     return pikepdf.String(PDFA4F_KEY), spec
 
 
-def _spec_files(spec, limit):
+def _spec_files(spec, limit, files):
     """[(names, [(type, bytes)])] of a plain file spec: an indirect one
     with no file system, related files, or thumbnail, its names strings,
     its embedded files streams each read to limit; None for any other."""
@@ -820,31 +887,26 @@ def _spec_files(spec, limit):
             or any(key in spec for key in ("/FS", "/RF", "/Thumb")):
         return None
     names = [spec.get(key) for key in ("/F", "/UF", "/DOS", "/Mac", "/Unix") if key in spec]
-    files = spec.get("/EF")
+    held = spec.get("/EF")
     if not names or not all(isinstance(name, pikepdf.String) for name in names) \
-            or not isinstance(files, pikepdf.Dictionary) or not files.keys():
+            or not isinstance(held, pikepdf.Dictionary) or not held.keys():
         return None
     streams = []
-    for key in files.keys():
-        stream = files[key]
+    for key in sorted(held.keys()):
+        stream = held[key]
         if not isinstance(stream, pikepdf.Stream):
             return None
-        try:
-            if int(stream.stream_dict.get("/Length", 0)) > 4 * limit:
-                return None
-            data, whole = bags.read_stream(stream, limit)
-        except Exception:
-            return None
-        if not whole:
+        data = files.read(stream, limit)
+        if data is None:
             return None
         streams.append((str(stream.stream_dict.get("/Subtype", "")), data))
     return [str(name) for name in names], streams
 
 
-def _is_tex_source(spec):
+def _is_tex_source(spec, files):
     """Whether a tag's attached file is a formula's TeX source as LaTeX's
     tagging attaches it (TEX_SOURCE_FILE)."""
-    found = _spec_files(spec, FORMULA_LIMIT)
+    found = _spec_files(spec, FORMULA_LIMIT, files)
     if found is None or str(spec.get("/AFRelationship", "")) != "/Source":
         return False
     names, streams = found
@@ -852,13 +914,13 @@ def _is_tex_source(spec):
         and all(kind == TEX_SOURCE and markup_bytes(data) == [] for kind, data in streams)
 
 
-def _is_known_file(spec, place):
+def _is_known_file(spec, place, files):
     """Whether a file spec is one LaTeX attaches whose every embedded
     file's bytes are a known release's (known_files), under that file's
     name, type, and relationship, where it hangs: place, "document" (the
     catalog's /AF) or "names" (the name tree)."""
     import hashlib
-    found = _spec_files(spec, KNOWN_LIMIT)
+    found = files.ask(_spec_files, spec, KNOWN_LIMIT)
     if found is None:
         return False
     names, streams = found
@@ -882,18 +944,18 @@ def _af_specs(value):
     return None
 
 
-def _kept_af(holder, spec, is_root):
+def _kept_af(holder, spec, is_root, files):
     """Whether a file an object's /AF names is kept: on a tag, a
     formula's MathML or TeX source; on the document, a known file
     (_is_known_file); none elsewhere."""
     if str(holder.get("/Type", "")) == "/StructElem":
-        return _is_formula_file(spec) or _is_tex_source(spec)
+        return files.ask(_is_formula_file, spec) or files.ask(_is_tex_source, spec)
     if is_root:
-        return _is_known_file(spec, "document")
+        return files.ask(_is_known_file, spec, "document")
     return False
 
 
-def _attached(holder, is_root, found, counted):
+def _attached(holder, is_root, found, counted, files):
     """The files holder's /AF names that are kept (_kept_af), each other
     one counted in found once in the PDF, wherever it's named (counted,
     the objects already counted, the name tree's among them); None
@@ -904,7 +966,7 @@ def _attached(holder, is_root, found, counted):
         return None
     kept = []
     for spec in specs:
-        if _kept_af(holder, spec, is_root):
+        if _kept_af(holder, spec, is_root, files):
             kept.append(spec)
             continue
         key = spec.objgen if spec.is_indirect else None
@@ -2161,24 +2223,29 @@ def strip_svg_bytes(data):
 SCRIPT_LINKS = "links to a script's address (javascript: and the like)"
 
 
-def _script_link(value):
+def _is_script(address, files):
+    """Whether a URI action's address is a script's."""
+    return _script_address(str(address))
+
+
+def _script_link(value, files):
     """Whether value is a URI action whose address is a script's."""
     import pikepdf
     return isinstance(value, pikepdf.Dictionary) and str(value.get("/S", "")) == "/URI" \
-        and _script_address(str(value.get("/URI", "")))
+        and files.ask(_is_script, value.get("/URI", ""))
 
 
-def _pdf_action(value):
+def _pdf_action(value, files):
     """Whether value is an action strip_pdf_bytes takes out: one
     PDF_ACTIONS names, or a link to a script's address."""
     import pikepdf
     return isinstance(value, pikepdf.Dictionary) and (
-        str(value.get("/S", "")) in PDF_ACTIONS or _script_link(value))
+        str(value.get("/S", "")) in PDF_ACTIONS or _script_link(value, files))
 
 
-def _action_said(value):
+def _action_said(value, files):
     """What the report calls an action taken out."""
-    return SCRIPT_LINKS if _script_link(value) else f"{str(value.get('/S'))[1:]} actions"
+    return SCRIPT_LINKS if _script_link(value, files) else f"{str(value.get('/S'))[1:]} actions"
 
 
 # A link to another PDF of the book's, as LaTeX's hyperref writes one
@@ -2188,7 +2255,14 @@ def _action_said(value):
 LOCAL_PDF = re.compile(r"(?![\s./\\])(?!.*(?:\.\./|\\|:))[^\x00-\x1f]{1,400}\.pdf\Z", re.I)
 
 
-def _local_link(action):
+def _local_pdf(name, files):
+    """A PDF's string as text, where it's a name LOCAL_PDF takes, or None."""
+    import pikepdf
+    text = str(name) if isinstance(name, pikepdf.String) else ""
+    return text if LOCAL_PDF.match(text) else None
+
+
+def _local_link(action, files):
     """A GoToR action's file, where it's one LOCAL_PDF takes, or None: a
     name, or a file spec (as LaTeX's tagging writes one) whose every name
     is, with no file system of its own (a URL's), no file in it, and no
@@ -2197,18 +2271,67 @@ def _local_link(action):
     if not isinstance(action, pikepdf.Dictionary) or str(action.get("/S", "")) != "/GoToR":
         return None
     target = action.get("/F")
+    names = [target]
     if isinstance(target, pikepdf.Dictionary):
         if any(key in target for key in ("/FS", "/EF", "/RF")):
             return None
         names = [target.get(key) for key in ("/UF", "/F", "/DOS", "/Mac", "/Unix")
                  if key in target]
-        if not names or not all(isinstance(name, pikepdf.String) for name in names) \
-                or len({str(name) for name in names}) != 1:
-            return None
-        target = names[0]
-    if isinstance(target, pikepdf.String) and LOCAL_PDF.match(str(target)):
-        return str(target)
-    return None
+    said = {files.ask(_local_pdf, name) for name in names}
+    return said.pop() if len(said) == 1 else None
+
+
+def _cut_array(array, kept):
+    """A PDF's array made kept, some of its own items in order, in place.
+    The rest go from its end: one taken out of the middle moves every item
+    after it, 6 seconds for half of 200,000. One that loses nothing isn't
+    written, since a number comes back written another way (.5 as 0.5)."""
+    if len(kept) == len(array):
+        return
+    for index, item in enumerate(kept):
+        array[index] = item
+    for index in reversed(range(len(kept), len(array))):
+        del array[index]
+
+
+def _strip_annotations(annotations, files):
+    """The annotations that play or open something taken out of a list of
+    them, in place, so that a list many pages share is gone through once."""
+    import pikepdf
+    _cut_array(annotations, [a for a in annotations if not (
+        isinstance(a, pikepdf.Dictionary) and str(a.get("/Subtype", "")) in PDF_ANNOTATIONS)])
+
+
+def _strip_dictionary(here, found, is_root, counted, files):
+    """What can run taken out of one of a PDF's dictionaries, in place."""
+    import pikepdf
+    if "/AA" in here:
+        found.add("actions on a page, a field, or an annotation")
+        del here["/AA"]
+    if "/AF" in here:
+        specs = _af_specs(here.get("/AF"))
+        kept = _attached(here, is_root, found, counted, files)
+        if kept is None or len(kept) != len(specs):
+            if kept:
+                here.AF = pikepdf.Array(kept)
+            else:
+                del here["/AF"]
+    for key in sorted(here.keys()):
+        value = here[key]
+        if _pdf_action(value, files):
+            address = _local_link(value, files)
+            if address:
+                here[key] = pikepdf.Dictionary(Type=pikepdf.Name.Action, S=pikepdf.Name.URI,
+                                               URI=pikepdf.String(address))
+                found.add("links to another PDF, kept as links to its address")
+            else:
+                found.add(_action_said(value, files))
+                del here[key]
+        elif key == "/Annots" and isinstance(value, pikepdf.Array):
+            before = len(value)
+            files.ask(_strip_annotations, value)
+            for _ in range(before - len(value)):
+                found.add("media, 3D, and attached-file annotations")
 
 
 def strip_pdf_bytes(data):
@@ -2229,7 +2352,7 @@ def strip_pdf_bytes(data):
     left, and why."""
     import io
     import pikepdf
-    found = _Finding()
+    found, files = _Finding(), _Files()
     counted = set()          # attached files counted, by their object
     with pikepdf.open(io.BytesIO(data)) as doc:
         if doc.is_encrypted:
@@ -2255,20 +2378,20 @@ def strip_pdf_bytes(data):
                 # A formula's MathML (_formula_files) and a known file
                 # (_kept_file) kept, the rest taken out, a tree that can't
                 # be read whole taken out whole.
-                formulas = _formula_files(doc)
+                formulas = _formula_files(doc, files)
                 entries, whole = _name_entries(names.EmbeddedFiles)
                 claims = _claims_pdfa4f(root)
                 notes = [(key, spec) for key, spec in entries
-                         if claims and not _kept_file(spec, formulas)
-                         and _is_plain_note(key, spec)] if whole else []
+                         if claims and not _kept_file(spec, formulas, files)
+                         and _is_plain_note(key, spec, files)] if whole else []
                 for _ in notes:
                     found.add(PDFA4F_KEPT, PDFA4F_NAME)
-                kept = [(key, spec) for key, spec in entries if _kept_file(spec, formulas)] \
+                kept = [(key, spec) for key, spec in entries if _kept_file(spec, formulas, files)] \
                     + notes if whole else []
                 noted = {spec.objgen for _, spec in notes}
                 counted.update(spec.objgen for _, spec in entries
                                if isinstance(spec, pikepdf.Object) and spec.is_indirect
-                               and not _kept_file(spec, formulas)
+                               and not _kept_file(spec, formulas, files)
                                and spec.objgen not in noted)
                 if len(kept) != len(entries) or not whole:
                     found.add("attached files", "in the name tree")
@@ -2289,61 +2412,26 @@ def strip_pdf_bytes(data):
             found.add("a form", "")
             del root["/AcroForm"]
         # Every dictionary and array, an indirect object's and those
-        # written inside it, each reference left to the loop that reaches
-        # its object: what's in it that can run goes.
-        for obj in list(doc.objects):
-            if isinstance(obj, pikepdf.Stream):
-                obj = obj.stream_dict
-            if not isinstance(obj, (pikepdf.Dictionary, pikepdf.Array)):
-                continue
-            waiting, seen = [(obj, 0)], 0
-            while waiting and seen < 100000:
-                here, depth = waiting.pop()
-                seen += 1
-                if isinstance(here, pikepdf.Dictionary):
-                    if "/AA" in here:
-                        found.add("actions on a page, a field, or an annotation")
-                        del here["/AA"]
-                    if "/AF" in here:
-                        is_root = here is obj and obj.is_indirect and obj.objgen == root.objgen
-                        specs = _af_specs(here.get("/AF"))
-                        kept = _attached(here, is_root, found, counted)
-                        if kept is None or len(kept) != len(specs):
-                            if kept:
-                                here.AF = pikepdf.Array(kept)
-                            else:
-                                del here["/AF"]
-                    for key in list(here.keys()):
-                        value = here[key]
-                        if _pdf_action(value) and _local_link(value):
-                            here[key] = pikepdf.Dictionary(
-                                Type=pikepdf.Name.Action, S=pikepdf.Name.URI,
-                                URI=pikepdf.String(_local_link(value)))
-                            found.add("links to another PDF, kept as links to its address")
-                        elif _pdf_action(value):
-                            found.add(_action_said(value))
-                            del here[key]
-                        elif key == "/Annots" and isinstance(value, pikepdf.Array):
-                            kept = [a for a in value if not (
-                                isinstance(a, pikepdf.Dictionary)
-                                and str(a.get("/Subtype", "")) in PDF_ANNOTATIONS)]
-                            for gone in range(len(value) - len(kept)):
-                                found.add("media, 3D, and attached-file annotations")
-                            if len(kept) != len(value):
-                                here[key] = pikepdf.Array(kept)
-                    children = [here[key] for key in here.keys()]
-                elif isinstance(here, pikepdf.Array):
-                    for index in reversed(range(len(here))):
-                        if _pdf_action(here[index]):
-                            found.add(_action_said(here[index]))
-                            del here[index]
-                    children = list(here)
-                else:
-                    continue
-                if depth < 32:
-                    waiting += [(child, depth + 1) for child in children
-                                if isinstance(child, (pikepdf.Dictionary, pikepdf.Array))
-                                and not child.is_indirect]
+        # written inside it: what's in it that can run goes. One that isn't
+        # read whole has the PDF left as it is, and said.
+        try:
+            for obj in list(doc.objects):
+                for here in _nested(obj):
+                    if isinstance(here, pikepdf.Dictionary):
+                        _strip_dictionary(here, found, here is obj and obj.is_indirect
+                                          and obj.objgen == root.objgen, counted, files)
+                        continue
+                    kept = []
+                    for item in here:
+                        if _pdf_action(item, files):
+                            found.add(_action_said(item, files))
+                        else:
+                            kept.append(item)
+                    _cut_array(here, kept)
+        except _Nested:
+            return data, [], PDF_UNREAD
+        if _given_up(doc):
+            return data, [], PDF_UNREAD
         rows = [(what, count, example) for _, what, count, example in found.rows()]
         if all(what in NOTICES for what, _, _ in rows):
             # Nothing taken out, so nothing written again.
@@ -2375,7 +2463,8 @@ def unread(error):
 # Every finding that a file, or a part of it, wasn't read, but for unread's
 # "not read (...)", which names the error.
 UNREAD = frozenset((NO_PIKEPDF, ENCRYPTED, WEB_ARCHIVE, OLD_OFFICE, TOO_BIG, PART_TOO_BIG,
-                    PART_NOT_XML, MANY_MEMBERS, PACKED_TOO_BIG, MARKUP_UNREAD, UNREAD_ENCODING,
+                    PART_NOT_XML, MANY_MEMBERS, PACKED_TOO_BIG, MARKUP_UNREAD, PDF_UNREAD,
+                    UNREAD_ENCODING,
                     NO_BROWSER_PARSER))
 
 

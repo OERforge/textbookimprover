@@ -36842,12 +36842,12 @@ def check_active_browser():
 
     def formula(body):
         return holder.make_stream(body)
-    formulas = [activecontent._is_mathml(formula(
+    formulas = [activecontent._Files().ask(activecontent._is_mathml, formula(
         b'<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>')),
-        activecontent._is_mathml(formula(
+        activecontent._Files().ask(activecontent._is_mathml, formula(
             b'<math xmlns="http://www.w3.org/1998/Math/MathML"><style>mi{color:red}</style>'
             b'<mi>x</mi></math>')),
-        activecontent._is_mathml(formula(
+        activecontent._Files().ask(activecontent._is_mathml, formula(
             b'<m:math xmlns:m="http://www.w3.org/1998/Math/MathML"><m:style/><m:mi>x</m:mi>'
             b'</m:math>'))]
     real_import = __builtins__["__import__"] if isinstance(__builtins__, dict) \
@@ -37384,6 +37384,194 @@ def check_active_script_links():
                          ("/GoTo", "", False)]
          and entry_kept and activecontent.pdf(io.BytesIO(stripped)) == []
          or fail(repr((why, rows, actions, entry_kept)))),
+    ]
+
+
+def check_active_pdf_whole():
+    """lib/activecontent.py's reading of a PDF, whole or said not to be:
+    a script in the first and in the last of ten thousand annotations
+    written in one list, and one forty actions down a chain, each found
+    and taken out, the rest kept; an object of more pieces than are read, one nested
+    deeper than qpdf reads, and one with more errors than qpdf reads
+    past, each a finding, and the PDF left by the strip, with why; a name
+    tree that is its own branch, a formula's file that hundreds of tags
+    name, and an address that hundreds of links share, each read once; no
+    more than so much of the attached files; a list of names in order; and
+    a list of annotations that pages share cut once, what stays in order."""
+    import io
+    import activecontent
+    import pikepdf
+    from pikepdf import Array, Dictionary, Name, String
+
+    def script():
+        return Dictionary(S=Name.JavaScript, JS=String('console.println("success")'))
+
+    def link(action=None):
+        made = Dictionary(Type=Name.Annot, Subtype=Name.Link, Rect=[0, 0, 10, 10])
+        if action is not None:
+            made.A = action
+        return made
+
+    def saved(fill):
+        doc = pikepdf.new()
+        doc.add_blank_page()
+        fill(doc, doc.pages[0].obj)
+        out = io.BytesIO()
+        doc.save(out)
+        return out.getvalue()
+
+    def chained(doc, page):
+        action = script()
+        for _ in range(40):
+            action = Dictionary(S=Name.GoTo, D=[page, Name.Fit], Next=action)
+        page.Annots = Array([link(action)])
+
+    def read(data):
+        """(found, what the strip says, why it left the PDF, what the check finds then)."""
+        new, rows, why = activecontent.strip_pdf_bytes(data)
+        return ([row[1] for row in activecontent.pdf(io.BytesIO(data))],
+                [row[0] for row in rows], why,
+                [row[1] for row in activecontent.pdf(io.BytesIO(new))], new)
+
+    def links_of(data):
+        with pikepdf.open(io.BytesIO(data)) as doc:
+            action, deep = doc.pages[0].obj.Annots[0].get("/A"), 0
+            while action is not None and "/Next" in action:
+                action, deep = action.Next, deep + 1
+            return len(doc.pages[0].obj.Annots), deep
+
+    def written(annotation):
+        """A PDF of one page and one annotation, written by hand."""
+        out, places = b"%PDF-1.7\n", []
+        for number, body in enumerate((
+                b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 9 9]/Annots["
+                + annotation + b"]>>"), 1):
+            places.append(len(out))
+            out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+        return out + b"xref\n0 4\n0000000000 65535 f \n" + b"".join(
+            b"%010d 00000 n \n" % at for at in places) \
+            + b"trailer<</Size 4/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % len(out)
+    hot = b"<</S/JavaScript/JS(success)>>"
+    long_list = saved(lambda doc, page: page.__setattr__(
+        "Annots", Array([link(script())] + [link() for _ in range(10050)] + [link(script())])))
+    many, both_ends = read(long_list), activecontent.pdf(io.BytesIO(long_list))
+    chain = read(saved(chained))
+    most, activecontent.MOST_NESTED = activecontent.MOST_NESTED, 50
+    try:
+        past = read(saved(lambda doc, page: page.__setattr__(
+            "Annots", Array([link() for _ in range(60)]))))
+        within = read(saved(lambda doc, page: page.__setattr__(
+            "Annots", Array([link() for _ in range(20)]))))
+    finally:
+        activecontent.MOST_NESTED = most
+    deep = read(written(b"[" * 600 + hot + b"]" * 600))
+    broken = read(written(b"<</A " + hot + b" foo" * 40 + b">>"))
+
+    def own_branch(doc, page):
+        tree = doc.make_indirect(Dictionary())
+        tree.Kids = Array([tree] * 7)      # each more takes seven times longer, unread
+        doc.Root.Names = Dictionary(EmbeddedFiles=tree)
+    tree = timed(lambda: read(saved(own_branch)), 20)
+
+    def formula_shared(doc, page):
+        stream = doc.make_stream(b'<math xmlns="http://www.w3.org/1998/Math/MathML">'
+                                 + b"<mi>x</mi>" * 40 + b"</math>")
+        stream.Subtype = Name("/application/mathml+xml")
+        spec = doc.make_indirect(Dictionary(
+            Type=Name.Filespec, F=String("one.xml"), UF=String("one.xml"),
+            EF=Dictionary(F=stream, UF=stream)))
+        doc.Root.Tags = Array([doc.make_indirect(Dictionary(
+            Type=Name.StructElem, S=Name.Formula, AF=Array([spec] * 100))) for _ in range(5)])
+        doc.Root.Names = Dictionary(EmbeddedFiles=doc.make_indirect(
+            Dictionary(Names=Array([String("one"), spec]))))
+    shared, asked = saved(formula_shared), []
+    real_stream, real_address = activecontent.bags.read_stream, activecontent._script_address
+
+    def counted_stream(stream, limit):
+        asked.append("stream")
+        return real_stream(stream, limit)
+
+    def counted_address(address):
+        asked.append("address")
+        return real_address(address)
+
+    def addressed(doc, page):
+        address = doc.make_indirect(String("https://example.org/" + "a" * 5000))
+        page.Annots = Array([link(Dictionary(S=Name.URI, URI=address)) for _ in range(300)])
+    room = activecontent.ATTACHED_MOST
+    activecontent.bags.read_stream = counted_stream
+    activecontent._script_address = counted_address
+    try:
+        formula = [row[1] for row in activecontent.pdf(io.BytesIO(shared))]
+        reads = asked.count("stream")
+        links = activecontent.pdf(io.BytesIO(saved(addressed)))
+        addresses = asked.count("address")
+        activecontent.ATTACHED_MOST = 100
+        short = [row[1] for row in activecontent.pdf(io.BytesIO(shared))]
+    finally:
+        activecontent.bags.read_stream = real_stream
+        activecontent._script_address = real_address
+        activecontent.ATTACHED_MOST = room
+    actions = activecontent.pdf(io.BytesIO(saved(lambda doc, page: doc.Root.__setattr__(
+        "AA", Dictionary({key: script() for key in ("/WS", "/DP", "/WC", "/DS", "/WP")})))))
+
+    def shared_list(doc, page):
+        kept = [link() for _ in range(3)]
+        for number, one in enumerate(kept):
+            one.NM = String(str(number))
+        movie = doc.make_indirect(Dictionary(Type=Name.Annot, Subtype=Name.Movie))
+        page.Annots = doc.make_indirect(Array([movie, kept[0], movie, movie, kept[1], kept[2],
+                                               movie]))
+        for _ in range(4):
+            doc.add_blank_page()
+            doc.pages[-1].obj.Annots = page.Annots
+        doc.Root.Held = Array([script(), String("a"), script(), String("b"), String("c")])
+        doc.Root.Colors = pikepdf.Object.parse(b"[ .5 0.50 0 ]")
+    cut = read(saved(shared_list))
+    with pikepdf.open(io.BytesIO(cut[4])) as doc:
+        left = [[str(a.NM) for a in p.obj.Annots] for p in doc.pages]
+        one_list = len({p.obj.Annots.objgen for p in doc.pages})
+        held = [str(one) for one in doc.Root.Held]
+        colors = doc.Root.Colors.unparse()
+    rows = activecontent.strip_pdf_bytes(saved(shared_list))[1]
+    unread, scripts = activecontent.PDF_UNREAD, "JavaScript actions"
+    return [
+        ("a script in the first and in the last of ten thousand annotations in one list are "
+         "found, and taken out, the annotations kept",
+         lambda: many[:4] == ([scripts], [scripts], None, [])
+         and links_of(many[4]) == (10052, 0) and both_ends == [("", scripts, 2, "")]
+         or fail(repr((many[:4], both_ends)))),
+        ("and so is one forty actions down a chain, whose links to a page are kept",
+         lambda: chain[:4] == ([scripts], [scripts], None, []) and links_of(chain[4]) == (1, 39)
+         or fail(repr((chain[:4], links_of(chain[4]))))),
+        ("an object of more pieces than are read is a finding, that the PDF wasn't read whole, "
+         "and the strip leaves the PDF and says so; one of fewer is read",
+         lambda: past[:4] == ([unread], [], unread, [unread]) and within[:4] == ([], [], None, [])
+         and activecontent.is_unread(unread) or fail(repr((past[:4], within[:4])))),
+        ("so is one nested deeper than qpdf reads, and one with more errors than it reads past, "
+         "each of which qpdf gives as nothing at all",
+         lambda: deep[:4] == broken[:4] == ([unread], [], unread, [unread])
+         or fail(repr((deep[:4], broken[:4])))),
+        ("a name tree that's its own branch seven times over is read once, in time",
+         lambda: tree is not None and tree[0] == ["attached files"] and tree[3] == []
+         or fail(repr(tree and tree[:4]))),
+        ("a formula's file that five tags name a hundred times each is read once, and kept, and "
+         "an address three hundred links share is read once",
+         lambda: formula == [] and reads == 1 and links == [] and addresses == 1
+         or fail(repr((formula, reads, links, addresses)))),
+        ("past the most that's read of a PDF's attached files, one is counted as any other",
+         lambda: short == ["attached files"] or fail(repr(short))),
+        ("the document's actions are named in order",
+         lambda: actions[0] == ("", "document actions", 1, "/DP, /DS, /WC, /WP, /WS")
+         or fail(repr(actions))),
+        ("a list of annotations that five pages share is cut once, each taken out of it counted "
+         "once, and it and an array of actions and words keep what stays, in order; an array "
+         "that loses nothing is left as it's written",
+         lambda: left == [["0", "1", "2"]] * 5 and one_list == 1 and held == ["a", "b", "c"]
+         and colors == b"[ .5 0.50 0 ]" and cut[3] == [] and sorted(row[:2] for row in rows)
+         == [("JavaScript actions", 2), ("media, 3D, and attached-file annotations", 4)]
+         or fail(repr((left, one_list, held, colors, rows)))),
     ]
 
 
@@ -42398,6 +42586,7 @@ GROUPS = [
     ("lib/activecontent.py, a built target's formulas, links, and Office files' SVGs",
      check_active_built),
     ("lib/activecontent.py, a PDF's links to a script's address", check_active_script_links),
+    ("lib/activecontent.py, a PDF read whole, or said not to be", check_active_pdf_whole),
     ("a copy and a Word or PowerPoint target written with the umask's mode", check_written_modes),
     ("lib/activecontent.py, raw blocks of every format, and markup by what it is",
      check_active_formats),
