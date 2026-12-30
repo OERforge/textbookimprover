@@ -11407,7 +11407,8 @@ SOURCE_TARGET_LOSSES = {
     # EPUB, Word, PDF, LaTeX, and PowerPoint (players.lua)
     "medium": "a video or a sound that can't play there becomes its description, a link to it "
               "where it's on another server",
-    "file-link": "a link to a local file keeps only its text (the output check lists it too)",
+    "file-link": "a link to a local file, or to a page the EPUB doesn't hold, keeps only its text "
+                 "(the output check lists it too)",
     # Word, and any writer without styles or ARIA (target-blocks.lua)
     "screen-reader-pair": "text hidden from a screen reader beside the same said for a "
                           "screen reader alone is left out, since the file can hide neither: "

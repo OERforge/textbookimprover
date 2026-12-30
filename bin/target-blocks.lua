@@ -230,7 +230,10 @@ end
 -- file would be a dead link (epubcheck: RSC-007) or, packaged, a
 -- hyperlink to a resource outside the spine. Its text stays, so the
 -- sentence still reads, marked with the file it named, which the output
--- check reports.
+-- check reports. So for a page the EPUB doesn't hold: a link to one it
+-- does is a place in the book by now (bookassembly.prefix_ids), and what's
+-- left names the publisher's own contents page, which an EPUB's unpacker
+-- leaves out, a page in the pass-through folder, or one that isn't there.
 local function local_file_link(link)
   if not FORMAT:match('epub') then return nil end
   local target = link.target
@@ -239,10 +242,7 @@ local function local_file_link(link)
     return nil
   end
   local path = target:match('^([^#?]*)')
-  if path == '' or not path:match('%.%w+$')
-      or path:lower():match('%.x?html?$') then
-    return nil
-  end
+  if path == '' or not path:match('%.%w+$') then return nil end
   -- Named as a person reads it, not percent-encoded.
   local name = path:gsub('%%(%x%x)', function(hex)
     return string.char(tonumber(hex, 16))

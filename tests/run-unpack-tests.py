@@ -365,6 +365,52 @@ def case_unnamed_pages(work):
     ]
 
 
+def case_contents_linked(work):
+    """A page's link to the EPUB's own navigation document, which isn't
+    unpacked, and one to a page the book hasn't: in the EPUB built of it
+    each is its words, reported, and not a link to a file the EPUB hasn't,
+    which epubcheck calls an error; a link to a page it has still is one."""
+    os.makedirs(work)
+    epub = os.path.join(work, "small.epub")
+    build_epub(epub, OPF.replace(
+        '<item id="bad" href="images/file1.html" media-type="text/html"/>\n', "").replace(
+            '<item id="cr" href="text/credits.xhtml"', '<item id="cr" href="text/links.xhtml"'))
+    with zipfile.ZipFile(epub, "a") as z:
+        z.writestr("OEBPS/text/links.xhtml", XHTML.format(title="Links", body=(
+            '<h1>Links</h1><p>Show the <a href="../nav.xhtml#toc">detailed contents</a>, go '
+            'to <a href="section-1-1.xhtml">Section 1.1</a>, or see <a href="gone.html">what '
+            "is gone</a>.</p>")))
+    out = os.path.join(work, "small")
+    tool("unpack-epub.py", epub, "-o", out, "--part", "book")
+    page = read(P(out).source("chapter-1.html"))
+    with open(P(out).source("chapter-1.html"), "w", encoding="utf-8") as fh:
+        fh.write(page.replace('<img src="images/file1.html" alt="Lost"/>', ""))
+    with open(P(out).config_file(), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  epub:\n    format: epub3\n")
+    built = tool("convert.py", "-d", out, "--quick")
+    text, names = "", []
+    for path in glob.glob(os.path.join(P(out).target_dir("epub"), "*.epub")):
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            text = next((z.read(n).decode() for n in names if n.endswith(".xhtml")
+                         and "Show the" in z.read(n).decode()), "")
+    with open(P(out).report("output-check.csv"), encoding="utf-8-sig") as fh:
+        dropped = [r["Detail"] for r in csv.DictReader(fh) if r["Check"] == "link-to-file-dropped"]
+    return [
+        ("the book is built", lambda: built.returncode == 0 or print(built.stderr[-600:])),
+        ("a link to the publisher's contents, and one to a page that isn't there, are their "
+         "words", lambda: re.search(r'<span class="file-link" data-file="nav.xhtml">detailed\s'
+                                    r"contents</span>", text)
+         and re.search(r'<span class="file-link" data-file="text/gone.html">what\sis\sgone'
+                       r"</span>", text) or print(text)),
+        ("and are reported", lambda: sorted(dropped) == ["nav.xhtml", "text/gone.html"]
+         or print(dropped)),
+        ("a link to one of the book's pages leads to its chapter",
+         lambda: re.search(r'<a\s+href="ch\d+\.xhtml#page-section-1-1">Section 1\.1</a>', text)
+         or print(text)),
+    ]
+
+
 def case_settings_names(work):
     """Names a program run in the part's folder may take for its own
     settings: an EPUB whose manifest names a .git/ folder's files, an
@@ -2585,6 +2631,7 @@ CASES = [
     ("a file the manifest names beside the package", case_beside_package),
     ("a page's references", case_references),
     ("pages the navigation doesn't name", case_unnamed_pages),
+    ("links to pages the EPUB doesn't hold", case_contents_linked),
     ("names a program may take for its own settings", case_settings_names),
     ("names an unpacker makes itself, and a folder of pages adopted", case_names_made_here),
     ("an EPUB's people, by their roles", case_people),

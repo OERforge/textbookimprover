@@ -277,7 +277,7 @@ One `.epub` per `epub3` target, built by [`build-epub.py`](epub.md) from the sam
 
 - makes an image on another server a link to it, named by its alt text, and a figure's caption that says the same is hidden from a screen reader, as beside a picture ([A picture's alt text](#a-pictures-alt-text));
 - makes a frame a link to what it shows, a YouTube or Vimeo video's own page for a video;
-- keeps a link to a local file (a PDF, a Word file) as its text only, and the output check lists each one as `link-to-file-dropped`;
+- keeps a link to a local file (a PDF, a Word file), or to a page it doesn't hold, as its text only, and the output check lists each one as `link-to-file-dropped`;
 - has no menu from `menu: on`, which HTML targets add for posting the pages as a site.
 
 The first three are reported in `fidelity.csv`, each by what it names (the image's address, the frame's title, the file), since the EPUB is built from the whole book at once.

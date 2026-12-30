@@ -125,10 +125,9 @@ CHECKS = OrderedDict([
                               "kept as its text, the parts of a fraction or a "
                               "script run together", "error",
                               "WCAG 2.0 SC 1.3.1 (A)", "source")),
-    ("link-to-file-dropped", ("a link to a file an EPUB can't carry; its "
-                              "text is kept and the file is only in the "
-                              "other targets", "warning", "EPUB 3.3",
-                              "source")),
+    ("link-to-file-dropped", ("a link to a file an EPUB can't carry, or a page "
+                              "it doesn't hold; its text is kept", "warning",
+                              "EPUB 3.3", "source")),
     ("link-to-missing-fragment", ("a link's #fragment matches no id",
                                   "error", "WCAG 2.0 SC 2.4.4 (A)", "source")),
     ("media-autoplay", ("a video, a sound, or a player's frame set to start by itself, "

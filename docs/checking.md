@@ -16,7 +16,7 @@ The checks are the class of defect that has reached this project's output before
 |---|---|
 | `link-to-missing-file` | A link names a page or file that isn't in the set being checked. |
 | `link-to-missing-fragment` | A link's `#fragment` matches no `id` in the page it points at, as written or decoded, as a browser looks for it. In a reveal.js presentation, `#/id`, reveal.js's route to the slide holding the id, is read as `#id`. |
-| `link-to-file-dropped` | An EPUB's link to a local file, a PDF or a Word file a page offers, which an EPUB can't carry, so its text stays without the link. |
+| `link-to-file-dropped` | An EPUB's link to a local file, a PDF or a Word file a page offers, which an EPUB can't carry, or to a page the EPUB doesn't hold, such as the publisher's own contents page, so its text stays without the link. |
 | `link-label-without-text` | A link whose `aria-label` doesn't contain its visible text, which fails [WCAG 2.5.3](https://www.w3.org/WAI/WCAG21/Understanding/label-in-name.html) (Label in Name): a speech-input user follows a link by saying the words on it. Text used as a symbol, with no letter or digit in it, isn't a visible label to the criterion, so a note's way back, `↩︎` labeled "Back to reference 3", isn't reported. |
 | `image-without-alt` | An `img` has no `alt` attribute, so a screen reader announces the file name. |
 | `image-empty-alt-not-decorative` | `alt=""` without `aria-hidden="true"`: the image was neither described nor declared decorative. In an EPUB this is the usual form of a missing description, since Pandoc's writer gives every image an `alt`. |
