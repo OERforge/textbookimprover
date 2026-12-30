@@ -476,7 +476,12 @@ def rewrite_references(markup, doc_path, page_names, root):
         resolved = posixpath.normpath(posixpath.join(
             here, unquote(target))) if target else doc_path
         if resolved in page_names:
-            new = page_names[resolved] + ".html" if target else ""
+            # A place on the page itself is named by its id alone: InDesign
+            # names the page's own file in a note's reference
+            # (href="ch1.xhtml#fn-1"), which a reader of notes takes for a
+            # link to another page.
+            here_on = not target or resolved == doc_path and fragment
+            new = "" if here_on else page_names[resolved] + ".html"
         else:
             new = quote(posixpath.relpath(resolved, root or "."))
         return new + "#" + html.escape(fragment) if fragment else new

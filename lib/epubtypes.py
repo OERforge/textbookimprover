@@ -85,8 +85,10 @@ _TYPED = re.compile(r"""\b(?:type|role)\s*=\s*["']?[^"'<>]{0,200}(?:note|titlepa
                     re.I)
 _ATTRIBUTE = re.compile(r"""([^\s"'<>/=]+)(?:(\s*=\s*)("[^"]*"|'[^']*'|[^\s"'=<>`]+))?""")
 _SHOWN = re.compile(r"[^\s\u00a0]")
-# What stands between a note's mark and its text.
-_AFTER_MARK = re.compile(r"[\s\u00a0]*[.:)\]]?[\s\u00a0]*")
+# What stands between a note's mark and its text, a no-break space, which
+# XHTML most often writes as a reference, among it.
+_SPACES = r"(?:[\s\u00a0]|&(?:nbsp|#0{0,5}160|#x0{0,5}a0);)*"
+_AFTER_MARK = re.compile(rf"{_SPACES}[.:)\]]?{_SPACES}", re.I)
 # The words of a link that only leads back, in English; an arrow or any
 # other sign says as much in every language.
 _LEADS_BACK = re.compile(r"(?:(?:go |jump )?back|return|jump up)(?: to .{1,40})?", re.I)
