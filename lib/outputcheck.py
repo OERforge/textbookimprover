@@ -42,6 +42,7 @@ import subprocess
 import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
+from html.entities import entitydefs
 from html.parser import HTMLParser
 from urllib.parse import parse_qsl, unquote
 
@@ -434,13 +435,20 @@ def shown(element):
 
 
 def read_xhtml(name, markup):
-    """Strict: an EPUB's content documents must be XML."""
-    page = Page(name)
+    """Strict: an EPUB's content documents must be XML. One that isn't is
+    read as HTML for what it holds, and says why it isn't. A character's
+    name HTML has (&nbsp;) is one an EPUB 2's page may use, its document
+    type naming the DTD that defines it, which nothing here reads; a page
+    with no such document type may not, and the parser says so."""
+    parser = ET.XMLParser()
+    parser.entity.update(entitydefs)
     try:
-        root = ET.fromstring(markup)
+        root = ET.fromstring(markup, parser)
     except ET.ParseError as exc:
+        page = read_html(name, markup)
         page.parse_error = str(exc)
-        return read_html(name, markup)     # still collect what we can
+        return page
+    page = Page(name)
     xml_lang = "{http://www.w3.org/XML/1998/namespace}lang"
     page.lang = root.get("lang") or root.get(xml_lang)
     for el in root.iter():

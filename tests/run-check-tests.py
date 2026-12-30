@@ -530,6 +530,7 @@ def main():
                          for variable in hidden)
              or fail("got: " + " | ".join(notes))),
         ]
+        cases += ill_formed_cases(work)
         cases += wcag_cases(work)
         cases += ace_cases(work)
         cases += ace_sandbox_cases(work)
@@ -1031,6 +1032,34 @@ def epub(path, documents):
         for name, text in documents.items():
             archive.writestr("EPUB/" + name, text)
     return path
+
+
+def ill_formed_cases(work):
+    """An EPUB's page that isn't well-formed XML is found, and why, and
+    what it holds is read all the same: one with a prefix nothing
+    declares, and one with a name HTML has for a character (&nbsp;),
+    which an EPUB 2's page may use, its document type naming the DTD that
+    defines it. The parser's reason was lost, so none was ever said."""
+    page = ('{doctype}<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en"><head>'
+            "<title>One</title></head><body>{body}</body></html>")
+    dtd = ('<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" '
+           '"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">\n')
+    found = outputcheck.check_epub(epub(os.path.join(work, "ill-formed.epub"), {
+        "prefix.xhtml": page.format(doctype="", body='<p ssml:ph="x">A word <img src="a.png"/></p>'),
+        "named.xhtml": page.format(doctype="<!DOCTYPE html>\n", body="<p>A&nbsp;word</p>"),
+        "epub2.xhtml": page.format(doctype=dtd, body="<p>A&nbsp;word &eacute;</p>"),
+        "whole.xhtml": page.format(doctype="<!DOCTYPE html>\n", body="<p>A word</p>")}))
+    said = {f.where.split("/")[-1]: f.detail for f in found if f.check == "not-well-formed"}
+    return [
+        ("an EPUB's page with a prefix nothing declares is found not to be well-formed XML",
+         lambda: said.get("prefix.xhtml", "").startswith("unbound prefix")),
+        ("and is read as HTML for what it holds, its picture with no alt text among it",
+         lambda: any(f.check == "image-without-alt" and f.where.endswith("prefix.xhtml")
+                     for f in found)),
+        ("so is one that names a character as HTML does, but not where its document type "
+         "names the DTD that defines the name, nor a page that is well-formed",
+         lambda: expect(sorted(said) == ["named.xhtml", "prefix.xhtml"], found)),
+    ]
 
 
 def ace_cases(work):
