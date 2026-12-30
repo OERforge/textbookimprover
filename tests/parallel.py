@@ -108,6 +108,14 @@ LIST = 1.0
 # forked: less than LOOK, since most of the unit suite's take less.
 CHILD = 0.02
 
+# And between looks by a suite that does one thing at a time, waiting for
+# a worker to hold to its end: less than any other's, so that those are
+# begun first, though a freed worker is whoever's looks next. Looking no
+# more often than the rest, a suite of five seconds waited past a quarter
+# of an hour at -j 2, the run printing nothing for want of it, and the
+# longest could be left to run alone at the end.
+WHOLE = 0.005
+
 # This process's hold on each slot. flock's lock belongs to the open
 # file, which the threads here share, so one thread's lock wouldn't keep
 # another's out; a lock of this process's own does, taken first.
@@ -425,7 +433,7 @@ def main():
                     return 130
                 held = _take()
                 if held is None:
-                    time.sleep(LOOK)
+                    time.sleep(WHOLE)
         except KeyboardInterrupt:
             return 130
         if held is not None:
