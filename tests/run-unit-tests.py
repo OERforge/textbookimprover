@@ -4394,6 +4394,7 @@ def check_metastrip():
     with zipfile.ZipFile(odf) as archive:
         odf_stripped = {n: archive.read(n) for n in archive.namelist()}
     pdf_rows, own_rows, pdf_after, own_after, pdf_again = [], [], {}, {}, None
+    keys, in_order = [], []
     try:
         import pikepdf
     except ImportError:
@@ -4441,6 +4442,20 @@ def check_metastrip():
             pdf_after = {"info": {str(k): str(v) for k, v in opened_pdf.docinfo.items()},
                          "xmp": opened_pdf.Root.Metadata.read_bytes(),
                          "page": sorted(str(k) for k in opened_pdf.pages[0].obj.keys())}
+        # pikepdf gives a dictionary's keys as a set, in another order each run.
+        keys = ["Zeta", "Creator", "ModDate", "Company", "AAPL", "Trapper", "Made", "By"]
+        listed = pikepdf.new()
+        listed.add_blank_page()
+        for key in keys:
+            listed.docinfo["/" + key] = "x"
+        listed.Root.Held = listed.make_stream(b"", Type=pikepdf.Name.XObject,
+                                              Subtype=pikepdf.Name.Form, BBox=[0, 0, 1, 1])
+        listed.Root.Held["/PTEX.InfoDict"] = pikepdf.Dictionary({"/" + key: "x" for key in keys})
+        held = io.BytesIO()
+        listed.save(held)
+        in_order = [said for own in (False, True)
+                    for _, removed in metastrip.strip_pdf_bytes(
+                        held.getvalue(), "private", [], own=own)[1] for said in removed]
         with pikepdf.open(io.BytesIO(stripped_own)) as opened_pdf:
             fm = opened_pdf.pages[0].Resources.XObject.Fm1
             own_after = {"info": {str(k): str(v) for k, v in opened_pdf.docinfo.items()},
@@ -4587,6 +4602,13 @@ def check_metastrip():
          and own_after.get("info") == {"/Creator": "LaTeX via pandoc"}
          and not {"/PTEX.InfoDict", "/PTEX.FileName", "/PieceInfo"} & set(own_after["form"])
          or fail(repr((pdf_after, own_after, pdf_rows, own_rows)))),
+        ("a PDF's document information, and an included PDF's, is reported in order, so two "
+         "runs' reports are the same",
+         lambda: pikepdf is None and skip_pikepdf("the order a PDF's information is reported in")
+         or [said for said in in_order if said.startswith("PDF ")]
+         == [f"PDF {key}" for key in sorted(keys)]
+         and f"an included PDF's information ({', '.join(sorted(keys))})" in in_order
+         or fail(repr(in_order))),
         ("a picture damaged at random never stops the strip, and a field to keep that isn't "
          "known is named",
          lambda: broken == 0 and metastrip.check_keep(["gps", "LensModel", "Location"])

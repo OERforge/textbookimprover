@@ -1191,7 +1191,8 @@ def _pdf_info_drops(info, level, keep):
     kept = {"/Title"} if level == "bare" else set(PDF_INFO_KEPT)
     for word in words:
         kept |= PDF_INFO_CATEGORIES.get(word, set())
-    return [key for key in info.keys() if key not in kept]
+    # In order: pikepdf gives a dictionary's keys as a set.
+    return sorted(key for key in info.keys() if key not in kept)
 
 
 def _filtered_metadata(holder, level, keep, kept, where, rows):
@@ -1257,7 +1258,7 @@ def strip_pdf_document(pdf, level, keep, own=False):
         for key in PTEX_KEYS:
             if key in holder:
                 value = holder[key]
-                said = ", ".join(str(k)[1:] for k in value.keys()) \
+                said = ", ".join(sorted(str(k)[1:] for k in value.keys())) \
                     if isinstance(value, pikepdf.Dictionary) else ""
                 del holder[key]
                 gone.append("an included PDF's " + ("information" + (f" ({said})" if said else "")
