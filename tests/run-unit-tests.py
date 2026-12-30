@@ -3836,6 +3836,11 @@ def check_zip_member_bounded():
             zipfile.ZipFile(picture), zipfile.ZipFile(picture).getinfo("a.png")),
         "lockedbrowser.Archive.read": lambda: lockedbrowser.Archive(picture).read("a.png"),
     }
+    # Each once before it's measured: a module a reader reads in when it's
+    # first called, compiled there where no bytecode is kept, isn't what a
+    # member costs, and this group's process has read in none of them.
+    for call in readers.values():
+        peak(call)
     measured = {name: peak(call)[0] for name, call in readers.items()}
     rewritten = importpages.rewrite_docx(open(by_rels, "rb").read(), lambda value, link: None)
     return [
