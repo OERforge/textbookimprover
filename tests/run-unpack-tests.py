@@ -264,7 +264,8 @@ def case_references(work):
     which the page writes &amp;, and one in a tag whose title holds a ">".
     What only looks like one is left as the publisher wrote it: in the
     words of a page about HTML, in an image's description, in a comment,
-    and in a script."""
+    and in a script. A link by the page's own file name to a place in it,
+    as InDesign writes a note's, is one on the page."""
     os.makedirs(work)
     epub = os.path.join(work, "small.epub")
     build_epub(epub, OPF.replace(
@@ -282,7 +283,9 @@ def case_references(work):
         z.writestr("OEBPS/text/links.xhtml", XHTML.format(title="Links", body=(
             shown + "<p><img alt='src=\"../images/curve.png\" in a tag' "
             "src='../images/R&amp;D.png'/></p>"
-            '<p><a title="1 > 0" href="Q&amp;A.xhtml#a&amp;b">Q and A</a></p>')))
+            '<p><a title="1 > 0" href="Q&amp;A.xhtml#a&amp;b">Q and A</a></p>'
+            '<p id="own"><a href="links.xhtml#own">Here</a>, <a href="links.xhtml">all</a>, '
+            '<a href="../text/links.xhtml#own">again</a></p>')))
         z.writestr("OEBPS/text/Q&A.xhtml", XHTML.format(
             title="Q and A", body='<h1>Q and A</h1><p id="a&amp;b">Here.</p>'))
         z.writestr("OEBPS/images/R&D.png", ONE_PIXEL)
@@ -297,6 +300,9 @@ def case_references(work):
         ("so is a page whose name does, past a > in the link's title, and a place in it",
          lambda: '<a title="1 > 0" href="Q-A.html#a&amp;b">' in page
          and os.path.exists(P(out).source("Q-A.html"))),
+        ("a place on the page itself, named with the page's own file, is named by its id alone",
+         lambda: '<a href="#own">Here</a>, <a href="links.html">all</a>, <a href="#own">again</a>'
+         in page or print(page)),
         ("the tags a page shows as its words, a comment's, and a script's are as they were",
          lambda: shown in page),
         ("and so is a reference in an image's description",
@@ -612,7 +618,8 @@ def case_titles_once(work):
     the same words as the contents' title keeps its own, a note and a word in
     italics among them, and "Chapter 6." before them; one that says something
     else has the contents', with its note, and its picture after it. A
-    heading that is a picture is its description in the navigation."""
+    heading that is a picture is its description in the navigation. And one
+    whose capitals alone differ from the contents' has the contents'."""
     os.makedirs(work)
     pages = {
         "one.xhtml": ("The Book", '<h1 id="intro">1 Introduction</h1><p>Words.</p><h2>Aim</h2>'
@@ -632,12 +639,13 @@ def case_titles_once(work):
         "six.xhtml": ("The Book", '<div><span epub:type="pagebreak" id="p9">9</span></div>'
                       "<h2>Chapter 6. After All</h2><p>Words.</p><h3>In it</h3><p>Words.</p>"),
         "seven.xhtml": ("The Book", '<h1><img src="t.png" alt="7 &amp; Last"/></h1><p>Words.</p>'),
-        "eight.xhtml": ("The Book", '<h1><img src="t.png" alt=""/></h1><p>Words.</p>')}
+        "eight.xhtml": ("The Book", '<h1><img src="t.png" alt=""/></h1><p>Words.</p>'),
+        "nine.xhtml": ("The Book", "<h1>9 INDEX</h1><p>Words.</p>")}
     entries = [("one.xhtml", "1 Introduction", [("made.xhtml", "1.1 How it was made", ())]),
                ("two.xhtml", "2 Results", ()), ("three.xhtml", "3 The End", ()),
                ("four.xhtml", "4 Iliad", ()), ("five.xhtml", "5 The Last", ()),
                ("six.xhtml", "6. After All", ()), ("seven.xhtml", "7 &amp; Last", ()),
-               ("eight.xhtml", "8", ())]
+               ("eight.xhtml", "8", ()), ("nine.xhtml", "9 Index", ())]
     epub = os.path.join(work, "small.epub")
     small_book(epub, pages, entries, ("t.png",))
     built, chapters, out = rebuilt(work, epub)
@@ -654,7 +662,8 @@ def case_titles_once(work):
             ("1", "1 Introduction"), ("2", "Aim"), ("2", "1.1 How it was made"),
             ("1", "2 Results"), ("2", "A part"), ("3", "A smaller"), ("1", "3 The End"),
             ("2", "Beside it"), ("1", "4 Iliad"), ("1", "5 The Last"),
-            ("1", "Chapter 6. After All"), ("2", "In it"), ("1", ""), ("1", "8")]
+            ("1", "Chapter 6. After All"), ("2", "In it"), ("1", ""), ("1", "8"),
+            ("1", "9 Index")]
          or print(headings, built.stderr[-600:])),
         ("a link to a heading's own id, or its section's, or an anchor in it, finds it",
          lambda: dead_links(chapters) == [] and "#page-two" in every or print(dead_links(chapters))),

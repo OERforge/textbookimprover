@@ -51,6 +51,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -1322,6 +1323,15 @@ def case_prefixes(work):
                            "<b epub:type='my:r'>V</b></p>")
     text, left = epub.with_prefixes(mixed)
     spoken = epub.with_prefixes(root + body % '<p ssml:ph="a">x</p>')
+    # One an element declares is its own and what's in it's, not what
+    # follows's; and a page of white space, or of a declaration at each of
+    # thousands of levels, is read once.
+    scoped = root + body % '<p xmlns:x="u"><b x:y="1">a</b></p>%s'
+    started = time.process_time()
+    epub.with_prefixes(root + body % ('<p foo:a="b"' + " " * 100000 + ">x</p>"))
+    epub.with_prefixes(root + body % ("".join(
+        f'<p xmlns:x{n}="u" x{n}:a="b">' for n in range(20000)) + "</p>" * 20000))
+    took = time.process_time() - started
     return [
         ("a chapter that uses none, or declares its own, or EPUB's, is as it was",
          lambda: epub.with_prefixes(plain) == (plain, [])),
@@ -1334,6 +1344,11 @@ def case_prefixes(work):
         ("the first of them alone, where a chapter uses one",
          lambda: spoken == ((root[:-1] + ' xmlns:ssml="http://www.w3.org/2001/10/synthesis">'
                              + body % '<p ssml:ph="a">x</p>'), [])),
+        ("one an element declares holds in it, and not after it",
+         lambda: epub.with_prefixes(scoped % "") == (scoped % "", [])
+         and epub.with_prefixes(scoped % '<i x:y="1">b</i>') == (scoped % "<i>b</i>", ["x:y"])),
+        ("a hundred thousand spaces in a tag, and a prefix declared at each of twenty thousand "
+         "levels, are read in time", lambda: took < 10 or print(f"{took:.1f} s")),
         ("one that isn't well-formed otherwise is left for the output check to name",
          lambda: epub.with_prefixes(mixed.replace("</p>", "")) == (
              mixed.replace("</p>", ""), [])),

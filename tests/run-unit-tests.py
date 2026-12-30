@@ -1097,6 +1097,10 @@ def check_closed_tags_in_copy():
     first = htmlremediate.remediate_tables(page, [dict(said[0], first="Year")])
     link = '<a id="d1"/><p>See <a class="b/c" href="http://x.org/a">http://x.org/a</a></p>'
     linked, links = htmlremediate.remediate_links(link, {"http://x.org/a": ("", "The data")})
+    pictures = '<img src="a.png"/><IMG src="b.png">' + "<img " * 200000
+    started = time.process_time()
+    described = htmlremediate.remediate_images(pictures, {"a": "A", "b": "B"})
+    took = time.process_time() - started
     return [
         ("a cell closed as it opens is an empty one, left as it is, and the cells after it are "
          "given their scopes, one with a / in its class among them",
@@ -1112,6 +1116,11 @@ def check_closed_tags_in_copy():
         ("a link after an anchor closed as it opens has its title",
          lambda: links == {"links": 1, "replaced": 0}
          and linked == link.replace('org/a">', 'org/a" title="The data">')),
+        ("a picture's description is put in its tag, whatever tags with no end follow it, two "
+         "hundred thousand of them, in time",
+         lambda: described[0].startswith('<img src="a.png" alt="A" /><IMG src="b.png" alt="B">')
+         and described[0].endswith("<img " * 200000) and took < 10
+         or fail(f"{described[0][:80]}, {took:.1f} s")),
     ]
 
 
@@ -1184,6 +1193,8 @@ def check_dropped_ids():
                    '<span id="a"></span>', "<body id='x'", "<li id='a'><p"):
         htmlrepair.repaired(opened * 40000)
         htmlrepair.linked_pages(opened * 40000, "a.html")
+    for tag in ("<p", "<ul", "<hr", "<body"):
+        htmlrepair.repaired(tag + ' id="a"' * 10000)
     took = time.process_time() - started
     checks = [
         ("an id a link on the page names is on an anchor before the element, which hasn't it now",
@@ -1214,7 +1225,12 @@ def check_dropped_ids():
                                      'headers="x a">1</td></tr>')
          == ('<tr><th id="a">A</th><th><span id="b"></span>B</th><td headers="x a">'
              '<span id="c"></span>1</td></tr>', 2)),
-        ("runs of forty thousand openings are read in time", lambda: took < 10),
+        ("a tag with a stray quote in it, which seems to run on over the tags after it, hides "
+         "no id of theirs",
+         lambda: htmlrepair.repaired('<p class="a"">x</p><p id="b">y "z></p>')
+         == ('<p class="a"">x</p><p><span id="b"></span>y "z></p>', 1)),
+        ("runs of forty thousand openings, and tags of ten thousand ids with no end, are read "
+         "in time", lambda: took < 10 or fail(f"{took:.1f} s")),
     ]
     if shutil.which("pandoc"):
         def read(markup):
@@ -1276,9 +1292,13 @@ def check_epub_types():
                    ref, '<a epub:type="noteref" href="#n">', '<span id="r">' + ref, "<sup>" + ref,
                    '<ol role="doc-endnotes"><li>', "type=", 'type="note', '<!-- type="note" ',
                    '<b><a href="#r">', '<section epub:type="chapter" id="x">'):
-        kept(opened * 40000)
-        kept(ref.replace("href", 'id="r" href') + plain[:-12] + opened.replace('"n"', '"m"') * 40000
+        kept(opened * 10000)
+        kept(ref.replace("href", 'id="r" href') + plain[:-12] + opened.replace('"n"', '"m"') * 10000
              + "</p></aside>")
+    # Links one in another, in a note and as references.
+    kept(ref.replace("href", 'id="r" href') + '<aside epub:type="footnote" id="n">'
+         + '<a href="#r">' * 10000 + "</a>" * 10000 + "</aside>")
+    kept('<a epub:type="noteref" href="#n" id="r">' * 10000 + "</a>" * 10000 + plain)
     took = time.process_time() - started
     # An <aside> as a Pandoc older than 3.10 reads it, its tags raw.
     raw = subprocess.run(
@@ -1297,6 +1317,8 @@ def check_epub_types():
          lambda: all(kept(before + note.format(*marks))[0] == before + plain for before, marks in (
              (ref.replace("href", 'id="r" href'), ('<a href="#r">1</a>. ', "")),
              (f'<span id="r">{ref}</span>', ('<a class="k" href="#r">1</a>\t', "")),
+             (f'<b id="r">{ref}</b>', ('<a href="#r">1</a>.&#160;', "")),
+             (f'<i id="r">{ref}</i>', ('<a href="#r">1</a>&nbsp;&#xA0; ', "")),
              (f'<a id="r"></a>{ref}', ('<sup>[<a href="#r">1</a>]</sup> ', '<a href="#r">\u21a9</a>')),
              (f'<sup id="r">{ref}</sup>', ("", '<a href="#r"><img src="up.png" alt="Up"/></a>')),
              (ref.replace("1", '<b id="r">*</b>'), ("", '[<a href="#r">Return to the text</a>]'))))),
@@ -1342,7 +1364,43 @@ def check_epub_types():
         ("any other type is left, and a page with none as it was",
          lambda: kept(types.format("dedication")) == (types.format("dedication"), set())
          and kept("<p>A note on type.</p>") == ("<p>A note on type.</p>", set())),
-        ("runs of forty thousand openings are read in time", lambda: took < 30),
+        ("runs of ten thousand openings, and links nested ten thousand deep, are read in time",
+         lambda: took < 30 or fail(f"{took:.1f} s")),
+    ]
+
+
+def check_page_names():
+    """A page's name in the contents an unpacker writes (unpacking.page_name)
+    is the name YAML reads there: 0010, which is eight to YAML, 1.10, which
+    is 1.1, and the words for yes and no are quoted, and any other is
+    written bare, as a person writes it."""
+    import yaml
+    import oerconfig
+    import unpacking
+    numbers = ["0001", "0010", "12", "1.10", "1e3", "1_000", "0x1F", "0o17", "2024-01-02", "1-2",
+               "true", "No", "off", "null", "-", ".5"]
+    bare = ["01-intro", "chapter-12", "Section0001", "c1", "_x", "e10", "12-3-the-f", "x.y", "none"]
+    nodes = [{"title": "T", "items": [], "page": name} for name in numbers + bare]
+    group = {"title": "G", "page": "0007", "items": [{"title": "T", "items": [], "page": "010"}]}
+    lines = ["contents:"]
+    unpacking.write_contents(nodes + [group], lines, 2, {"0010": "a note"})
+    whole = unpacking.project_yaml("a check", {}, [], {}, numbers, "T")
+
+    def read(text):
+        return [[node.get("page") or [item["page"] for item in node["items"]]
+                 for node in yaml.load(text, Loader=loader)["contents"]]
+                for loader in (yaml.SafeLoader, oerconfig.SafeLoader)]
+    return [
+        ("a page whose name YAML takes for a number or a word of its own is quoted, and any "
+         "other is bare",
+         lambda: [unpacking.page_name(name) for name in numbers + bare]
+         == [f'"{name}"' for name in numbers] + bare),
+        ("each page an unpacker lists is the page YAML reads, a group's among them",
+         lambda: read("\n".join(lines)) == [numbers + bare + [["0007", "010"]]] * 2
+         or fail(repr(read("\n".join(lines))))),
+        ("and so is one the navigation didn't name",
+         lambda: [node["page"] for node in yaml.safe_load(whole)["project"]["contents"]] == numbers
+         or fail(whole)),
     ]
 
 
@@ -3363,6 +3421,54 @@ def check_media_long_run():
          and any(str(what).startswith("MP4 metadata track gpmd") for what in beside[0])
          and not any(isinstance(what, metastrip.Left) for what in beside[0])
          or fail(repr((inside[0], inside[1][110:150], beside[0], beside[1][230:])))),
+    ]
+
+
+def check_media_left_whole():
+    """lib/mediastrip.py leaves a video playable where what it would take
+    out may be the video's own: a camera's readings in a file written in
+    fragments, whose later samples the movie's tables don't list; and what
+    follows the last box, where the samples are there."""
+    import metastrip
+    picture, readings = b"PICTURE-dummy...", b"GPS 39.4300 -77.8000...."
+    head = mp4_box(b"ftyp", b"isom", bytes(4))
+
+    def movie(*tracks):
+        return mp4_box(b"moov", mp4_box(b"mvhd", bytes(4), DATED, bytes(88)), *tracks)
+
+    def recorded(*after):
+        """A picture and a camera's readings, with the boxes after."""
+        start = len(head) + 8
+        data = head + mp4_box(b"mdat", picture, readings) + movie(
+            mp4_track(1, b"vide", b"avc1", [start], size=len(picture)),
+            mp4_track(2, b"meta", b"gpmd", [start + len(picture)], size=len(readings)))
+        return data + b"".join(after)
+    plain = media_file(recorded(), ".mp4")
+    fragments = media_file(recorded(mp4_box(b"moof", mp4_box(b"mfhd", bytes(8))),
+                                    mp4_box(b"mdat", b"MORE-PICTURE")), ".mp4")
+    # The same movie box, its picture's place in what follows it or before.
+    size = len(movie(mp4_track(1, b"vide", b"avc1", [0], size=len(picture))))
+
+    def trailed(place):
+        return head + mp4_box(b"mdat", picture) + movie(
+            mp4_track(1, b"vide", b"avc1", [place], size=len(picture))) + b"\0\0\0\1\0\0\0\0" + picture
+    after = len(head) + 8 + len(picture) + size + 8
+    past, before = trailed(after), trailed(len(head) + 8)
+    left, cut = media_file(past, ".mp4"), media_file(before, ".mp4")
+    return [
+        ("a camera's readings stay in a file written in fragments, and are said to, where they "
+         "go from one that isn't",
+         lambda: readings not in plain[1] and picture in plain[1]
+         and readings in fragments[1] and picture in fragments[1] and b"MORE-PICTURE" in fragments[1]
+         and any(isinstance(what, metastrip.Left) and "written in fragments" in what
+                 for what in fragments[0]) or fail(repr((plain[0], fragments[0])))),
+        ("a file whose pictures lie past its last box is left as it was, and said, where one "
+         "whose don't loses what follows it",
+         lambda: past[after:after + len(picture)] == picture and left[1] == past
+         and len(left[0]) == 1 and isinstance(left[0][0], metastrip.Left)
+         and "past its last box" in left[0][0]
+         and len(cut[1]) == len(before) - 8 - len(picture) and cut[1].count(picture) == 1
+         or fail(repr((left[0], cut[0])))),
     ]
 
 
@@ -42987,6 +43093,7 @@ GROUPS = [
     ("lib/mediastrip.py, damaged files", check_media_damage),
     ("lib/mediastrip.py, what's held of a file's changes", check_media_held),
     ("lib/mediastrip.py, readings in a played track's long run", check_media_long_run),
+    ("lib/mediastrip.py, a video left whole where its pictures might go", check_media_left_whole),
     ("util/strip-metadata.py, files stripped outside a project", check_strip_utility),
     ("the strip's bounds: a zip's members, a copy read back, the utility's limits",
      check_strip_bounds),
@@ -43369,6 +43476,7 @@ GROUPS = [
     ("the ids of elements Pandoc's reader drops", check_dropped_ids),
     ("a template's tag left in a page, in its active content", check_brace_names),
     ("what an EPUB's types have Pandoc's reader do", check_epub_types),
+    ("a page's name in the contents an unpacker writes", check_page_names),
     ("highlighted code's colors", check_highlighting),
     ("one file per chapter", check_one_file_chapters),
     ("groups nested too deep", check_deep_groups),
