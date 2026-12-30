@@ -22,6 +22,12 @@ empty `<div>` before it. The file is edited as text, tag by tag: an EPUB's
 pages are not reliably well-formed and a saved web page is not reliably
 anything, and an opening tag is an opening tag in both.
 
+So is the id of an element whose tags the reader hands over as raw markup,
+which goes (html-raw.lua), or that it reads without its attributes: an
+<article>, a <footer>, a <pre>, an <hr>, a <time>. Such an id is most
+often there for a stylesheet or a script, so it's kept, on an empty anchor
+before the element, only where a link of the book's names it.
+
 One id is left where it is: the one a note reference names. The reader
 turns a footnote into a real note when it can match a reference
 (role="doc-noteref", or epub:type="noteref") to the element holding the
@@ -51,6 +57,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import html
 import re
+from urllib.parse import unquote
 
 import headercells
 
@@ -62,10 +69,31 @@ _INSIDE = re.compile(rf"<({INSIDE})\b((?:[^<>\"']|\"[^\"]*\"|'[^']*')*?)"
                      rf"{_ID}((?:[^<>\"']|\"[^\"]*\"|'[^']*')*)>", re.I)
 _BEFORE = re.compile(rf"<({BEFORE})\b((?:[^<>\"']|\"[^\"]*\"|'[^']*')*?)"
                      rf"{_ID}((?:[^<>\"']|\"[^\"]*\"|'[^']*')*)>", re.I)
+# The elements whose ids are lost whatever they hold, blocks and what
+# stands in a line of text (measured, Pandoc 3.15).
+DROPPED_BLOCKS = ("address|article|center|dir|fieldset|footer|form|hgroup|hr|menu|nav|pre|"
+                  "search")
+DROPPED_INLINES = ("acronym|bdi|bdo|big|br|button|canvas|data|font|label|map|math|meter|"
+                   "object|output|progress|ruby|strike|svg|time|wbr")
+_DROPPED = re.compile(rf"<({DROPPED_BLOCKS}|{DROPPED_INLINES})\b"
+                      rf"((?:[^<>\"']|\"[^\"]*\"|'[^']*')*?)"
+                      rf"{_ID}((?:[^<>\"']|\"[^\"]*\"|'[^']*')*)>", re.I)
 
 
 _NOTEREF = re.compile(r"<a\b[^<>]*\bnoteref\b[^<>]*>", re.I)
 _HREF = re.compile(r"""\bhref\s*=\s*["']#([^"']+)["']""", re.I)
+
+
+_FRAGMENT = re.compile(r"""\shref\s*=\s*(?:"[^"#]*#([^"]+)"|'[^'#]*#([^']+)')""", re.I)
+
+
+def linked_ids(markup):
+    """The ids a page's links name, on its own page or another."""
+    found = set()
+    for match in _FRAGMENT.finditer(markup):
+        name = html.unescape(match.group(1) or match.group(2))
+        found.update((name, unquote(name)))
+    return found
 
 
 def note_ids(markup):
@@ -78,11 +106,14 @@ def note_ids(markup):
     return found
 
 
-def repaired(markup):
+def repaired(markup, linked=()):
     """(markup, count): the page with every id the reader would lose moved
-    onto an empty span (or, for a list, a div before it)."""
+    onto an empty span (or, for a list, a div before it). linked: the ids
+    the book's other pages link to, for an element whose own goes unless a
+    link names it (DROPPED_BLOCKS, DROPPED_INLINES)."""
     count = 0
     keep = note_ids(markup)
+    named = linked_ids(markup).union(linked)
 
     def inside(match):
         nonlocal count
@@ -101,8 +132,19 @@ def repaired(markup):
         count += 1
         return f"<div id={name}></div><{tag}{lead}{rest}>"
 
+    def named_before(match):
+        nonlocal count
+        tag, lead, name, rest = match.groups()
+        ident = html.unescape(name[1:-1])
+        if ident not in named or name[1:-1] in keep:
+            return match.group(0)
+        count += 1
+        anchor = "div" if re.fullmatch(DROPPED_BLOCKS, tag, re.I) else "span"
+        return f"<{anchor} id={name}></{anchor}><{tag}{lead}{rest}>"
+
     markup = _INSIDE.sub(inside, markup)
     markup = _BEFORE.sub(before, markup)
+    markup = _DROPPED.sub(named_before, markup)
     markup = svg_pictures_shown(markup)[0]
     markup, marked = decorative_images(markup)
     markup, titled = title_block_id(markup)
@@ -441,10 +483,10 @@ def empty_headers_back(markup):
     return _EMPTY_HEADER.sub(cell, markup), count
 
 
-def repaired_copy(source, destination):
+def repaired_copy(source, destination, linked=()):
     """Write the repaired page to destination; returns how many ids moved."""
     with open(source, encoding="utf-8", errors="replace") as fh:
-        markup, count = repaired(fh.read())
+        markup, count = repaired(fh.read(), linked)
     with open(destination, "w", encoding="utf-8") as fh:
         fh.write(markup)
     return count

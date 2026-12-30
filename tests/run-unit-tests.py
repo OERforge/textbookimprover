@@ -1162,6 +1162,48 @@ def check_svg_pictures():
     ]
 
 
+def check_dropped_ids():
+    """The id of an element Pandoc's reader drops or reads without its
+    attributes (an <article>, a <pre>, a <time>), kept on an anchor before
+    the element where a link of the book's names it, and only there
+    (htmlrepair.repaired); and, where Pandoc is here, the link landing in
+    what it makes of the page."""
+    import htmlrepair
+    page = ('<p>See <a href="#n1">1</a>, <a href=\'other.html#e%201\'>2</a>, and '
+            '<a href="#c&amp;d">3</a>.</p><article class="n" id="n1"><p>A note.</p></article>'
+            '<footer id="unnamed"><p>End.</p></footer><pre id="c&amp;d">x</pre>'
+            '<p>At <time id="noon" datetime="12:00">noon</time>.</p>')
+    alone, count = htmlrepair.repaired(page)
+    linked = htmlrepair.repaired(page, {"noon"})[0]
+    noted = ('<p><a role="doc-noteref" href="#fn1">1</a></p>'
+             '<article role="doc-footnote" id="fn1"><p>A note.</p></article>')
+    started = time.process_time()
+    for opened in ("<article ", "<article id='x'", '<article "', " href='#", ' href="'):
+        htmlrepair.repaired(opened * 40000)
+    took = time.process_time() - started
+    checks = [
+        ("an id a link on the page names is on an anchor before the element, which hasn't it now",
+         lambda: '<div id="n1"></div><article class="n"><p>A note.</p></article>' in alone
+         and '<div id="c&amp;d"></div><pre>x</pre>' in alone and count == 2),
+        ("one no link names stays where it is", lambda: '<footer id="unnamed">' in alone
+         and '<time id="noon" datetime="12:00">' in alone),
+        ("unless another page's does, a span before what stands in a line",
+         lambda: '<p>At <span id="noon"></span><time datetime="12:00">noon</time>.</p>' in linked),
+        ("what a page links to is read as an address is",
+         lambda: htmlrepair.linked_ids(page) == {"n1", "e%201", "e 1", "c&d"}),
+        ("a note reference's is left on the note, by which the reader makes it one",
+         lambda: htmlrepair.repaired(noted) == (noted, 0)),
+        ("runs of forty thousand openings are read in time", lambda: took < 10),
+    ]
+    if shutil.which("pandoc"):
+        def read(markup):
+            return subprocess.run(["pandoc", "-f", "html+raw_html", "-t", "html"], input=markup,
+                                  capture_output=True, text=True, timeout=60).stdout
+        checks.append(("Pandoc's reader keeps the anchors", lambda: all(
+            ident in read(alone) for ident in ('<div id="n1">', '<div id="c&amp;d">'))))
+    return checks
+
+
 def check_header_cells():
     """An empty header cell written as a data cell (lib/headercells.py),
     as the pages, the EPUB's chapters, the presentations, and the copy of
@@ -43181,6 +43223,7 @@ GROUPS = [
     ("an empty header cell a data cell", check_header_cells),
     ("a cell and an anchor closed as they open, in an HTML copy", check_closed_tags_in_copy),
     ("an SVG that draws one picture", check_svg_pictures),
+    ("the ids of elements Pandoc's reader drops", check_dropped_ids),
     ("highlighted code's colors", check_highlighting),
     ("one file per chapter", check_one_file_chapters),
     ("groups nested too deep", check_deep_groups),

@@ -5644,6 +5644,11 @@ def display_style_said(targets):
             "their pages set them, which Pandoc's reader drops" + by + ".")
 
 
+# The ids the book's HTML pages link to, one page's or another's, which an
+# element the reader drops keeps (htmlrepair.repaired).
+HTML_LINKED = set()
+
+
 def read_html_to_json(base, docs, env, work):
     """An HTML source is read with raw_html on, which is what stops the
     reader fetching every <iframe> over the network (Readers/HTML.hs,
@@ -5658,12 +5663,15 @@ def read_html_to_json(base, docs, env, work):
     repaired_dir = os.path.join(work, "repaired-html")
     os.makedirs(repaired_dir, exist_ok=True)
     for name in docs:
+        with open(P(base).source(name), encoding="utf-8", errors="replace") as fh:
+            HTML_LINKED.update(htmlrepair.linked_ids(fh.read()))
+    for name in docs:
         stem = safe_stem(name[:-5])
         # Pandoc reads a repaired copy -- ids moved to where its reader
         # keeps them; see lib/htmlrepair.py -- run from the book's
         # directory, so the paths the page names are still the files'.
         repaired = os.path.join(repaired_dir, name)
-        moved = htmlrepair.repaired_copy(P(base).source(name), repaired)
+        moved = htmlrepair.repaired_copy(P(base).source(name), repaired, HTML_LINKED)
         if moved and TRACE:
             say(f"# {name}: {moved} id(s) moved onto anchors the reader "
                 "keeps")
@@ -6045,7 +6053,7 @@ def read_variant(base, stem, path, work, env):
         portable_media_paths(out, base, name)
     elif name.endswith(".html"):
         repaired = os.path.join(out_dir, name)
-        htmlrepair.repaired_copy(path, repaired)
+        htmlrepair.repaired_copy(path, repaired, HTML_LINKED)
         DISPLAY_STYLE_VARIANTS[path] = display_style_marked(repaired)
         run([*pandocrun.PANDOC, "-f", "html+raw_html+epub_html_exts", "-t", "json",
              repaired, "-o", out, "--lua-filter=" + HTML_RAW_FILTER,
