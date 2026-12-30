@@ -28609,6 +28609,14 @@ def check_pptx_media():
         return pptxmedia._trimmed(square)
     trims = [part(1, 3.5, 10), part(None, 3, 10), part(2, None, None), part(2, 5, None),
              part(12, None, 10), part(5, 3, 10), part(None, None, 10), part(None, 11, 10)]
+    nested = [{"t": "Str", "c": "deep"}]
+    for _level in range(20000):
+        nested = [{"t": "Emph", "c": nested}]
+    try:
+        deep = pptxmedia._text([{"t": "Quoted", "c": [{"t": "SingleQuote"}, nested]},
+                                {"t": "Space"}, {"t": "Code", "c": [["", [], []], "x"]}])
+    except RecursionError:
+        deep = "RecursionError"
     clocks = {text: pptxmedia.clock(text) for text in ("10", "1:05.5", "1:00:01", "", "1:", ":1",
                                                        "9" * 9, "1.2.3", "\u0661")}
     shutil.rmtree(top, ignore_errors=True)
@@ -28648,6 +28656,8 @@ def check_pptx_media():
          lambda: [(label, language) for label, language, _p in media["video-1"].tracks]
          == [('A "name"', "en")] and [p.split(",")[0] for p in problems]
          == ["bad.vtt", "gone.vtt", "still.bmp"] or fail(repr(problems))),
+        ("a captions file's name is read however deep its words are nested",
+         lambda: deep == "\u2018deep\u2019 x" or fail(deep[:80])),
         ("a picture is made the medium: PowerPoint's own markup for one, its description kept, "
          "its captions named, each track's id its own in the file",
          lambda: 'descr="A &gt; b" name="clip"><a:hlinkClick r:id="" action="ppaction://media"/>'

@@ -261,24 +261,29 @@ def still(kind, size, out):
 def _text(inlines):
     """A caption track's name, of its link's words, as a page's player has
     it (players.lua, by Pandoc's stringify): the words in a quotation, in
-    emphasis, or in code too, a quotation's marks with them."""
-    def said(node):
+    emphasis, or in code too, a quotation's marks with them. Walked with a
+    list of what's left to say, and not by calling itself, since a deck may
+    nest its words deeper than Python follows."""
+    said, waiting = [], [inlines]
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, str):
+            said.append(node)
+            continue
         if isinstance(node, list):
-            return "".join(said(each) for each in node)
+            waiting += reversed(node)
+            continue
         kind, content = node.get("t"), node.get("c")
-        if kind == "Str":
-            return content
         if kind == "Quoted":
             marks = "\u201c\u201d" if content[0]["t"] == "DoubleQuote" else "\u2018\u2019"
-            return marks[0] + said(content[1]) + marks[1]
-        if kind in ("Code", "Math"):
-            return content[1]
-        if kind in ("Span", "Link", "Image", "Cite"):
-            return said(content[1])
-        if kind in ("RawInline", "Note"):
-            return ""
-        return said(content) if isinstance(content, list) else " "
-    return " ".join(said(inlines).split())
+            waiting += [marks[1], content[1], marks[0]]
+        elif kind in ("Code", "Math", "Span", "Link", "Image", "Cite"):
+            waiting.append(content[1])
+        elif kind == "Str" or isinstance(content, list) and kind not in ("RawInline", "Note"):
+            waiting.append(content)
+        elif kind not in ("RawInline", "Note"):
+            said.append(" ")
+    return " ".join("".join(said).split())
 
 
 def _attribute(node, name):
