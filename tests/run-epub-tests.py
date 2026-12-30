@@ -260,8 +260,11 @@ def case_structure(work):
         {"t": "Str", "c": "Noted."},
         {"t": "Note", "c": [{"t": "Para", "c": [{"t": "Str", "c": "The note."}]}]}]})
     # And a body that opens with its own H1, emphasis and all, as a page
-    # does when the filter's promotion did not fire: the heading keeps
-    # the emphasis, and the chapter <title> must not.
+    # does when the filter's promotion did not fire, and left no title
+    # heading in its metadata: the heading keeps the emphasis, and the
+    # chapter <title> must not.
+    for name in ("title-heading", "title-id", "title-index"):
+        doc["meta"].pop(name, None)
     doc["blocks"].insert(0, {"t": "Header", "c": [
         1, ["own", [], []], [{"t": "Str", "c": "Prac"},
                              {"t": "Emph", "c": [{"t": "Str", "c": "tice"}]}]]})
@@ -311,6 +314,26 @@ def case_structure(work):
         ("the publisher is recorded",
          lambda: "<dc:publisher>OERforge</dc:publisher>" in out.opf),
     ]
+
+
+def case_two_titles(work):
+    """A page whose title heading the filter took and whose body then opens
+    with another H1, as a LaTeX chapter followed at once by its exercises'
+    \\chapter* does: the book has both, the page's first."""
+    convert(work, ["metadata", "tables"])
+    path = P(work).page("tables")
+    with open(path, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    doc["blocks"].insert(0, {"t": "Header", "c": [
+        1, ["own", [], []], [{"t": "Str", "c": "Exercises"}]]})
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh)
+    write_config(work, "    - metadata\n    - tables\n")
+    out = Built(work)
+    return [("both are in the book, the page's title first, each with its own id",
+             lambda: "title-heading" in doc["meta"] and out.nav_entries() == [
+                 (1, "1.3 Levels of Measurement"), (1, "Practice"), (1, "Exercises")]
+             and 'id="page-tables--own"' in out.body() or print(out.nav_entries(), out.stderr))]
 
 
 def case_tables_survive(work):
@@ -1327,6 +1350,7 @@ CASES = [
     ("the book's release", case_released),
     ("the table of contents read back", case_outline),
     ("tables survive assembly", case_tables_survive),
+    ("a page with two title headings", case_two_titles),
     ("accessibility claims", case_claims),
     ("contents edge cases", case_contents_edges),
     ("targets and file names", case_targets),

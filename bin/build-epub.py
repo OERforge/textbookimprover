@@ -838,15 +838,26 @@ def contents_formulas_as_text(path, texts):
 # document, the span with them, and epubcheck refuses an empty span there
 # ("Spans within nav elements must contain text", RSC-005).
 NAV_COMMA = re.compile(r'<span class="note-comma"\s*(?:/>|></span>)')
+# A picture in a heading, which the writer copies too, under the address
+# it has from a chapter's file and not from the navigation document's.
+NAV_PICTURE = re.compile(r"""<img\b(?:[^<>"']|"[^"]*"|'[^']*')*>""")
+ALT = re.compile(r'\salt="([^"]*)"')
 
 
-def nav_without_commas(path):
-    """The navigation document without the comma's spans (NAV_COMMA), where
-    it has any. Returns how many were taken out."""
+def nav_plain(path):
+    """The navigation document without the comma's spans (NAV_COMMA) and
+    with each picture's description in its place (NAV_PICTURE), where it
+    has any. Returns how many of either there were."""
     with zipfile.ZipFile(path) as archive:
         nav_name = next((n for n in archive.namelist() if n.endswith("nav.xhtml")), None)
         nav = bags.read_member(archive, nav_name).decode("utf-8") if nav_name else ""
+
+    def described(match):
+        alt = ALT.search(match.group(0))
+        return alt.group(1) if alt else ""
     new_nav, taken = NAV_COMMA.subn("", nav)
+    new_nav, pictures = NAV_PICTURE.subn(described, new_nav)
+    taken += pictures
     if not taken:
         return 0
     tmp = path + ".tmp"
@@ -1831,7 +1842,7 @@ def build(paths, name, resolved, keep, intermediates=None):
             arrange_epub_notes(out_path, assembly, numbering, placement)
         link_across_chapters(out_path)
         add_captions(out_path, paths)
-        nav_without_commas(out_path)
+        nav_plain(out_path)
         mark_divisions(out_path, assembly.divisions(), assembly.contents_id)
         # Last, as it marks the footer the notes are placed before.
         mark_page_languages(out_path, assembly, project["language"])

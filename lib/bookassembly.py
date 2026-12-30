@@ -214,12 +214,28 @@ def heading_inlines(own, title, renamed, number):
     before them in a numbered book, where a numbered heading had been the
     title's text, and a formula in it its text or its TeX; the title, as
     text, where the contents renames the page or the page has no words of
-    its own for it."""
+    its own for it, a note of its heading's still on it."""
     if renamed or own is None:
-        return inlines(title)
+        return inlines(title) + notes_in(own)
     if number:
         return inlines(number) + [{"t": "Space"}] + own
     return own
+
+
+def notes_in(node, kind="Note"):
+    """The notes in a heading's words, in order, or its pictures (kind
+    "Image")."""
+    found, waiting = [], [node]
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, dict):
+            if node.get("t") == kind:
+                found.append(node)
+            else:
+                waiting.append(node.get("c"))
+        elif isinstance(node, list):
+            waiting.extend(reversed(node))
+    return found
 
 
 def header(level, content, identifier):
@@ -320,6 +336,132 @@ def shift_headers(node, by):
 def opens_with_h1(blocks):
     return bool(blocks) and blocks[0].get("t") == "Header" \
         and blocks[0]["c"][0] == 1
+
+
+# A quotation mark or a dash as a comparison of two titles reads it, as
+# figures-and-tables.lua's folded does.
+SHAPES = str.maketrans("\u2018\u2019\u201c\u201d\u2013\u2014", "''\"\"--")
+
+
+def folded(text):
+    """A title or a heading as it's compared with another: any run of
+    white space one space, a no-break space among them, and case and the
+    shapes of its quotation marks and dashes aside."""
+    return " ".join(text.translate(SHAPES).split()).casefold()
+
+
+# A division's number, and what a heading has before the title a contents
+# list gives it: the number, a word before that ("Chapter 1. ", "Kapitel
+# II: "), and what sets them off.
+NUMBER = (r"(?:[0-9]+(?:\.[0-9]+)*|(?=[ivxlcdm])m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})"
+          r"(?:ix|iv|v?i{0,3})|[a-z])")
+BEFORE_TITLE = re.compile(rf"(?:\w+ )?{NUMBER}[.:)]?(?: ?-+)? ")
+NUMBERED = re.compile(rf"{NUMBER}[.:) ]")
+
+
+def says(heading, title):
+    """Whether a heading's words are a title's, or have no more before
+    them than the name and the number of a division, one or both of which
+    a contents list often leaves out: "Chapter 1. Introduction" for "1.
+    Introduction" or "Introduction"."""
+    heading, title = folded(heading), folded(title)
+    if not title or not heading.endswith(title):
+        return False
+    before = heading[:len(heading) - len(title)]
+    return not before or bool(BEFORE_TITLE.fullmatch(before)) \
+        or bool(NUMBERED.match(title) and re.fullmatch(r"\w+ ", before))
+
+
+def breaks_page(attr):
+    """Whether an element is the mark of where a printed page starts."""
+    pairs = {name: value.split() for name, value in attr[2]}
+    return "pagebreak" in pairs.get("epub:type", ()) or "doc-pagebreak" in pairs.get("role", ())
+
+
+def opening_heading(blocks):
+    """(list, index) of the heading a page opens with, in a box or out of
+    one, or None. An anchor before it, an empty div that an id was moved
+    to, shows nothing, and nor does an empty paragraph; and the number of
+    the printed page the heading is on isn't what the page opens with."""
+    waiting, within, index = [], blocks, 0
+    while True:
+        if index == len(within):
+            if not waiting:
+                return None
+            within, index = waiting.pop()
+            continue
+        block = within[index]
+        kind = block.get("t")
+        if kind == "Header":
+            return within, index
+        if kind == "Div" and not breaks_page(block["c"][0]):
+            waiting.append((within, index + 1))
+            within, index = block["c"][1], 0
+            continue
+        if kind != "Div" and (kind not in ("Para", "Plain") or any(
+                inline.get("t") not in ("Space", "SoftBreak", "LineBreak")
+                and not (inline.get("t") == "Span"
+                         and (not inline["c"][1] or breaks_page(inline["c"][0])))
+                for inline in block["c"])):
+            return None
+        index += 1
+
+
+def headers(node):
+    """Each heading in a page's blocks, in order."""
+    waiting = [node]
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, dict):
+            if node.get("t") == "Header":
+                yield node
+            else:
+                waiting.append(node.get("c"))
+        elif isinstance(node, list):
+            waiting.extend(reversed(node))
+
+
+def take_heading(blocks, title, any_h1=True):
+    """The heading a page opens with, taken out of its blocks as [level,
+    attributes, inlines], where it's the page's own title: a level-1
+    heading, where any_h1, or one of any level that says title, the
+    page's in the book (says). None, and nothing taken, where it isn't.
+
+    The book writes each page's title as its heading, and a page's title is
+    often a level down in it, as DocBook writes a chapter's (<h2
+    class="title">), or under a <title> that is only the book's name, as
+    many EPUBs' pages have it, so the page said it twice, the first of the
+    two often alone in a file of the EPUB. What was under the one taken
+    moves up with it, up to the next heading of its level, so no level is
+    skipped."""
+    place = opening_heading(blocks)
+    if place is None:
+        return None
+    within, index = place
+    level, _, content = within[index]["c"]
+    if not (level == 1 and any_h1) and not says(stringify(content), title):
+        return None
+    taken = within.pop(index)["c"]
+    for later in headers(blocks) if level > 1 else ():
+        if later["c"][0] <= level:
+            break
+        later["c"][0] -= level - 1
+    return taken
+
+
+def ids_in(node):
+    """Every id in a piece of a page."""
+    found, waiting = [], [node]
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, dict):
+            waiting.append(node.get("c"))
+        elif is_attr(node):
+            if node[0]:
+                found.append(node[0])
+        elif isinstance(node, list):
+            waiting.extend(node)
+    return found
 
 
 def count_images(node, found):
@@ -470,7 +612,7 @@ class Assembly:
                     self.heading_languages[ident] = language
                 self.blocks.append(header(depth, inlines(numbered_title(entry, a)), ident))
                 if opener:
-                    self.add_page(opener, None, depth, heading=False)
+                    self.add_page(opener, a, depth, heading=False, number=entry.number)
                 self.add_tree(b[1:] if opener else b, depth + 1)
             else:
                 self.add_page(a, b, depth, number=entry.number)
@@ -526,36 +668,65 @@ class Assembly:
         doc = load_page(self.base, stem)
         blocks = copy.deepcopy(doc["blocks"])
         title = title_override or page_title(doc, stem)
-        if number:
-            title = f"{number} {title}"
         prefix = page_id(stem) + "--"
         strip_comments(blocks)
         prefix_ids(blocks, prefix, self.book_pages)
-        # A page's own headings continue below its entry. The page's title
-        # heading is usually in its metadata, moved there by the filter;
-        # when the body still opens with one, that is the page's heading
-        # and it is used rather than doubled.
-        shift_headers(blocks, depth - 1)
-        if not heading:
-            pass                    # the group's heading stands for it
-        elif opens_with_h1(doc["blocks"]):
-            # The heading takes the page's id; a link to the id it had (a
-            # LaTeX chapter's \label, say) is sent to the page by finish().
-            self.alias("", blocks[0]["c"][1][0], stem)
-            blocks[0]["c"][1][0] = page_id(stem)
-            blocks[0]["c"][2] = heading_inlines(blocks[0]["c"][2], title,
-                                                title_override, number)
-        else:
-            # The page's own title heading, as it said itself ("1.1 ..."),
-            # or the title it declares, as it wrote it, a formula and all,
-            # where it had been the title's text, unless the contents
-            # renames it; its number before it.
-            own = title_heading_inlines(doc)
-            if own is None:
+        # The heading of the group the page opens, which stands for the
+        # page's own; none where the page is to have no heading at all.
+        group = self.blocks[-1] if not heading and self.blocks else None
+        if group and (group.get("t") != "Header" or group["c"][1][0] != page_id(stem)):
+            group = None
+        # The page's title heading, as it said itself ("1.1 ..."). It's in
+        # the page's metadata where it says the title the page declares,
+        # moved there by the filter; where the body still opens with one,
+        # that is the page's heading, and it's used rather than doubled: a
+        # level-1 heading that says something else is, first in the page or,
+        # after an anchor, where the contents titles the page and it's the
+        # only one. A page with none has the title it declares, as it wrote
+        # it, a formula and all, where it had been the title's text.
+        own, own_id = title_heading_inlines(doc), meta_text(doc.get("meta", {}), "title-id")
+        attributes, level = [[], []], 1
+        if own is not None:
+            prefix_ids(own, prefix, self.book_pages)
+            own_id = own_id and prefix + own_id
+        elif heading or group:
+            taken = take_heading(blocks, title, any_h1=heading and (
+                opens_with_h1(blocks) or bool(title_override)
+                and [h["c"][0] for h in headers(blocks)].count(1) == 1))
+            if taken:
+                level, (own_id, *attributes), own = taken
+            else:
                 own = declared_title_inlines(doc)
-            self.alias(prefix, meta_text(doc.get("meta", {}), "title-id"), stem)
-            blocks.insert(0, header(depth, heading_inlines(own, title, title_override, number),
-                                    page_id(stem)))
+        # The contents' title in its place, where it says something else;
+        # the page's own words otherwise, a note, a formula, or a word in
+        # italics among them, and its number before either. A heading a
+        # level down that says it after "Chapter 1." keeps that too, where
+        # an H1's words give way to the contents'.
+        words = stringify(own or [], formula_texts(doc.get("meta", {})))
+        renamed = bool(title_override) and folded(title_override) != folded(words) \
+            and not (level > 1 and says(words, title_override))
+        if number:
+            title = f"{number} {title}"
+        # A page's own headings continue below its entry.
+        shift_headers(blocks, depth - 1)
+        if heading:
+            entry = header(depth, heading_inlines(own, title, renamed, number), page_id(stem))
+            entry["c"][1][1:] = attributes
+            blocks.insert(0, entry)
+        elif group and own is not None:
+            group["c"][2] = own if not renamed and not number else group["c"][2] + notes_in(own)
+        # A picture in words that go, a chapter's title drawn, say, stands
+        # under the title that replaces them.
+        pictures = notes_in(own, "Image") if renamed or group and number else []
+        if pictures and (heading or group):
+            blocks.insert(1 if heading else 0, {"t": "Para", "c": pictures})
+        if heading or group:
+            # The heading takes the page's id; a link to the id it had (a
+            # LaTeX chapter's \label, say), or to one in words the contents
+            # replaced, is sent to the page by finish().
+            self.alias("", own_id, stem)
+            for ident in ids_in(own) if renamed else ():
+                self.alias("", ident, stem)
         count_images(blocks, self.found)
         self.depth = max(self.depth, depth)
         self.pages.append((stem, title, depth))

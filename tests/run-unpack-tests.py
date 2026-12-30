@@ -413,9 +413,10 @@ def case_contents_linked(work):
     ]
 
 
-def small_book(path, pages, entries):
+def small_book(path, pages, entries, pictures=()):
     """An EPUB of pages, {file: (title, body)} in the order they're read,
-    whose navigation has entries, [(file, title, entries under it)]."""
+    whose navigation has entries, [(file, title, entries under it)], with
+    a picture under each name of pictures."""
     def listed(entries):
         return "<ol>" + "".join(
             f'<li><a href="{name}">{title}</a>{listed(under) if under else ""}</li>'
@@ -427,7 +428,9 @@ def small_book(path, pages, entries):
            '</meta></metadata><manifest><item id="nav" href="nav.xhtml" '
            'media-type="application/xhtml+xml" properties="nav"/>' + "".join(
                f'<item id="p{n}" href="{name}" media-type="application/xhtml+xml"/>'
-               for n, name in enumerate(pages)) + "</manifest><spine>" + "".join(
+               for n, name in enumerate(pages)) + "".join(
+                   f'<item id="i{n}" href="{name}" media-type="image/png"/>'
+                   for n, name in enumerate(pictures)) + "</manifest><spine>" + "".join(
                    f'<itemref idref="p{n}"/>' for n in range(len(pages))) + "</spine></package>")
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("mimetype", "application/epub+zip", zipfile.ZIP_STORED)
@@ -440,6 +443,8 @@ def small_book(path, pages, entries):
             title="Contents", body=f'<nav epub:type="toc">{listed(entries)}</nav>'))
         for name, (title, body) in pages.items():
             z.writestr(name, XHTML.format(title=title, body=body))
+        for name in pictures:
+            z.writestr(name, ONE_PIXEL)
 
 
 def rebuilt(work, epub, targets="  epub:\n    format: epub3\n"):
@@ -561,6 +566,74 @@ def case_typed_elements(work):
         ("a web page has its notes too", lambda: all(
             f"The {n} endnote." in " ".join(page.split()) for n in ("first", "second", "third"))
          or print(page)),
+        ("epubcheck passes it", lambda: epubchecked(out) == "" or print(epubchecked(out))),
+    ]
+
+
+def case_titles_once(work):
+    """A page whose own title is a heading a level down, or under a <title>
+    that is only the book's name, or after an anchor, alone and as the page
+    that opens a group: in the EPUB its title is there once, what's under
+    it a level up, and a link to the heading's id leads to it. A heading of
+    the same words as the contents' title keeps its own, a note and a word in
+    italics among them, and "Chapter 6." before them; one that says something
+    else has the contents', with its note, and its picture after it. A
+    heading that is a picture is its description in the navigation."""
+    os.makedirs(work)
+    pages = {
+        "one.xhtml": ("The Book", '<h1 id="intro">1 Introduction</h1><p>Words.</p><h2>Aim</h2>'
+                      "<p>Words.</p>"),
+        "made.xhtml": ("The Book", '<h2 id="made">1.1 How it was made</h2><p>See '
+                       '<a href="one.xhtml#intro">one</a> and <a href="two.xhtml#two">two</a>.</p>'),
+        "two.xhtml": ("The Book", '<section epub:type="chapter" id="c2"><h2 id="two">2\u00a0Results'
+                      "</h2><p>Words.</p><h3>A part</h3><p>Words.</p><h4>A smaller</h4><p>Words.</p>"
+                      '</section>'),
+        "three.xhtml": ("3 The End", '<div id="a"/><h2 class="title">3 The End</h2><p>Words.</p>'
+                        '<h2>Beside it</h2><p>Words, and <a href="two.xhtml#c2">two</a>.</p>'),
+        "four.xhtml": ("4 Iliad", '<h1>4 <i>Iliad</i><a epub:type="noteref" href="#n">1</a></h1>'
+                       '<p>Words.</p><aside epub:type="footnote" id="n"><p>Of Troy.</p></aside>'),
+        "five.xhtml": ("The Book", '<h1><a id="v"></a>CHAPTER V. The Last<a epub:type="noteref" '
+                       'href="#n">1</a></h1><p>As in <a href="#v">this</a>.</p>'
+                       '<aside epub:type="footnote" id="n"><p>Of five.</p></aside>'),
+        "six.xhtml": ("The Book", '<div><span epub:type="pagebreak" id="p9">9</span></div>'
+                      "<h2>Chapter 6. After All</h2><p>Words.</p><h3>In it</h3><p>Words.</p>"),
+        "seven.xhtml": ("The Book", '<h1><img src="t.png" alt="7 &amp; Last"/></h1><p>Words.</p>'),
+        "eight.xhtml": ("The Book", '<h1><img src="t.png" alt=""/></h1><p>Words.</p>')}
+    entries = [("one.xhtml", "1 Introduction", [("made.xhtml", "1.1 How it was made", ())]),
+               ("two.xhtml", "2 Results", ()), ("three.xhtml", "3 The End", ()),
+               ("four.xhtml", "4 Iliad", ()), ("five.xhtml", "5 The Last", ()),
+               ("six.xhtml", "6. After All", ()), ("seven.xhtml", "7 &amp; Last", ()),
+               ("eight.xhtml", "8", ())]
+    epub = os.path.join(work, "small.epub")
+    small_book(epub, pages, entries, ("t.png",))
+    built, chapters, out = rebuilt(work, epub)
+    navigation = ""
+    for path in glob.glob(os.path.join(P(out).target_dir("epub"), "*.epub")):
+        with zipfile.ZipFile(path) as z:
+            navigation = z.read("EPUB/nav.xhtml").decode()
+    headings = [(level, " ".join(said_in(re.sub(r"<a .*?</a>", "", words))))
+                for body in chapters.values()
+                for level, words in re.findall(r"<h([1-6])\b[^>]*>(.*?)</h\1>", body, re.S)]
+    every = " ".join(chapters.values())
+    return [
+        ("each title is there once, what's under it a level below", lambda: headings == [
+            ("1", "1 Introduction"), ("2", "Aim"), ("2", "1.1 How it was made"),
+            ("1", "2 Results"), ("2", "A part"), ("3", "A smaller"), ("1", "3 The End"),
+            ("2", "Beside it"), ("1", "4 Iliad"), ("1", "5 The Last"),
+            ("1", "Chapter 6. After All"), ("2", "In it"), ("1", ""), ("1", "8")]
+         or print(headings, built.stderr[-600:])),
+        ("a link to a heading's own id, or its section's, or an anchor in it, finds it",
+         lambda: dead_links(chapters) == [] and "#page-two" in every or print(dead_links(chapters))),
+        ("a heading's own italics and note are kept, and a note where the contents rename it",
+         lambda: re.search(r"<h1>4 <em>Iliad</em><a ", every)
+         and re.search(r"<h1>5 The Last<a ", every)
+         and all(n in every for n in ("Of Troy.", "Of five.")) or print(every)),
+        ("a heading's picture stays in it, its description in the navigation, or after the words "
+         "that replace it",
+         lambda: re.search(r'<h1><img src="[^"]*" alt="7 &amp; Last"', every)
+         and re.search(r"<h1>8</h1>\s*<p><img ", every)
+         and re.search(r"<a [^>]*>7 &amp; Last</a>", navigation) and "<img" not in navigation
+         or print(every, navigation)),
         ("epubcheck passes it", lambda: epubchecked(out) == "" or print(epubchecked(out))),
     ]
 
@@ -2876,6 +2949,7 @@ CASES = [
     ("pages the navigation doesn't name", case_unnamed_pages),
     ("links to pages the EPUB doesn't hold", case_contents_linked),
     ("notes, title pages, and the rest an EPUB's types mark", case_typed_elements),
+    ("a page's title, once", case_titles_once),
     ("an older EPUB's encodings and names, and a locked one", case_older_epubs),
     ("names a program may take for its own settings", case_settings_names),
     ("names an unpacker makes itself, and a folder of pages adopted", case_names_made_here),
