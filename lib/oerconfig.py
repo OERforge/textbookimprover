@@ -238,11 +238,74 @@ def _text(loader, node):
             node.start_mark) from None
 
 
+# What YAML takes a word with no quotes for where it doesn't take it for
+# text: 0010 for eight, 1.10 for 1.1, 1:30 for ninety, and no for false.
+_NOT_WORDS = frozenset("tag:yaml.org,2002:" + kind
+                       for kind in ("int", "float", "bool", "timestamp"))
+
+
+def _word(node):
+    """A value, the text it's written as where YAML would take it for a
+    number, a day, or yes or no. Another node, not that one changed, since
+    an alias elsewhere in the file may name it for the number it is."""
+    if isinstance(node, yaml.ScalarNode) and node.tag in _NOT_WORDS:
+        return yaml.ScalarNode("tag:yaml.org,2002:str", node.value, node.start_mark,
+                               node.end_mark, node.style)
+    return node
+
+
+def _names_as_written(root):
+    """A settings file, as composed, with each page it names by the name
+    that's written there: the entries of the project's contents, and of
+    each part's, at any depth, and the pages an entry of licenses covers.
+    A page called 0010 was eight to every reader, so the book lost it, or
+    page 8 took its license, and one called 12, with no page: before it,
+    was no page at all (measured, 2026-12-30). A block that aliases name
+    in many places is gone through once."""
+    seen = set()
+
+    def once(nodes, kind):
+        for node in nodes:
+            if isinstance(node, kind) and id(node) not in seen:
+                seen.add(id(node))
+                yield node
+
+    def given(block, *names):
+        return [value for key, value in block.value
+                if isinstance(key, yaml.ScalarNode) and key.value in names]
+
+    def spell(block, *names):
+        """The words a mapping gives under these names, as written."""
+        block.value = [(key, _word(value) if isinstance(key, yaml.ScalarNode)
+                        and key.value in names else value) for key, value in block.value]
+
+    mapping, sequence = yaml.MappingNode, yaml.SequenceNode
+    blocks = [block for top in once([root], mapping)
+              for block in once(given(top, "project"), mapping)]
+    blocks += [part for block in blocks for parts in once(given(block, "parts"), mapping)
+               for part in once([value for _, value in parts.value], mapping)]
+    lists = [value for block in blocks for value in given(block, "contents")]
+    while lists:
+        for listed in once([lists.pop()], sequence):
+            listed.value = [_word(entry) for entry in listed.value]
+            for entry in once(listed.value, mapping):
+                spell(entry, "page", "name", "deck")
+                lists += given(entry, "items")
+    for block in blocks:
+        for licenses in once(given(block, "licenses"), sequence):
+            for entry in once(licenses.value, mapping):
+                spell(entry, "pages")
+                for pages in once(given(entry, "pages"), sequence):
+                    pages.value = [_word(page) for page in pages.value]
+    return root
+
+
 class SafeLoader(yaml.SafeLoader):
     """PyYAML's safe loader, a timestamp that isn't a real moment read as
-    its text (_timestamp), and a file nested deeper than MAX_NESTING, or
-    one holding half a character (_text) or a block inside itself, refused
-    as YAML that can't be read."""
+    its text (_timestamp), a page's name as the word it's written as
+    (_names_as_written), and a file nested deeper than MAX_NESTING, or one
+    holding half a character (_text) or a block inside itself, refused as
+    YAML that can't be read."""
 
     _nesting = 0
 
@@ -269,6 +332,10 @@ class SafeLoader(yaml.SafeLoader):
         finally:
             self._nesting -= 1
             self._within.pop()
+
+    def get_single_node(self):
+        # What yaml.load and yaml.compose both read a file with.
+        return _names_as_written(super().get_single_node())
 
     def construct_object(self, node, deep=False):
         # A tag written out on a value it doesn't fit (!!int abc, !!bool

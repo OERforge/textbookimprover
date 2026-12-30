@@ -1152,7 +1152,9 @@ def page_name(name):
     """A page's name as project.yaml's contents give it, quoted where YAML
     would read it as something else: 0010, an EPUB's 0010.xhtml, is eight
     to it, and 1.10 is 1.1, so a book lost its tenth chapter for want of a
-    page called 8 (measured, 2026-12-30)."""
+    page called 8 (measured, 2026-12-30). oerconfig.SafeLoader reads one
+    with no quotes as it's written too; the quotes are for any other
+    reader, an earlier release's among them."""
     return name if _BARE_NAME.match(name) else yaml_string(name)
 
 

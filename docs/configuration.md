@@ -282,7 +282,7 @@ project:
         - 1-1-definitions-of-statistics-probability-and-key-terms
 ```
 
-A title is text. One that YAML reads as a number or a date (`title: 1984`) is that number or date as text, so quote one whose zeros matter ([above](#two-yaml-traps)); `title: yes`, or a list, is refused with what to do. A page's name is text too, and one that YAML takes for a number can come out as another page's, or no page's: `0010` is 8 to it, and `1.10` is 1.1, so write `- "0010"` and `- page: "1.10"`, as the unpackers do. `contents` and `items` are lists, and anything else in their place stops the run.
+A title is text. One that YAML reads as a number or a date (`title: 1984`) is that number or date as text, so quote one whose zeros matter ([above](#two-yaml-traps)); `title: yes`, or a list, is refused with what to do. A page's name is the word you write, in quotes or not, here and in an entry of `licenses`: `- 0010`, `- page: 1.10`, and `- no` name the pages `0010`, `1.10`, and `no`, though to YAML by itself they're 8, 1.1, and false. `null` and `~` are nothing, as elsewhere, so quote a page called `null`. `contents` and `items` are lists, and anything else in their place stops the run.
 
 A page `contents` names that isn't among the part's pages is named in a warning and left out. Contents that name none of the part's pages stop the run before any target is built, since every target would hold no page of the book and its cartridge none; the message names the pages there are. A second book part with no `contents` of its own takes the project's ([Parts](layout.md#parts)), and so stops in the same way when its pages have other names.
 

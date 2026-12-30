@@ -23225,6 +23225,105 @@ def check_contents_settled():
     ]
 
 
+def check_names_as_written():
+    """A page's name in a settings file is the word that's written there
+    (oerconfig._names_as_written), in contents and in an entry of
+    licenses, whatever YAML takes it for: 0010 was page 8, or, with no
+    page: before it, no page (measured, 2026-12-30). Read so by each of
+    the loaders, and nothing else in the file is read otherwise."""
+    import time
+    import yaml
+    import bookcontents
+    import oerconfig
+    import yamlsplice
+    names = ["0010", "12", "1.10", "1_000", "0x1F", "2024-01-02", "no", "On", "1:30", ".5"]
+    listed = "[" + ", ".join(names) + "]"
+    text = f"""\
+project:
+  title: 1984
+  version: &version 2.10
+  numbering: true
+  contents:
+    - 0010
+    - page: 12
+      title: 0011
+    - title: G
+      items: [1.10, {{page: 1_000}}, {{title: H, items: [0x1F, {{page: 2024-01-02}}]}}]
+    - no
+    - page: On
+    - 1:30
+    - page: .5
+    - *version
+    - {{generate: toc, name: 007}}
+    - deck: 0012
+    - null
+  licenses:
+    - pages: 0010
+      title: 1.50
+    - pages: {listed}
+  parts:
+    2024:
+      contents: {listed}
+      licenses: [{{pages: 0010}}]
+defaults:
+  widths: {listed}
+"""
+    path = os.path.join(scratch(), "conversion.yaml")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    lenient = oerconfig.safe_load(text)
+    strict = oerconfig.load_document(path).data
+    plain = yaml.safe_load(text)
+
+    def held(data):
+        """The pages the book has, what the licenses name, and the part's."""
+        project = data["project"]
+        part = next(iter(project["parts"].values()))
+        problems = []
+        tree = bookcontents.walk_contents(project["contents"], set(names) | {"2.10", "8", "1.1"},
+                                          set(), problems)
+        return (list(bookcontents.flatten_pages(tree)), project["contents"][9]["deck"],
+                [entry["pages"] for entry in project["licenses"]],
+                part["contents"], part["licenses"], problems)
+    expected = (names + ["2.10", "007"], "0012", ["0010", names], names, [{"pages": "0010"}],
+                ["contents entry is not a page or a group: None"])
+    # Written back with another setting changed, and with its contents.
+    spliced = yamlsplice.edit(text, [(("project", "title"), "T")])
+    listed_again = yamlsplice.edit(text, [(("project", "contents"), names)])
+    # One entry of many settings, listed as many times over by an alias.
+    word = yaml.ScalarNode("tag:yaml.org,2002:int", "0010")
+    entry = yaml.MappingNode("tag:yaml.org,2002:map", [
+        (yaml.ScalarNode("tag:yaml.org,2002:str", f"k{n}"), word) for n in range(20000)])
+    many = yaml.SequenceNode("tag:yaml.org,2002:seq", [entry] * 20000)
+    root = many
+    for key in ("contents", "project"):
+        root = yaml.MappingNode("tag:yaml.org,2002:map", [
+            (yaml.ScalarNode("tag:yaml.org,2002:str", key), root)])
+    started = time.process_time()
+    oerconfig._names_as_written(root)
+    took = time.process_time() - started
+    return [
+        ("a page's name YAML takes for a number, a day, or a yes or no is the word written, in "
+         "contents at any depth, a part's, and licenses, and null is nothing",
+         lambda: held(lenient) == expected or fail(repr(held(lenient)))),
+        ("a run's own reading of the settings has the same names",
+         lambda: held(strict) == expected or fail(repr(held(strict)))),
+        ("and nothing else in the file is read so, a number an alias lists as a page among them",
+         lambda: lenient["defaults"] == plain["defaults"]
+         and [lenient["project"][k] for k in ("title", "version", "numbering")]
+         == [1984, 2.1, True] and lenient["project"]["licenses"][0]["title"] == 1.5
+         or fail(repr(lenient))),
+        ("a proposal that changes another setting leaves the names as they're written, and one "
+         "that writes contents reads back as them",
+         lambda: "    - 0010\n    - page: 12\n" in spliced
+         and held(oerconfig.safe_load(spliced)) == expected
+         and oerconfig.safe_load(listed_again)["project"]["contents"] == names
+         or fail(spliced + listed_again)),
+        ("an entry of twenty thousand settings, listed twenty thousand times, is read in time",
+         lambda: took < 5 or fail(f"{took:.1f} s")),
+    ]
+
+
 def check_unknown_encoding():
     """XML that names an encoding Python doesn't know, which ElementTree
     raises LookupError for, not its own error: read past where a Word
@@ -43304,6 +43403,7 @@ GROUPS = [
     ("a settings file that isn't UTF-8, or holds half a character", check_unread_settings),
     ("a string written into a settings file", check_settings_written),
     ("contents of a shape nothing can walk, and titles that are numbers", check_contents_settled),
+    ("a page's name in the settings, as it's written", check_names_as_written),
     ("pages of one name told apart, and a name too long cut", check_names_told_apart),
     ("what the tools on their own say of a file they can't read", check_unread_by_tools),
     ("what the output check and the audit say of what they can't take", check_output_given),
