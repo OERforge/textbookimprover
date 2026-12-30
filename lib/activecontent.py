@@ -64,6 +64,8 @@ a picture, or a zip's member, and a zip's members counted.
 
 import contextlib
 import functools
+import io
+import mmap
 import os
 import posixpath
 import re
@@ -494,7 +496,11 @@ def pdf(path, local_links=False):
                                         and obj.objgen == root.objgen, local_links, counted, files)
         except _Nested:
             found.add(PDF_UNREAD)
-        if _given_up(doc, begins):
+        said = _said(doc)
+        left, unread = _left_out(path, doc, local_links)
+        if left:
+            found.add(PDF_LEFT_OUT, ", ".join(left))
+        if unread or _given_up(said) or _otherwise(said, begins):
             found.add(PDF_UNREAD)
     return found.rows()
 
@@ -521,6 +527,11 @@ PDF_BEGINS = b"%PDF-"
 # of the table a byte off, pypdf read the object the row was meant for,
 # a script on opening in it, and qpdf a later one of its number.
 REBUILT = re.compile(r"Attempting to reconstruct cross-reference table")
+# What qpdf says where a dictionary gives one key twice: it takes the last
+# and says so, and pypdf takes the first, so "/S /JavaScript ... /S /GoTo"
+# in an action was a script to the one and a page to go to for the other
+# (measured, 2026-12-30).
+TWICE = re.compile(r"dictionary has duplicated key")
 
 
 class _Nested(Exception):
@@ -565,15 +576,150 @@ def _begins(given):
         return handle.read(len(PDF_BEGINS))
 
 
-def _given_up(doc, begins):
-    """Whether what qpdf read of doc, whose objects have all been asked
-    for, isn't all that a reader may: an object read as nothing for its
-    size (GIVEN_UP), or the file read otherwise than its bytes say, by a
-    table of qpdf's own making (REBUILT) or from a header that isn't the
-    file's first bytes (begins against PDF_BEGINS)."""
-    said = [str(warning) for warning in doc.get_warnings()]
-    return begins != PDF_BEGINS or any(GIVEN_UP.search(one) or REBUILT.search(one)
-                                       for one in said)
+def _said(doc):
+    """What qpdf said of doc as it read it, whose objects have all been
+    asked for. Asked once: qpdf gives its warnings and forgets them."""
+    return [str(warning) for warning in doc.get_warnings()]
+
+
+def _given_up(said):
+    """Whether qpdf read less of a PDF than the file holds, by what it
+    said: an object read as nothing for its size (GIVEN_UP)."""
+    return any(GIVEN_UP.search(one) for one in said)
+
+
+def _otherwise(said, begins):
+    """How qpdf read a PDF otherwise than its bytes say, or "": from a
+    header that isn't the file's first bytes (begins against PDF_BEGINS),
+    by a table of its own making (REBUILT, in what it said), or with the
+    second of a key's two values (TWICE). What it read is whole; another
+    reader may read something else."""
+    if begins != PDF_BEGINS:
+        return "bytes before its header"
+    if any(REBUILT.search(one) for one in said):
+        return "a table of objects that couldn't be followed"
+    if any(TWICE.search(one) for one in said):
+        return "a dictionary that gives one key twice"
+    return ""
+
+
+# An object's header, "4 0 obj", wherever it stands in a PDF's bytes: what
+# a reader that looks through the file for an object goes by. pypdf looks
+# so for any object its table doesn't give it.
+_OBJECT_AT = re.compile(rb"(?<![0-9])([0-9]{1,20})[\x00\t\n\x0b\x0c\r ]+([0-9]{1,10})"
+                        rb"[\x00\t\n\x0b\x0c\r ]+obj")
+# Where a stream's dictionary ends and its bytes begin.
+_STREAM_AT = re.compile(rb">>[\x00\t\n\x0b\x0c\r ]*stream(?=[\r\n])")
+# What's read of the objects a PDF's table leaves out: how many, how much
+# of each, and how much in all. A file saved over and over after pages
+# were taken out of it has some thousands, a few hundred bytes each but
+# for their streams, which aren't read.
+LEFT_OUT_MOST = 100000
+LEFT_OUT_EACH = 1024 * 1024
+LEFT_OUT_BYTES = 64 * 1024 * 1024
+PDF_LEFT_OUT = "what can run in an object the PDF's table of objects leaves out"
+PDF_AGAIN = "a PDF written again as it was read"
+
+
+@contextlib.contextmanager
+def _bytes_of(given):
+    """A PDF's bytes, to look through: given is its bytes, its name, or a
+    file object, which is left where it was. A file on disk is mapped,
+    not read in."""
+    if isinstance(given, (bytes, bytearray, memoryview)):
+        yield given
+        return
+    with contextlib.ExitStack() as opened:
+        handle = given if hasattr(given, "read") else opened.enter_context(open(given, "rb"))
+        try:
+            mapped = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+        except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+            at = handle.tell()
+            try:
+                handle.seek(0)
+                yield handle.read()
+            finally:
+                handle.seek(at)
+            return
+        with mapped:
+            yield mapped
+
+
+def _left_out(given, doc, local_links):
+    """(what, unread): what can run in the objects doc's table leaves out,
+    as findings, and whether one of them couldn't be read. qpdf reads an
+    object its table marks free, gives no address, or doesn't list as
+    nothing at all; pypdf looks through the file for its header and reads
+    what follows, so a reference to object 4, with "4 0 obj" somewhere in
+    the bytes, is a script on opening to the one and nothing to the other
+    (measured, 2026-12-30). Each such object, by its number and
+    generation, is read here as qpdf reads an object, from a PDF made of
+    them alone with a table that names each, the first of a number under
+    that number as pypdf takes it and any other under a number of its
+    own, and asked what any other object is asked (_pdf_dictionary). A
+    stream is read as its dictionary. One that can't be read, an object
+    stream, whose objects aren't looked at, and more of them than
+    LEFT_OUT_MOST or LEFT_OUT_BYTES are a PDF that wasn't read whole."""
+    import pikepdf
+    live = {obj.objgen for obj in doc.objects if obj is not None}
+    found = _Finding()
+    with _bytes_of(given) as data:
+        taken, size, last = [], 0, None
+        for header in _OBJECT_AT.finditer(data):
+            if last is not None:
+                taken.append(last + (header.start(),))
+                last = None
+            number, generation = int(header.group(1)), int(header.group(2))
+            if (number, generation) in live:
+                continue
+            if number > 2000000000 or generation > 65535 or len(taken) >= LEFT_OUT_MOST:
+                return found, True
+            last = (number, generation, header.end())
+        if last is not None:
+            taken.append(last + (len(data),))
+        if not taken:
+            return found, False
+        scratch, rows, used = [b"%PDF-1.7\n"], [], set()
+        at, spare = len(scratch[0]), max(number for number, _, _, _ in taken) + 1
+        for number, generation, begins, ends in taken:
+            body = bytes(data[begins:min(ends, begins + LEFT_OUT_EACH)])
+            stream = _STREAM_AT.search(body)
+            if stream:
+                body = body[:stream.start() + 2]
+            size += len(body)
+            if size > LEFT_OUT_BYTES:
+                return found, True
+            if (number, generation) in used:
+                number, generation, spare = spare, 0, spare + 1
+            used.add((number, generation))
+            text = b"%d %d obj\n%s\nendobj\n" % (number, generation, body)
+            rows.append((number, b"%d 1\n%010d %05d n \n" % (number, at, generation)))
+            scratch.append(text)
+            at += len(text)
+    for number, body in ((spare, b"<< /Type /Catalog /Pages %d 0 R >>" % (spare + 1)),
+                         (spare + 1, b"<< /Type /Pages /Kids [] /Count 0 >>")):
+        text = b"%d 0 obj\n%s\nendobj\n" % (number, body)
+        rows.append((number, b"%d 1\n%010d 00000 n \n" % (number, at)))
+        scratch.append(text)
+        at += len(text)
+    scratch.append(b"xref\n0 1\n0000000000 65535 f \n" + b"".join(row for _, row in sorted(rows))
+                   + b"trailer\n<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n"
+                   % (spare + 2, spare, at))
+    files, unread = _Files(), False
+    try:
+        with pikepdf.open(io.BytesIO(b"".join(scratch))) as left:
+            for obj in left.objects:
+                if obj is None:             # written as nothing: null
+                    continue
+                if isinstance(obj, pikepdf.Dictionary) and str(obj.get("/Type", "")) == "/ObjStm":
+                    unread = True
+                for here in _nested(obj):
+                    if isinstance(here, pikepdf.Dictionary):
+                        _pdf_dictionary(here, found, False, local_links, set(), files)
+            unread = unread or bool(left.get_warnings())
+    except (pikepdf.PdfError, _Nested):
+        unread = True
+    return found, unread
 
 
 class _Files:
@@ -2465,8 +2611,18 @@ def strip_pdf_bytes(data):
                     _cut_array(here, kept)
         except _Nested:
             return data, [], PDF_UNREAD
-        if _given_up(doc, data[:len(PDF_BEGINS)]):
+        said = _said(doc)
+        if _given_up(said):
             return data, [], PDF_UNREAD
+        # What another reader may read otherwise isn't in what's written
+        # again: qpdf writes what it read, by one table, from the header.
+        left, unread = _left_out(data, doc, False)
+        if left:
+            found.add(PDF_LEFT_OUT, ", ".join(left))
+        why = _otherwise(said, data[:len(PDF_BEGINS)]) or (
+            "an object its table leaves out that couldn't be read" if unread else "")
+        if why:
+            found.add(PDF_AGAIN, why)
         rows = [(what, count, example) for _, what, count, example in found.rows()]
         if all(what in NOTICES for what, _, _ in rows):
             # Nothing taken out, so nothing written again.
