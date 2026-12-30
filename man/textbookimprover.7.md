@@ -93,6 +93,10 @@ A file a program reads may come from anyone. A run starts Pandoc, LuaLaTeX, and 
 
   `bin/read-conversion-config.py`: write a sample of every conversion setting.
 
+- [**textbookimprover-remediate-epub**(1)](textbookimprover-remediate-epub.1.md)
+
+  `bin/remediate-epub.py`: unpack an EPUB, remediate it, and give it back.
+
 - [**textbookimprover-split-pages**(1)](textbookimprover-split-pages.1.md)
 
   `bin/split-pages.py`: cut filtered intermediates into one page for each heading.
@@ -130,6 +134,10 @@ A file a program reads may come from anyone. A run starts Pandoc, LuaLaTeX, and 
   `bin/validate-manifest.py`: check a Common Cartridge manifest.
 
 ## Utilities
+
+- [**textbookimprover-build-calibre-plugin**(1)](textbookimprover-build-calibre-plugin.1.md)
+
+  `util/build-calibre-plugin.py`: write the Calibre plug-in as the zip Calibre loads.
 
 - [**textbookimprover-check-inputs**(1)](textbookimprover-check-inputs.1.md)
 

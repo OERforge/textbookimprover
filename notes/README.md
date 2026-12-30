@@ -8,6 +8,7 @@ Reference notes behind TextbookImprover: what the software it's built on does, w
 - [LATEX-NOTES.md](LATEX-NOTES.md): what LaTeX's tagging code, its packages, LuaTeX, and the fonts do, the TeX distributions, and the other programs in a PDF's build (latexmk, Ghostscript, poppler, pypdf, pikepdf).
 - [OFFICE-NOTES.md](OFFICE-NOTES.md): what Word, PowerPoint, Excel, LibreOffice, and Keynote do, and what their file formats hold.
 - [WEB-NOTES.md](WEB-NOTES.md): browsers and Chromium under Playwright, MathJax, reveal.js, web archives and saved pages, and publishers' sites.
+- [CALIBRE-NOTES.md](CALIBRE-NOTES.md): what Calibre does with a plug-in and the programs it starts, the EPUBs it makes, and the way to WSL from Windows.
 - [LMS-NOTES.md](LMS-NOTES.md): Common Cartridge, and what a learning management system does with a package on import.
 - [ACCESSIBILITY-NOTES.md](ACCESSIBILITY-NOTES.md): what WCAG, PDF/UA, and WTPDF say, what screen readers say of the output, and what the checkers report and miss.
 - [CNX-NOTES.md](CNX-NOTES.md): OpenStax's CNXML sources and how the unpacker reads them.

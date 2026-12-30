@@ -1,0 +1,112 @@
+# Remediating an EPUB from Calibre
+
+The Calibre plug-in puts TextbookImprover behind a button in [Calibre](https://calibre-ebook.com/)'s library. It takes a book's EPUB, has TextbookImprover write in what a screen reader or a reading system needs and the book already says, asks you what only a person can answer (what a picture shows, which cells of a table are its headers), and puts the remediated EPUB in the library, with the one it was made from beside it.
+
+The plug-in holds none of TextbookImprover, which has to be [installed](installation.md) on the same computer: on Windows in WSL, and elsewhere as it is.
+
+## What you get
+
+**A copy of the publisher's EPUB**, unless you ask for the other. The book is the publisher's own, with its styles, fonts, page numbers, and narration, and every page nobody decided anything about is the same to the byte. What's written into the pages is what you decide, and three things the book says somewhere else already: each page's language, a title for a page that has none, and the book's title as the cover's description. The package document gets the accessibility metadata that stores and libraries show, made from a count of what's in the book, where the publisher gives none. It never says that the book meets a standard, since nobody has evaluated that. [The publisher's EPUB, remediated](epub-input.md#the-publishers-epub-remediated) has the details.
+
+**The book rebuilt**, if you choose that: its text, pictures, formulas, and notes in TextbookImprover's own markup and styles, as [the EPUB it makes of any book](epub.md). The publisher's styles, fonts, and narration are left behind. It's for a book whose own markup is past mending.
+
+Neither one is a certificate. Whether each description is a good one, and whether the headings match the book, is for a person to judge.
+
+## Setting it up
+
+1. Install TextbookImprover, with Pandoc, Python, and PyYAML, as [Installation](installation.md) has it, and epubcheck if you can, which checks the book before and after. Where that page has you put `export T=...` in your shell's startup file, do: it's how the plug-in finds TextbookImprover without being told.
+2. Make the plug-in's zip, in TextbookImprover's folder. On Windows, this is in the Ubuntu terminal, and the zip is then in your Windows Downloads folder with `/mnt/c/Users/you/Downloads` for the folder:
+
+   ```bash
+   python3 $T/util/build-calibre-plugin.py -o ~/Downloads
+   ```
+
+3. In Calibre, open **Preferences**, then **Plugins**, and **Load plugin from file**, and choose `textbookimprover-calibre-0.1.0.zip`. Calibre warns that a plug-in can be a security risk, as it does for any it didn't come with. Let it put the button on the main toolbar, and restart Calibre.
+4. Choose **Settings…** from the arrow beside the **Remediate EPUB** button, and press **Check the set-up**. It says which version of TextbookImprover, Pandoc, and Python it found, or what's missing.
+
+The plug-in needs Calibre 6.0 or later. It has been tried in Calibre 6.0, 7.0, and 9.21 on Linux. **It hasn't been tried on Windows or macOS**, though it was written for them: the way through WSL is made as WSL's own source has it, and checked with a stand-in for `wsl.exe`. Calibre from Flathub runs in a sandbox of its own and can't start a program outside it, so there it won't work; Calibre's own installer for Linux has no such limit.
+
+### The settings
+
+- **WSL distribution** (on Windows): which Linux to look in, where you have more than one.
+- **TextbookImprover's folder**: the one that holds its `bin` and `lib`, named as Linux names it (`~/tools/textbookimprover`). Left empty, it's `$T`.
+- **Books' projects**: where each book's project is kept, `~/epub-projects` unless you say otherwise ([below](#where-the-work-is-kept)).
+- **Your name or initials**: kept beside each answer you give, with the day, in the `Reviewed` column of the book's [sidecars](sidecars.md).
+- **Give back**: the copy, or the book rebuilt, when you press the button itself. The menu beside it has both.
+- **Keep the EPUB as it was**: as the book's `ORIGINAL_EPUB`, where Calibre keeps an original of its own. One that's there already is left alone.
+- **Take scripts and other active content out**: what `convert.py --active-content strip` does. A book you don't know the source of is better without them; a quiz that needs one stops working.
+- **Convert in TextbookImprover's sandbox**: on, unless this computer can't have one. Turn it off only for books you trust ([The sandbox](layout.md#the-sandbox)).
+
+## Using it
+
+Select a book, or several, and press **Remediate EPUB**. Each is one of Calibre's jobs, which you can watch, or stop, from **Jobs** at the bottom right. A long book takes a few minutes the first time.
+
+When a job is done, Calibre says what changed, what a check found in the book before and finds now, and how much is left for you to decide. Nothing in the library has changed yet:
+
+- **Decide what's left…** opens a window with the book's pictures, tables, and links that need a person. When you're done, the book is remediated again with your answers.
+- **Yes** puts the remediated EPUB in the library in place of the one there.
+- **No** leaves the library as it is. What you've answered is kept all the same.
+- **View log** lists every page changed, every statement written in the metadata, and what the check found.
+
+In the window, choose an entry in the list and answer beside it. **Ctrl+Enter** goes to the next one with no answer. You don't have to do them all: what you leave is left as it is in the book, and asked about the next time.
+
+- **Pictures** that have no description, or one that says nothing of them (`IMG_2041`, a file's name), and videos and sounds that have none. Write what the picture shows a reader at that place in the book, or mark it decorative, or say that what it says now is right.
+- **Tables** whose header cells the book doesn't mark. TextbookImprover makes a guess at each and says why; take it, change it, or take every guess at once. A table with no caption can be given a line that says what it shows.
+- **Links** whose text is a web address, which a screen reader reads out a letter at a time. Give the words to show instead.
+
+Remediate the same book again whenever you like: with the remediated EPUB in the library, the plug-in goes on from the original it was made from, with every answer you've given. That's also how to turn a copy into the book rebuilt, or the other way around. An EPUB you've changed since, in Calibre's editor or with **Polish books**, is a new one to the plug-in, and gets a project of its own: what you decided before is in the file already.
+
+## Where the work is kept
+
+Each book has a project in `~/epub-projects`, a folder named after the book and the start of its EPUB's digest. It holds the original EPUB, your answers in `sidecars/book/`, the reports, and the last EPUB made. It's [an ordinary project](layout.md): open it, work on its sidecars in a spreadsheet, set a page's language in `languages.csv`, or change `conversion.yaml`, and press the button again. Delete the folder when you're done with a book. On Windows, File Explorer reaches it at `\\wsl$\Ubuntu\home\you\epub-projects`.
+
+The plug-in sends the EPUB to TextbookImprover and gets the new one back through the program's own input and output, so neither has to read the other's folders, and nothing goes over the network. TextbookImprover converts it in its sandbox, since a book may be anyone's ([The sandbox](layout.md#the-sandbox)), and draws the book's SVG pictures for the window in one too, so that Calibre reads none of them; without bubblewrap and `rsvg-convert`, the window says that such a picture can't be shown. A book a store has locked with DRM can't be read, and is refused.
+
+## When something's wrong
+
+| What Calibre says | What to do |
+|---|---|
+| The shell has no `T` | Give TextbookImprover's folder in the settings, or set `T` in `~/.bashrc` (`~/.zshrc` on macOS) as [Installation](installation.md) has it. |
+| There's no `bin/remediate-epub.py` in the folder | The folder isn't TextbookImprover's, or holds a version older than the plug-in. |
+| PyYAML isn't installed, or Pandoc isn't on the path | The plug-in runs TextbookImprover with what a new terminal has. An environment you activate by hand isn't active there, so install what's missing for the `python3` it names, as [Installation](installation.md#requirements) has it. |
+| TextbookImprover wasn't there after 90 seconds | Something in your shell's startup files is waiting for an answer. Open a terminal and see what it asks. |
+| There's no sandbox | Install bubblewrap ([The sandbox](installation.md#recommended-bubblewrap-for-the-sandbox)), or turn the sandbox off for a book you trust. |
+| Another run is going in this project | The same book is being converted somewhere else. Wait for that to end. |
+| Media references could not be resolved | A page shows a picture the EPUB hasn't got, so the book can't be rebuilt. Ask for the copy, which is given back without it, or put the picture in with Calibre's editor. |
+| Files aren't what their names say | A picture in the EPUB is empty, or is a web page or something else under a picture's name, and nothing opens it. Take it out, or put the right one in, with Calibre's editor. |
+
+Anything else is in the job's own details, and the job can be run by hand, with the same result, by [`remediate-epub.py`](epub-input.md#in-one-step).
+
+## A front end of your own
+
+The plug-in talks with `bin/remediate-epub.py --front-end`, and another program can too. It starts the program, waits for its first line, and writes a request: one line of JSON, and then, where the request gives a file's size, the file in base64, in lines of at most 65,536 characters. The program answers in lines of JSON, each beginning with `{"textbookimprover": 1, "event": `. A line that doesn't is something else's, a shell's greeting say. Keep the program's input open until it's done: closing it stops the work and everything the program started.
+
+The request is the front end's own. `sandbox` and `active_content` decide how far a book is trusted, as `convert.py`'s options do, so a program that takes books or answers from other people sets those two itself and never passes on what someone sent.
+
+```json
+{"textbookimprover": 1, "do": "remediate", "title": "A Small Economics Book", "size": 12460, "sha256": "a8db...", "form": "copy", "by": "RS", "answers": {"pictures": [{"key": "images/curve.png", "alt": "Demand slopes down"}]}}
+```
+
+| In a request | What it is |
+|---|---|
+| `do` | `remediate`, or `hello`, which only asks what's installed |
+| `title` | The book's, which names its project |
+| `size`, `sha256` | The EPUB's, in bytes, and its digest. One that differs from what's sent is refused |
+| `form` | `copy` or `rebuilt` |
+| `answers` | What a person decided: `pictures` (`key`, `alt`, which may be `[decorative]`, or blank to keep what's there), `tables` (`key` and `headers`, one of `first-row`, `first-column`, `both`, `none`, and `layout`; `caption_key` and `caption`), and `links` (`url`, `replacement`, `title`) |
+| `by` | Who answered |
+| `active_content` | `allow`, `strip`, or `refuse`, as [`convert.py --active-content`](layout.md#the-presets) has it |
+| `sandbox` | `true`, or `false` to go without one |
+
+| An event | What it says |
+|---|---|
+| `ready` | The program is there, and its `version` |
+| `setup` | For `hello`: what's installed, and what's missing (`problems`) |
+| `step`, `said` | What it's doing now, and each line a program of TextbookImprover's prints |
+| `changed` | Each page and statement a copy changed, as `epub-copy.csv` has them |
+| `checked` | What the output check found in the EPUB `before` and `after`, which is `null` where the check didn't finish |
+| `asked` | What's left to decide, with what it takes to decide it: a picture's file and the words around it, and its `kind`, since a `video` and an `audio` need a description too; a table's first rows, the guess at its headers and why. A picture that can't be shown from the EPUB you sent has `drawn`, in base64: an SVG's as a PNG, drawn in a sandbox, and one the EPUB holds in a page itself, or under another name, as it is |
+| `book`, `data` | The remediated EPUB's size and digest, and then the file, in base64 |
+| `done`, `failed` | The last: the project's folder, or why there's no EPUB |
+
+What an event says of a book is the book's own text, and a book may be anyone's. Show it as plain text, never as markup, and draw none of its SVGs yourself.

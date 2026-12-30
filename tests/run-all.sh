@@ -84,7 +84,8 @@
 #   run-audit-tests.py     the audit, and convert.py --check-only.
 #   run-convert-tests.py   convert.py, every source and target.
 #   run-epub-tests.py      build-epub.py: the book's shape and claims.
-#   run-remediate-tests.py  an EPUB given back remediated.
+#   run-remediate-tests.py  an EPUB given back remediated, and the talk
+#                          with a front end, the Calibre plug-in's end too.
 #   run-latex-tests.py     LaTeX as a source, and the copies and PDFs
 #                          made from it; its drawings and builds need a
 #                          TeX with the packages its books load (skipped

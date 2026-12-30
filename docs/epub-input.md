@@ -57,6 +57,20 @@ A page that couldn't be written back, one whose letters can't be read or that wo
 
 An EPUB 2 works as well, except that its metadata takes another form and its pages get no ARIA attributes. In the 18 IDPF samples tried (2026-12-29), and one EPUB that Calibre made, epubcheck 5.4 found nothing in any copy that it hadn't found in the original.
 
+### In one step
+
+`remediate-epub.py` unpacks the EPUB into a project of its own and gives back the copy, or, with `--form rebuilt`, the book rebuilt, its cover the publisher's:
+
+```bash
+python3 $T/bin/remediate-epub.py book.epub -o book-remediated.epub
+```
+
+The project is in `~/epub-projects` (`--projects` names another folder), named after the EPUB. What's left to decide is in its reports. Fill in its sidecars, and run the same command again: it goes on with the project the EPUB has, even when what you give it is the remediated copy. The [Calibre plug-in](calibre.md) does the same from Calibre's library, and asks you the questions in a window.
+
+Publishers' books have faults that stop a run of your own, for you to mend, and here they're a stranger's. So the project's settings have [`media.fix_names`](conversion-settings.md) on, and a picture named as another kind than it is, or in another case than its file, is read as its file, and named in the copy as the publisher named it. A picture or a sound that's on a server is left there: the EPUB made names it as the one given does, and nothing fetches it.
+
+An EPUB may be anyone's, so if you add a PDF to the project, it's built with the book's LaTeX held to harmless commands ([`--trust-latex onlysafe`](layout.md#how-far-a-books-latex-is-trusted)). Run `convert.py` on the project yourself to trust it further.
+
 ## A book that is one file
 
 Two of the three EPUBs the unpacker was built against hold the whole book in one content document (a content document is one of the XHTML files an EPUB keeps its text in). `contents` then names one page, and that's right: set `pages.split_level` in `conversion.yaml` and the declared page stands for its pieces, grouped under it in reading order exactly as the guess would arrange them. (That holds for any declared page the split cuts, not only one from an EPUB; `contents` that already names the pieces is left as declared.) Links into the file from the book's other pages, its own contents page included, follow their targets to the pieces they moved to.

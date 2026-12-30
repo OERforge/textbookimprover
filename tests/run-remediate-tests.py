@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-run-remediate-tests.py -- check an EPUB given back remediated.
+run-remediate-tests.py -- check an EPUB given back remediated, and the talk
+with a front end that asks for it.
 
     python3 tests/run-remediate-tests.py                  # run every case
     python3 tests/run-remediate-tests.py --case "an EPUB 2"   # or one, by its label
@@ -21,7 +22,12 @@ meets a standard, nor over what the publisher claims.
 
 What a run leaves to decide is read with what's needed to decide it, and an
 answer goes into the sidecar in place of the row that had its key, all the
-rest of the file as it was.
+rest of the file as it was. A front end's request is taken as anybody's: a
+size, a digest, or an answer that isn't right is refused, and closing the
+program's input stops whatever it had running.
+
+The Calibre plug-in's own modules that need neither Calibre nor Qt are
+checked here too, each holding its end of the talk with the program itself.
 
 Copyright 2026 Robert Szarka
 
@@ -39,8 +45,11 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import base64
 import csv
 import gc
+import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -49,6 +58,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 import zlib
@@ -61,15 +71,29 @@ os.environ.pop("PANDOC_DATA_DIRS", None)
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin")
+PLUGIN = os.path.join(ROOT, "plugins", "calibre")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
 import decisions  # noqa: E402
 import epubremediate  # noqa: E402
 import epubsource  # noqa: E402
+import frontend  # noqa: E402
 import parallel  # noqa: E402
 import projectpaths  # noqa: E402
+import sandbox  # noqa: E402
 import tablecensus  # noqa: E402
 from checkprint import RAISED, print, why  # noqa: A004,E402
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+talk = load(os.path.join(PLUGIN, "talk.py"), "talk")
+book = load(os.path.join(PLUGIN, "book.py"), "book")
 
 
 def fail(said):
@@ -848,6 +872,454 @@ def case_sidecar_kept(work):
            and any("windows-1252" in name for name in os.listdir(folder)) or fail(repr(rows)))
 
 
+# --------------------------------------------------------------------------
+# the talk
+# --------------------------------------------------------------------------
+
+PROGRAM = os.path.join(BIN, "remediate-epub.py")
+
+
+def held(work, request, epub_path=None, into=None, before="", stop=None, heard=None, **options):
+    """What the plug-in's end makes of a request, the program started by a
+    shell that says something of its own first."""
+    line = (before + "\n" if before else "") + " ".join(
+        ["exec", *(f"'{one}'" for one in (sys.executable, PROGRAM)), "--front-end", "--projects",
+         f"'{os.path.join(work, 'projects')}'"])
+    stopped = threading.Event()
+    one = talk.Talk(["/bin/bash", "-c", line], heard, stopped, **options)
+    if stop:
+        threading.Timer(stop, stopped.set).start()
+    return one.hold(request, epub_path, into), one
+
+
+def failed(call):
+    """The words a talk fails with."""
+    try:
+        call()
+    except talk.Failed as why_not:
+        return str(why_not)
+    return fail("it was held")
+
+
+def case_talk(work):
+    """A book sent, remediated, and given back, twice, both ends of the talk
+    the ones that are used."""
+    upstream = epub(os.path.join(work, "upstream.epub"), {
+        "a.xhtml": page('<h1>A</h1><p><img src="a.png"/></p>', tag="")}, files={"a.png": GRAY})
+    ready, one = held(work, {"do": "hello"}, before="echo 'Welcome!'; echo '{\"no\": 1}'; echo '{'")
+    yield ("a shell's own words are passed over, and the set-up is told", lambda: ready["setup"][
+        "projects"] == os.path.join(work, "projects") and ready["setup"]["pandoc"]
+        and one.greeting == ["Welcome!", '{"no": 1}', "{"] or fail(repr((ready, one.greeting))))
+    request = {"do": "remediate", "title": "Caf\u00e9 <b>&</b> /../x", "by": "RS"}
+    made, steps = os.path.join(work, "made.epub"), []
+    said, one = held(work, request, upstream, made,
+                     heard=lambda event, text: steps.append((event, text)))
+    now = members(made)
+    folder = said["done"]["project"]
+    yield ("the EPUB comes back whole, with what changed, what the check found before and after, "
+           "and what's left", lambda: b'lang="en"' in now["OPS/a.xhtml"]
+           and [one_["file"] for one_ in said["asked"]["pictures"]] == ["a.png"]
+           and ["OPS/a.xhtml", "page-changed", "its language"] in said["changed"]["rows"]
+           and {"no-lang", "image-without-alt"} <= {f["check"] for f in said["checked"]["before"]}
+           and "no-lang" not in {f["check"] for f in said["checked"]["after"]}
+           or fail(repr(said)))
+    yield ("its project is named by the title's plain words and the file's digest, and the steps "
+           "are told as they come",
+           lambda: re.fullmatch(r"cafe-b-b-x-[0-9a-f]{8}", os.path.basename(folder))
+           and [text for event, text in steps if event == "step"][0] == "Unpacking the book"
+           and any(event == "said" for event, _text in steps) or fail(repr((folder, steps[:3]))))
+    with open(os.path.join(folder, "output", "ti-build.yaml"), encoding="utf-8") as fh:
+        record = fh.read()
+    yield ("and the book is a stranger's, so LaTeX in it is held to what does no harm",
+           lambda: '"trust level": "onlysafe"' in record or fail(record[:900]))
+    second = os.path.join(work, "second.epub")
+    again, _one = held(work, dict(request, title="Another name", answers={
+        "pictures": [{"key": "a.png", "alt": "A dot"}]}), made, second)
+    yield ("the copy, sent again with an answer, goes on from the EPUB it was made from",
+           lambda: again["done"]["project"] == folder and not again["asked"]["pictures"]
+           and b'alt="A dot"' in members(second)["OPS/a.xhtml"]
+           and os.listdir(os.path.join(work, "projects")) == [os.path.basename(folder)]
+           or fail(repr(again)))
+    rebuilt = os.path.join(work, "rebuilt.epub")
+    held(work, dict(request, form="rebuilt"), upstream, rebuilt)
+    yield ("the book rebuilt has the answer too, in TextbookImprover's own markup",
+           lambda: 'alt="A dot"' in members(rebuilt)["EPUB/text/ch001.xhtml"].decode()
+           or fail(repr(list(members(rebuilt)))))
+    with open(os.path.join(folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+    yield ("settings a person has edited are theirs: a form they give no target for is said",
+           lambda: "none of its targets has format: source" in failed(
+               lambda: held(work, request, upstream, made)))
+
+
+def case_drawn(work):
+    """A picture a person's asked about that a front end can't show from the
+    EPUB, sent to it: an SVG drawn, and one the EPUB has under no name, or
+    under another kind's."""
+    def svg(inside):
+        return (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+                f'width="40" height="20">{inside}</svg>').encode()
+    # Ten in each of ten, eight deep: a drawing that never ends.
+    layers = "".join(f'<g id="l{n}">' + f'<use xlink:href="#l{n - 1}"/>' * 10 + "</g>"
+                     for n in range(1, 9))
+    square = svg('<rect width="40" height="20" fill="blue"/>')
+    pictures = {"plain.svg": svg('<rect width="40" height="20" fill="red"/>'), "named.png": square,
+                "endless.svg": svg(f'<defs><rect id="l0" width="1" height="1"/>{layers}</defs>'
+                                   '<use xlink:href="#l8"/>'), "gray.png": GRAY, "gray.jpg": GRAY,
+                "torn.svg": b"<svg xmlns='http://www.w3.org/2000/svg'><rect"}
+    inside = [f"data:image/{kind};base64,{base64.b64encode(data).decode()}"
+              for kind, data in (("svg+xml", square), ("png", GRAY))]
+    upstream = epub(os.path.join(work, "drawings.epub"), {"a.xhtml": page(
+        "<h1>A</h1>" + "".join(f'<p><img src="{name}"/></p>' for name in [*pictures, *inside]))},
+        files=pictures)
+    began = time.monotonic()
+    said, _one = held(work, {"do": "remediate", "title": "Drawings"}, upstream,
+                      os.path.join(work, "made.epub"))
+    took = time.monotonic() - began
+    asked = {one["file"] or one["key"]: one for one in said["asked"]["pictures"]}
+    # Each known by the name its kind has, but for the two in the page.
+    expected = {"plain.svg", "named.svg", "endless.svg", "gray.png", "torn.svg", *inside}
+    window = book.Pictures(upstream)
+    shown = {name: book.raster(window.shown(one) or b"") for name, one in asked.items()}
+    drawn = {name: base64.b64decode(one["drawn"]) for name, one in asked.items() if "drawn" in one}
+    if sandbox.apart_kind()[0] is None or not shutil.which("rsvg-convert"):
+        print("  skip  bubblewrap or rsvg-convert isn't here, so no SVG is drawn")
+        yield ("and none is sent", lambda: not any("svg" in name for name in drawn))
+    else:
+        yield ("an SVG comes as a PNG, one under another kind's name and one in the page's own "
+               "markup among them, and a torn one doesn't",
+               lambda: {name: data[:4] for name, data in drawn.items() if name != "endless.svg"}
+               == dict.fromkeys(["plain.svg", "named.svg", *inside], b"\x89PNG")
+               and set(asked) == expected or fail(repr((sorted(asked), sorted(drawn)))))
+        yield ("one that would take for ever takes no longer than one may",
+               lambda: took < 90 or fail(f"{took:.0f} s"))
+        yield ("and the plug-in has a picture of a kind it draws itself for each",
+               lambda: [shown[name] for name in ("plain.svg", "named.svg", inside[0])] == ["PNG"] * 3)
+    yield ("a picture that's no SVG is sent only where the EPUB has it under no name",
+           lambda: "gray.png" not in drawn and drawn[inside[1]] == GRAY
+           and shown["gray.png"] == shown[inside[1]] == "PNG")
+    yield ("and the plug-in draws none that isn't one of the four kinds, whatever it's called",
+           lambda: shown["torn.svg"] is None and book.raster(square) is None
+           and book.raster(b"") is None and book.raster(b"RIFF1234WEBPVP8 ") == "WEBP"
+           and window.shown({"file": "gray.png", "drawn": "?"}) == GRAY)
+
+
+def case_slips(work):
+    """A book with the faults that publishers' have: a picture named as
+    another kind, in another case than its file, or with a backslash; one
+    that's on a server, or isn't there; and a video and a sound, which are
+    described as a picture is."""
+    jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+    body = ('<h1>A</h1><p><img src="photo.png"/> <img src="Fig.PNG"/> <img src="art\\gray.png"/></p>'
+            '<p><img src="https://example.org/far.png"/></p>'
+            '<div><video controls="controls"><source src="dot.mp4" type="video/mp4"/></video></div>'
+            '<p><audio src="talk.mp3" controls="controls"/></p>')
+    files = {"photo.png": jpeg, "fig.png": GRAY, "art/gray.png": GRAY,
+             "dot.mp4": b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom", "talk.mp3": b"ID3\x04\x00\x00\x00\x00\x00\x00"}
+    upstream = epub(os.path.join(work, "slips.epub"), {"a.xhtml": page(body)}, files=files)
+    request = {"do": "remediate", "title": "Slips"}
+    said, _one = held(work, request, upstream, os.path.join(work, "made.epub"))
+    asked = said["asked"]["pictures"]
+    yield ("a copy of it is made, and each is asked about as what it is",
+           lambda: [(one["file"], one["kind"]) for one in asked] == [
+               ("photo.jpg", "picture"), ("fig.png", "picture"), ("art/gray.png", "picture"),
+               ("https://example.org/far.png", "picture"), ("dot.mp4", "video"),
+               ("talk.mp3", "audio")] or fail(repr(asked)))
+    yield ("the plug-in says so, and where one is that it doesn't show",
+           lambda: book.left(said["asked"]) == "4 pictures, 1 video, and 1 sound"
+           and [book.unseen(one, False).split(".")[0] for one in asked[3:]] == [
+               "This picture isn't in the EPUB", "Open the book to play this video",
+               "Open the book to play this sound"])
+    answers = {"pictures": [{"key": one["key"], "alt": f"Number {n}"}
+                            for n, one in enumerate(asked)]}
+    again, _one = held(work, dict(request, answers=answers), upstream,
+                       os.path.join(work, "again.epub"))
+    wanted = body
+    for old, new in (('photo.png"/>', 'photo.png" alt="Number 0" />'),
+                     ('Fig.PNG"/>', 'Fig.PNG" alt="Number 1" />'),
+                     ('gray.png"/>', 'gray.png" alt="Number 2" />'),
+                     ('far.png"/>', 'far.png" alt="Number 3" />'),
+                     ('<video controls="controls">', '<video controls="controls" aria-label="Number 4">'),
+                     ('mp3" controls="controls"/>', 'mp3" controls="controls" aria-label="Number 5"/>')):
+        wanted = wanted.replace(old, new)
+    yield ("what a person says of each is written where the publisher named it, in the "
+           "publisher's own words, and nothing's left to decide",
+           lambda: members(os.path.join(work, "again.epub"))["OPS/a.xhtml"].decode()
+           == page(wanted) and again["asked"]["pictures"] == []
+           or fail(members(os.path.join(work, "again.epub"))["OPS/a.xhtml"].decode()))
+    held(work, dict(request, form="rebuilt"), upstream, os.path.join(work, "rebuilt.epub"))
+    yield ("and the book rebuilt from it has them too",
+           lambda: all(f'"Number {n}"' in b"".join(
+               members(os.path.join(work, "rebuilt.epub")).values()).decode("utf-8", "replace")
+               for n in range(3)))
+    lacking = epub(os.path.join(work, "lacking.epub"), {"a.xhtml": page(
+        '<h1>A</h1><p><img src="gone.png" alt="A map"/></p>')})
+    said, one = held(work, dict(request, title="Lacking"), lacking, os.path.join(work, "copy.epub"))
+    yield ("a picture that isn't there isn't there in the copy either, and that's said",
+           lambda: members(os.path.join(work, "copy.epub"))["OPS/a.xhtml"]
+           == members(lacking)["OPS/a.xhtml"]
+           and any("could not be resolved" in line and "gone.png" in line for line in one.lines)
+           or fail(repr(one.lines)))
+    yield ("a book can't be rebuilt without it, and why is all that's said",
+           lambda: failed(lambda: held(work, dict(request, title="Lacking", form="rebuilt"), lacking,
+                                       os.path.join(work, "none.epub"))).split("\n")[-4:-2]
+           == ["UNRESOLVED: a.json references missing gone.png.",
+               "Stopping: 1 media reference(s) could not be resolved."])
+
+
+def case_stopped(work):
+    """A job stopped, and what was running with it."""
+    upstream = epub(os.path.join(work, "upstream.epub"), {
+        f"p{n}.xhtml": page(f"<h1>{n}</h1><p>Words.</p>") for n in range(40)})
+    began = time.monotonic()
+    reached = threading.Event()
+
+    def stop():
+        try:
+            held(work, {"do": "remediate", "title": "Stopped"}, upstream,
+                 os.path.join(work, "made.epub"), stop=2.5,
+                 heard=lambda event, text: reached.set())
+        except talk.Stopped:
+            return time.monotonic() - began
+        return fail("it ended by itself")
+    took = stop()
+    time.sleep(0.5)
+    running = quiet(["ps", "-eo", "args"]).stdout
+    yield ("closing the program's input ends it and all it started, in good time",
+           lambda: reached.is_set() and took < 2.5 + frontend.GRACE
+           and os.path.join(work, "projects") not in running or fail(repr((took, running))))
+
+
+def case_not_taken(work):
+    """A request that isn't right, written by hand."""
+    upstream = epub(os.path.join(work, "upstream.epub"), {"a.xhtml": page("<h1>A</h1>")})
+    data = open(upstream, "rb").read()
+    right = {"textbookimprover": 1, "do": "remediate", "title": "A", "size": len(data),
+             "sha256": hashlib.sha256(data).hexdigest()}
+    body = base64.b64encode(data) + b"\n"
+    # A temporary folder of its own: another case may be at work in the usual one.
+    scratch = os.path.join(work, "tmp")
+    os.mkdir(scratch)
+
+    def answered(first, rest=b""):
+        """The last event a request gets, its input held open till then."""
+        process = subprocess.Popen(
+            [sys.executable, PROGRAM, "--front-end", "--projects", os.path.join(work, "projects")],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=dict(os.environ, TMPDIR=scratch))
+        try:
+            process.stdin.write((first if isinstance(first, bytes) else json.dumps(first).encode())
+                                + b"\n" + rest)
+            process.stdin.flush()
+            last = None
+            for line in process.stdout:
+                last = json.loads(line)
+            return last
+        finally:
+            process.stdin.close()
+            process.stdout.close()
+            process.wait(60)
+
+    def refused(words, first, rest=b""):
+        last = answered(first, rest)
+        return last["event"] == "failed" and words in last["why"] or fail(repr(last))
+    yield ("a line that isn't JSON, one that's another's, and another protocol's",
+           lambda: refused("isn't a line of JSON", b"GET / HTTP/1.1")
+           and refused("isn't one of a front end's", {"do": "hello"})
+           and refused("one of the two is older", dict(right, textbookimprover=2)))
+    yield ("a size that isn't one, a file shorter, longer, or other than it's said to be, and one "
+           "that isn't base64",
+           lambda: all(refused("size", dict(right, size=size)) for size in (-1, 0, True, "9", 2 ** 60))
+           and refused("ends before its end", right, base64.b64encode(data[:-3]) + b"\n\n")
+           and refused("longer than its size", dict(right, size=len(data) - 3), body)
+           and refused("digest", dict(right, sha256="0" * 64), body)
+           and refused("base64", right, b"not this!\n"))
+    yield ("a line of JSON nested past what a reader goes to",
+           lambda: refused("isn't a line of JSON", b"[" * 200000))
+    yield ("a form, an option, a title, or answers there's no such thing as",
+           lambda: refused("form", dict(right, form="other"), body)
+           and refused("active_content", dict(right, active_content="yes"), body)
+           and refused("sandbox", dict(right, sandbox="no"), body)
+           and refused("title", dict(right, title=["A"]), body)
+           and refused("answers", dict(right, answers=["x"]), body)
+           and refused("answers", dict(right, answers={"pictures": "x"}), body))
+    yield ("and nothing is left behind by any of them",
+           lambda: not os.path.exists(os.path.join(work, "projects")) and not os.listdir(scratch)
+           or fail("something is"))
+
+
+def case_plugin(work):
+    """The plug-in's own modules, away from Calibre."""
+    def started(folder, projects="", distribution="", windows=False, shell="/bin/bash"):
+        return talk.command(folder, projects, distribution, windows,
+                            {"SHELL": shell, "SystemRoot": r"D:\Win"})
+    yield ("TextbookImprover is started by the person's own shell, as a terminal starts one, its "
+           "folder quoted, or found by $T",
+           lambda: started("/opt/it's here/") == [
+               "/bin/bash", "-lic", "exec python3 '/opt/it'\"'\"'s here'/bin/remediate-epub.py "
+               "--front-end"]
+           and started("", "~/my books", shell="/usr/bin/zsh") == [
+               "/usr/bin/zsh", "-lic", 'exec python3 "${T:?}"/bin/remediate-epub.py --front-end '
+               "--projects ~/'my books'"]
+           and started("~/ti", shell="/usr/bin/fish")[0] == "/bin/bash"
+           or fail(repr((started("/opt/it's here/"), started("", "~/my books")))))
+    yield ("and on Windows by the one in WSL, in the distribution that's chosen",
+           lambda: started("~/ti", "", "Ubuntu-24.04", True)[1:] == [
+               "-d", "Ubuntu-24.04", "--exec", "bash", "-lic",
+               "exec python3 ~/ti/bin/remediate-epub.py --front-end"]
+           and "wsl.exe" in started("~/ti", "", "", True)[0]
+           and started("~/ti", "", "", True)[1] == "--exec")
+    shell = quiet(["/bin/bash", "-c", "T='/x y'; printf '%s|' " + " ".join(
+        talk.quoted(one) for one in ("", "~/a b", "/c'd; rm -rf /", "$T", "$(date)"))],
+        env={"HOME": "/home/me"}).stdout
+    yield ("a folder's name is only ever a name to the shell",
+           lambda: shell == "/x y|/home/me/a b|/c'd; rm -rf |/x y|$(date)|" or fail(shell))
+    listing = "Ubuntu\r\ndocker-desktop\r\ndocker-desktop-data\r\nDebian\r\n"
+
+    def lists(data, code=0):
+        return talk.distributions(lambda *_a, **_k: subprocess.CompletedProcess([], code, data, b""))
+    yield ("WSL's distributions are read in UTF-8 and in the UTF-16 an older one writes",
+           lambda: lists(listing.encode()) == lists(listing.encode("utf-16-le")) == ["Ubuntu",
+                                                                                    "Debian"]
+           and lists(b"No such thing", 1) == [])
+    # A stand-in for wsl.exe, which runs what follows --exec.
+    door = os.path.join(work, "wsl")
+    with open(door, "w", encoding="utf-8") as fh:
+        fh.write('#!/bin/bash\nwhile [ "$1" != --exec ]; do shift; done; shift\necho "$@" > "'
+                 + os.path.join(work, "asked") + '"\nexec "$@"\n')
+    os.chmod(door, 0o755)
+    arguments = [door, *started(ROOT, os.path.join(work, "projects"), "Ubuntu", True)[1:]]
+    said = talk.Talk(arguments, environment=dict(os.environ, HOME=work)).hold({"do": "hello"})
+    yield ("the whole line survives the way through WSL's door", lambda: said["setup"]["projects"]
+           == os.path.join(work, "projects") or fail(repr(said)))
+    empty = {"PATH": os.environ["PATH"], "HOME": work}
+    yield ("a folder that isn't TextbookImprover's, a T that isn't set, a shell with no Python, "
+           "and a program that can't be started each say so",
+           lambda: "There's no bin/remediate-epub.py" in failed(
+               lambda: talk.Talk(["/bin/bash", "-c", talk.shell_line("/nowhere", "")],
+                                 environment=empty).hold({"do": "hello"}))
+           and "the shell has no T" in failed(
+               lambda: talk.Talk(["/bin/bash", "-c", talk.shell_line("", "")],
+                                 environment=empty).hold({"do": "hello"}))
+           and "couldn't be started" in failed(
+               lambda: talk.Talk(["/bin/bash", "-c", "exec nosuchthing"],
+                                 environment=empty).hold({"do": "hello"}))
+           and "can't be started" in failed(
+               lambda: talk.Talk(["/no/such/door"]).hold({"do": "hello"})))
+    broken = ("import sys\nprint('{\"textbookimprover\": 1, \"event\": \"ready\"}', flush=True)\n"
+              "sys.stdin.readline()\nprint('{\"textbookimprover\": 1, \"event\": \"book\", "
+              "\"size\": 3, \"sha256\": \"0\"}')\nprint('{\"textbookimprover\": 1, \"event\": "
+              "\"data\", \"data\": \"YWI=\"}')\nprint('{\"textbookimprover\": 1, \"event\": "
+              "\"done\"}')\n")
+    yield ("a book that comes back in part isn't taken for whole", lambda: "didn't come back whole"
+           in failed(lambda: talk.Talk([sys.executable, "-c", broken]).hold(
+               {"do": "remediate"}, None, os.path.join(work, "part.epub"))))
+    deaf = ("import time\nprint('{\"textbookimprover\": 1, \"event\": \"ready\"}', flush=True)\n"
+            "time.sleep(60)\n")
+    large = os.path.join(work, "large")
+    with open(large, "wb") as fh:
+        fh.write(b"x" * 2 ** 20)
+
+    def ended():
+        """Whether a job is over soon after it's stopped, its program one
+        that reads nothing, with a book waiting to be read."""
+        stop, began, patience = threading.Event(), time.monotonic(), talk.LEFT
+        threading.Timer(1, stop.set).start()
+        talk.LEFT = 1
+        try:
+            talk.Talk([sys.executable, "-c", deaf], None, stop).hold(
+                {"do": "remediate"}, large, os.path.join(work, "none.epub"))
+        except talk.Stopped:
+            return time.monotonic() - began < 20
+        finally:
+            talk.LEFT = patience
+        return False
+    yield ("a program that has stopped reading doesn't outlive the job it's stopped with", ended)
+    began = time.monotonic()
+    why_not = failed(lambda: talk.Talk(["/bin/bash", "-c", "sleep 15 & echo Hello; exec true"]).hold(
+        {"do": "hello"}))
+    yield ("and one that's gone is known to be, whatever a shell's files left running",
+           lambda: "couldn't be started" in why_not and "Hello" in why_not
+           and time.monotonic() - began < 12 or fail(why_not))
+    asked = {"pictures": [{"cover": True}, {}], "tables": [], "links": [{}, {}],
+             "more": {"links": 3}}
+    yield ("what's left is said in words, a cover that has a name aside",
+           lambda: book.left(asked) == "1 picture and 5 links"
+           and book.left({"pictures": [{"cover": True}]}) == "" and book.left({}) == ""
+           or fail(book.left(asked)))
+    yield ("and what came of it, a check that didn't finish never taken for one that found nothing",
+           lambda: book.summary({"changed": {"rows": [["a", "page-changed", "x"]] * 2}, "checked": {
+               "before": [{"severity": "error"}, {"severity": "note"}], "after": []}})
+           == "2 pages changed. A check found 2 things wrong or doubtful in the book as it was "
+              "(1 error), and nothing in it now."
+           and "didn't finish" in book.summary({"checked": {"before": [], "after": None}})
+           and book.summary({}) == "" or fail(book.summary({"checked": {"before": [], "after": None}})))
+    path = epub(os.path.join(work, "pictures.epub"), {"a.xhtml": page("<h1>A</h1>")},
+                files={"a b.png": GRAY})
+    pictures = book.Pictures(path)
+    yield ("a picture is found by the path TextbookImprover has it under, and one that isn't "
+           "there, or isn't in the book, isn't", lambda: pictures.data("a b.png") == GRAY
+           and pictures.data("../OPS/a b.png") == GRAY and pictures.data("no.png") is None
+           and pictures.data("../../etc/passwd") is None
+           and book.Pictures(__file__).data("a b.png") is None)
+    markup = '<b>&</b>\n"x"'
+    yield ("a book's words are never markup in Calibre's windows, nor its report anything else",
+           lambda: talk.as_html(markup) == "&lt;b&gt;&amp;&lt;/b&gt;<br>&quot;x&quot;"
+           and "<b>" in book.report(markup, {"changed": {"rows": [["a", "page-changed", "x"]]}}, []))
+    builder = load(os.path.join(ROOT, "util", "build-calibre-plugin.py"), "builder")
+    zips = [os.path.join(work, f"{n}.zip") for n in "ab"]
+    for one in zips:
+        builder.build(one)
+    names = zipfile.ZipFile(zips[0]).namelist()
+    yield ("the zip Calibre loads has what it looks for, no more, and is the same each time",
+           lambda: {"__init__.py", "plugin-import-name-textbookimprover.txt", "action.py", "talk.py",
+                    "images/icon.png", "LICENSE"} <= set(names)
+           and not [name for name in names if "__pycache__" in name or name.endswith(".svg")]
+           and open(zips[0], "rb").read() == open(zips[1], "rb").read() or fail(repr(names)))
+
+
+def case_by_hand(work):
+    """The program as a person runs it."""
+    upstream = epub(os.path.join(work, "A Book.epub"), {
+        "a.xhtml": page('<h1>A</h1><p><img src="a.png"/></p>', tag="")}, files={"a.png": GRAY},
+        properties={"a.png": "cover-image"})
+
+    def run(*arguments):
+        return quiet([sys.executable, PROGRAM, *arguments, "--projects",
+                      os.path.join(work, "projects")])
+    out = os.path.join(work, "out.epub")
+    done = run(upstream, "-o", out)
+    projects = os.listdir(os.path.join(work, "projects"))
+    yield ("it says where the EPUB is and where the answers go, and writes it where it's asked to",
+           lambda: done.returncode == 0 and len(projects) == 1 and projects[0].startswith("a-book-")
+           and "Left to decide" not in done.stdout and "sidecars" in done.stdout
+           and b'alt="A Book"' in members(out)["OPS/a.xhtml"] or fail(done.stdout + done.stderr))
+    again = run(upstream, "--form", "rebuilt", "-o", out)
+    settings = open(os.path.join(work, "projects", projects[0], "conversion.yaml"),
+                    encoding="utf-8").read()
+    yield ("rebuilt, in the same project, its cover the cover",
+           lambda: again.returncode == 0 and 'image: "src/book/a.png"' in settings
+           and "EPUB/text/cover.xhtml" in members(out) or fail(again.stdout + again.stderr))
+    numbered = epub(os.path.join(work, "Numbered.epub"), {
+        "0001.xhtml": page('<p><img src="a.png"/></p>'), "0010.xhtml": page("<h1>Ten</h1>")},
+        files={"a.png": GRAY}, properties={"a.png": "cover-image"})
+    with_cover = run(numbered, "--form", "rebuilt", "-o", out)
+    now = members(out)
+    yield ("a page that only shows the cover isn't in it twice, whatever its name, and no other "
+           "page is left out",
+           lambda: with_cover.returncode == 0 and "EPUB/text/cover.xhtml" in now
+           and [name for name in now if name.startswith("EPUB/text/ch")] == ["EPUB/text/ch001.xhtml"]
+           and b"Ten" in now["EPUB/text/ch001.xhtml"]
+           or fail(repr(list(now)) + with_cover.stdout + with_cover.stderr))
+    projects = sorted(os.listdir(os.path.join(work, "projects")))
+    none, no_epub = run(os.path.join(work, "none.epub")), run(__file__)
+    yield ("a file that isn't there, and one that isn't an EPUB, are said, with no project made",
+           lambda: none.returncode and "no such file" in none.stderr and no_epub.returncode
+           and "isn't a zip" in no_epub.stdout + no_epub.stderr
+           and sorted(os.listdir(os.path.join(work, "projects"))) == projects
+           or fail(none.stderr + no_epub.stdout + no_epub.stderr))
+
+
 CASES = [
     ("an EPUB given back with everything there is to decide in it decided", case_copy),
     ("what the package document says of the copy", case_claims),
@@ -860,11 +1332,20 @@ CASES = [
     ("what a run leaves to decide", case_asked),
     ("a page of thousands of things to decide", case_asked_of_many),
     ("a sidecar a spreadsheet has saved", case_sidecar_kept),
+    ("a book sent, remediated, and given back, twice", case_talk),
+    ("a picture a front end can't show, sent to it", case_drawn),
+    ("a book with the faults that publishers' have", case_slips),
+    ("a job stopped, and what was running with it", case_stopped),
+    ("a request that isn't right", case_not_taken),
+    ("the plug-in's own modules, away from Calibre", case_plugin),
+    ("the program as a person runs it", case_by_hand),
 ]
 
 
 # Started first, so that none is waited on alone at the end.
-SLOW = {"an EPUB given back with everything there is to decide in it decided"}
+SLOW = {"an EPUB given back with everything there is to decide in it decided",
+        "a book sent, remediated, and given back, twice",
+        "a book with the faults that publishers' have", "the program as a person runs it"}
 
 
 def run_cases(cases):
@@ -899,7 +1380,7 @@ def main():
                  "does.")
     failed, ran = parallel.suite(
         __file__, CASES, run_cases,
-        "Check an EPUB given back remediated.", first=SLOW)
+        "Check an EPUB given back remediated, and the talk with a front end.", first=SLOW)
     print(f"\n{failed} check(s) failed across {ran} case(s)" if failed
           else "\nall checks of the remediated EPUB passed")
     return 1 if failed else 0

@@ -1,0 +1,37 @@
+# Calibre notes
+
+What Calibre does with a plug-in, a book's formats, and the programs it starts, and what `wsl.exe` does on the way from Calibre on Windows to TextbookImprover in WSL. Read in Calibre's source at 9.21.0 and in [WSL's](https://github.com/microsoft/WSL) at `0629695` (2026-12-24) unless an entry says otherwise, and measured in Calibre 9.21 on Linux, under a display of its own (2026-12-29).
+
+## Plug-ins
+
+**A plug-in of more than one file imports its own modules as `calibre_plugins.<name>`**, the name being the one an empty file at the zip's top gives, `plugin-import-name-<name>.txt` ([Calibre's manual](https://manual.calibre-ebook.com/creating_plugins.html)). The class Calibre finds in `__init__.py` names the one that adds to the window as a string, `actual_plugin`, so that Calibre's command-line tools read the plug-in without Qt.
+
+**A job in a thread is told to stop by an event, and what its function raises after that is a traceback of Calibre's own.** `ThreadedJob.kill` sets the event, marks the job killed, and drops the job's log at once, and the function goes on till it looks at the event. Where it then raises, `start_work` writes the exception to a log that's gone: `AttributeError: 'NoneType' object has no attribute 'exception'` on the console (measured). So the plug-in's returns. The callback is called either way, so it looks at `killed` first.
+
+**What a job reports, and Calibre's question when it's done, is read as markup.** The text given `proceed_question`, `error_dialog`, and `info_dialog` goes into a `QLabel` that takes HTML, and the log into a viewer that does. A title with `<img src=...>` in it is a picture there, so the plug-in escapes everything that isn't its own words (`talk.as_html`), and its own window's labels are set to plain text.
+
+**`save_original_format` writes over an `ORIGINAL_EPUB` that's there** (`db/cache.py`). Polishing a book with Calibre's own tool does that each time it's asked to keep the original. The plug-in saves one only where the book has none, since the second time around the EPUB in the library is one TextbookImprover made.
+
+**Calibre's Qt draws an SVG given it as a picture, in Calibre's own process** (`QImage.fromData`, which goes by the bytes; 6.0 and 9.21, measured 2026-12-30), and an SVG from a stranger's book is markup for a renderer to read with everything of the person's in reach. Given the kind to read, Qt makes nothing of any other. So the plug-in names one of four, PNG, JPEG, GIF, and WebP, by the picture's first bytes (`book.raster`), and an SVG comes to it as a PNG, drawn by `rsvg-convert` in a sandbox of its own (`Job.draw` in `bin/remediate-epub.py`).
+
+**Calibre sets variables for its own libraries that another program would take for its own**: `LD_LIBRARY_PATH` and `OPENSSL_MODULES` in its Linux build, and others on Windows and macOS (`constants.sanitize_env_vars_in`). `calibre.gui2.sanitize_env_vars` takes them out for as long as it's held, and is there in 6.0 and 7.0 too (tried).
+
+**The plug-in runs whole in Calibre 6.0, 7.0, and 9.21**: loaded with `calibre-customize -a`, a book remediated from the button, its questions answered, and the EPUB put in the library (measured with a script that works the window, `calibre-debug -e`).
+
+## The EPUBs it makes
+
+**A cover is an SVG that frames the picture**, in a page of its own, `titlepage.xhtml`, with `width="100%"` and `height="100%"`, and nothing names the picture: no `alt`, no `<title>`. `htmlrepair.svg_pictures` finds one.
+
+**A chapter over 260 KB is cut into several files**, `<name>_split_000.html` and on, and the contents name the first alone ([PANDOC-NOTES](PANDOC-NOTES.md) has what that did to a book's order; `unpacking.place_unnamed`).
+
+## Through WSL
+
+**After `--exec`, `wsl.exe` splits the rest of its command line as Windows' C programs do and hands Linux the pieces**, with no shell (`CommandLineToArgvW`, `WslClient.cpp`). Without it, the rest goes whole to the person's shell as `$SHELL -c`. Python's `subprocess` quotes a list of arguments by the same rules, so a list reaches Linux as it was given. Read, not tried: there's no Windows where this was written.
+
+**`wsl.exe`'s own messages are in UTF-16 unless `WSL_UTF8` is `1`** in its environment (`WslClient.cpp`), so what it says of a distribution that isn't there reads as every other byte a NUL. The plug-in sets it, and reads both (`talk.readable`).
+
+**Ending `wsl.exe` isn't taken to end what it started.** The plug-in ends the work by closing the program's input, which reaches the program wherever it is, and `remediate-epub.py` ends what it started itself (`frontend.attend`).
+
+**A program's output needn't end with it, nor its input close when it's asked to** (measured, 2026-12-29). Something a shell's startup file left running in the background can hold the output open for as long as it lives. And a write to a program that has stopped reading holds the pipe, so closing the pipe from another thread waits for the write, which waits for the program. A job stopped then hung until the program ended by itself. The plug-in reads, writes, and closes each in a thread of its own, and goes by whether the program has ended (`talk.Talk`).
+
+**An interactive shell with no terminal says so twice** (`bash: cannot set terminal process group`, `bash: no job control in this shell`) and goes on. One is started all the same, since Ubuntu's `~/.bashrc` returns at its first lines in any other, before the variables a person has added. In a session of its own, it can't reach for the terminal Calibre was started from, which would stop it.
