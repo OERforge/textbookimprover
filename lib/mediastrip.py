@@ -597,12 +597,15 @@ class Movie:
                             for run in self.samples(track))
             runs = {number: self.samples(track) for number, (track, _said) in dropped.items()}
             begins, reach = [run[0] for run in media], [run[0] for run in others]
+            # How far the runs to each one reach: a long one may hold the
+            # next, which would hide it from a look at the nearest alone.
+            ends = list(itertools.accumulate((run[1] for run in others), max))
             for start, stop in itertools.chain.from_iterable(runs.values()):
                 inside = bisect.bisect_right(begins, start) - 1
                 if inside < 0 or stop > media[inside][1]:
                     raise Unread("its samples lie outside the file's media")
                 near = bisect.bisect_left(reach, stop) - 1
-                if near >= 0 and others[near][1] > start:
+                if near >= 0 and ends[near] > start:
                     raise Unread("its samples lie over another track's")
         except Unread as why:
             for _track, said in dropped.values():

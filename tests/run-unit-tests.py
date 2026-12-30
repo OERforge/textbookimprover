@@ -2961,6 +2961,41 @@ def check_media_damage():
     ]
 
 
+def check_media_long_run():
+    """lib/mediastrip.py leaves a camera's readings where their sample
+    lies in a played track's long run of samples, past another played
+    track's short run inside it, which the nearest run alone didn't
+    show; readings that lie just after the long run go."""
+    import metastrip
+
+    def movie(readings):
+        """A video whose one long run of samples holds a sound's short
+        one, and a camera's readings, 24 bytes of them, at a place."""
+        head = mp4_box(b"ftyp", b"isom", bytes(4))
+        start = len(head) + 8
+        picture = b"".join(b"PICTURE-%03d." % number for number in range(20))[:240]
+        data = head + mp4_box(b"mdat", picture, b"GPS 39.4300 -77.8000....") + mp4_box(
+            b"moov", mp4_box(b"mvhd", bytes(4), DATED, bytes(88)),
+            mp4_track(1, b"vide", b"avc1", [start], size=240),
+            mp4_track(2, b"soun", b"mp4a", [start + 12], size=12),
+            mp4_track(3, b"meta", b"gpmd", [start + readings], size=24))
+        said, after = media_file(data, ".mp4")[:2]
+        return said, after[start:start + 264], picture
+    inside, beside = movie(120), movie(240)
+    return [
+        ("a camera's readings in a video's long run of samples, past a sound's short run in "
+         "it, stay, the video's bytes as they were, and are said to; readings just after the "
+         "run go",
+         lambda: inside[1] == inside[2] + b"GPS 39.4300 -77.8000...."
+         and any(isinstance(what, metastrip.Left) and "lie over another track's" in what
+                 for what in inside[0])
+         and beside[1] == beside[2] + bytes(24)
+         and any(str(what).startswith("MP4 metadata track gpmd") for what in beside[0])
+         and not any(isinstance(what, metastrip.Left) for what in beside[0])
+         or fail(repr((inside[0], inside[1][110:150], beside[0], beside[1][230:])))),
+    ]
+
+
 def check_pdf_revisions():
     """lib/metastrip.py's earlier_revisions and the strip: a PDF saved whole
     holds none, with a table or a stream for its cross-references and
@@ -42204,6 +42239,7 @@ GROUPS = [
     ("lib/mediastrip.py, a sound's metadata taken out", check_media_tags),
     ("lib/mediastrip.py, a video in a zip, among the sources, and by hand", check_media_places),
     ("lib/mediastrip.py, damaged files", check_media_damage),
+    ("lib/mediastrip.py, readings in a played track's long run", check_media_long_run),
     ("util/strip-metadata.py, files stripped outside a project", check_strip_utility),
     ("the strip's bounds: a zip's members, a copy read back, the utility's limits",
      check_strip_bounds),
