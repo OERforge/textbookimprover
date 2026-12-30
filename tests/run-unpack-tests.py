@@ -411,6 +411,95 @@ def case_contents_linked(work):
     ]
 
 
+def case_older_epubs(work):
+    """What an EPUB that isn't quite one holds. Pages in another encoding
+    than UTF-8, the one their XML declaration names, or a <meta>, or
+    UTF-16: read in it, and said, their letters whole. One whose bytes
+    are in no encoding it says, its lost letters counted. A page whose
+    accented name the archive holds in UTF-8 without saying so, as the zip
+    command writes one: there, and linked to. And a book whose pages a
+    store's DRM has encrypted: refused, where one whose font alone is
+    obfuscated isn't."""
+    os.makedirs(work)
+    names = {"western": ("cp1252", '<?xml version="1.0" encoding="iso-8859-1"?>\n'),
+             "wide": ("utf-16", '<?xml version="1.0" encoding="UTF-16"?>\n'),
+             "meta": ("cp1252", ""), "utf8": ("utf-8", '<?xml version="1.0" encoding="latin1"?>\n'),
+             "lost": ("cp1252", '<?xml version="1.0" encoding="punycode"?>\n')}
+    words = "Caf\u00e9 \u2014 \u201cna\u00efve\u201d"
+    items = "".join(f'<item id="x{n}" href="text/{name}.xhtml" media-type="application/xhtml+xml"/>'
+                    for n, name in enumerate([*names, "%C3%A9t%C3%A9"]))
+    refs = "".join(f'<itemref idref="x{n}"/>' for n in range(len(names) + 1))
+    opf = OPF.replace("</manifest>", items + "</manifest>").replace("</spine>", refs + "</spine>")
+    epub = os.path.join(work, "older.epub")
+    build_epub(epub, opf)
+    with zipfile.ZipFile(epub, "a") as z:
+        for name, (codec, declaration) in names.items():
+            head = ('<meta http-equiv="Content-Type" content="text/html; charset=windows-1252"/>'
+                    if name == "meta" else "")
+            z.writestr(f"OEBPS/text/{name}.xhtml", (
+                declaration + '<html xmlns="http://www.w3.org/1999/xhtml"><head>' + head
+                + f"<title>{name}</title></head><body><h1>{name}</h1><p>{words}</p>"
+                '<p><a href="\u00e9t\u00e9.xhtml">Summer</a></p></body></html>').encode(codec))
+        z.writestr("OEBPS/text/QQQQQ.xhtml", XHTML.format(title="Summer", body="<h1>Summer</h1>"))
+    # The name as the zip command writes it: its bytes UTF-8, and no mark
+    # to say so.
+    with open(epub, "rb") as fh:
+        data = fh.read()
+    with open(epub, "wb") as fh:
+        fh.write(data.replace(b"QQQQQ", "\u00e9t\u00e9".encode("utf-8")))
+    out = os.path.join(work, "older")
+    result = tool("unpack-epub.py", epub, "-o", out, "--part", "book")
+    pages = {name: read(P(out).source(name + ".html")) for name in names}
+    with open(P(out).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
+        report = {r["Where"]: r["Check"] for r in csv.DictReader(fh)
+                  if r["Check"] != "not-in-navigation"}
+    summer = [n for n in os.listdir(P(out).sources()) if n.endswith(".html")
+              and "<title>Summer</title>" in read(P(out).source(n))]
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import outputcheck
+    missing = [f.detail for f in outputcheck.check_epub(epub)
+               if f.check in ("manifest-item-missing", "file-not-in-manifest")]
+
+    def locked(name, algorithm, path):
+        """An EPUB one of whose files its encryption.xml names."""
+        book = os.path.join(work, name + ".epub")
+        build_epub(book)
+        with zipfile.ZipFile(book, "a") as z:
+            z.writestr("META-INF/encryption.xml", (
+                '<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" '
+                'xmlns:enc="http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData>'
+                f'<enc:EncryptionMethod Algorithm="{algorithm}"/><enc:CipherData>'
+                f'<enc:CipherReference URI="{path}"/></enc:CipherData></enc:EncryptedData>'
+                "</encryption>"))
+        folder = os.path.join(work, name)
+        done = tool("unpack-epub.py", book, "-o", folder, "--part", "book")
+        return done.returncode, done.stderr, os.path.exists(folder) and listing(folder) != []
+    drm = locked("drm", "http://www.w3.org/2001/04/xmlenc#aes128-cbc",
+                 "OEBPS/text/chapter%201.xhtml")
+    font = locked("font", "http://www.idpf.org/2008/embedding", "OEBPS/serif.otf")
+    return [
+        ("a page is read in the encoding its declaration names, in UTF-16 where its first "
+         "bytes say so, and in the one its <meta> names where it isn't UTF-8, and said to be",
+         lambda: result.returncode == 0 and all(words in pages[n] for n in (
+             "western", "wide", "meta")) and {n: report.get(n + ".html") for n in names} == {
+                 "western": "encoding-changed", "wide": "encoding-changed",
+                 "meta": "encoding-changed", "utf8": None, "lost": "encoding-not-known"}
+         or print(result.stderr, report)),
+        ("the page made of it says it's in UTF-8",
+         lambda: all('encoding="UTF-8"' in pages[n] for n in ("western", "wide", "utf8", "lost"))
+         and "charset=UTF-8" in pages["meta"]),
+        ("one whose bytes are UTF-8 is read so, whatever its declaration names",
+         lambda: words in pages["utf8"]),
+        ("a page whose name isn't marked as UTF-8 in the archive is found, and linked to",
+         lambda: len(summer) == 1 and f'href="{summer[0]}">Summer' in pages["western"]
+         and not missing or print(summer, missing)),
+        ("a book whose pages are encrypted is refused, naming DRM, with nothing written",
+         lambda: drm[0] == 1 and "DRM" in drm[1] and "Nothing was unpacked" in drm[1]
+         and not drm[2] or print(drm)),
+        ("one whose font is obfuscated isn't", lambda: font[0] == 0 and font[2] or print(font)),
+    ]
+
+
 def case_settings_names(work):
     """Names a program run in the part's folder may take for its own
     settings: an EPUB whose manifest names a .git/ folder's files, an
@@ -2632,6 +2721,7 @@ CASES = [
     ("a page's references", case_references),
     ("pages the navigation doesn't name", case_unnamed_pages),
     ("links to pages the EPUB doesn't hold", case_contents_linked),
+    ("an older EPUB's encodings and names, and a locked one", case_older_epubs),
     ("names a program may take for its own settings", case_settings_names),
     ("names an unpacker makes itself, and a folder of pages adopted", case_names_made_here),
     ("an EPUB's people, by their roles", case_people),

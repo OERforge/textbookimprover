@@ -675,6 +675,27 @@ def zip_unread(path):
         return str(why)
 
 
+def utf8_names(archive):
+    """An open EPUB's zip with its members' names read as UTF-8, which they
+    have to be in (EPUB's container format), whether or not the zip says
+    so. One the zip command made with -X, as an EPUB is by hand, doesn't,
+    and a zip reader then takes such a name for an old PC's code page: a
+    page été.xhtml wasn't found in its archive (measured, zip 3.0,
+    2026-12-29). Returns archive."""
+    for info in archive.infolist():
+        if info.flag_bits & 0x800 or info.filename.isascii():
+            continue
+        try:
+            name = info.filename.encode("cp437").decode("utf-8")
+        except UnicodeError:
+            continue
+        if archive.NameToInfo.get(info.filename) is info:
+            del archive.NameToInfo[info.filename]
+        info.filename = name
+        archive.NameToInfo[name] = info
+    return archive
+
+
 def member(archive, info):
     """read_member of a member of a stranger's package, given by its name
     or its entry, raising Unread where it isn't there or can't be read."""

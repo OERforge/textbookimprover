@@ -117,9 +117,16 @@ def main():
     except bags.Unread as why:
         sys.exit(f"{args.epub} can't be read as an EPUB: {why}. Nothing was unpacked.")
     notes = []                           # (where, check, detail)
+    pages = {path for path, _linear in package.spine}
+    # A book a store sold with DRM: its pages' bytes are there to be read,
+    # and are nobody's words.
+    if pages & package.locked():
+        sys.exit(f"{args.epub} is locked: its own encryption.xml says that its pages are "
+                 "encrypted, as a store's DRM leaves them, so they can't be read. A copy "
+                 "without DRM, from the publisher or a store that sells one, can be. Nothing "
+                 "was unpacked.")
     # A page the archive lacks, or holds and can't be read, is left out
     # before any page is named or written, so that none links to it.
-    pages = {path for path, _linear in package.spine}
     lost = lost_pages(package.archive, [path for path, _linear in package.spine
                                         if path != package.nav_path], "the spine", notes)
     package.spine = [(path, linear) for path, linear in package.spine if path not in lost]
@@ -142,7 +149,9 @@ def main():
     for path, linear in package.spine:
         if path not in names:
             continue
-        markup = package.read(path).decode("utf-8", errors="replace")
+        markup, why = epubsource.page_text(package.read(path))
+        if why:
+            notes.append((names[path] + ".html", *why))
         rewritten = epubsource.rewrite_references(markup, path, names,
                                                   package.root)
         links_to_pages[path] = len(set(re.findall(

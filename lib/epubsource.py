@@ -38,6 +38,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import codecs
 import html
 import posixpath
 import re
@@ -56,6 +57,10 @@ NS = {"c": "urn:oasis:names:tc:opendocument:xmlns:container",
       "epub": "http://www.idpf.org/2007/ops",
       "ncx": "http://www.daisy.org/z3986/2005/ncx/"}
 PAGE_TYPES = ("application/xhtml+xml", "text/html")
+# The two ways META-INF/encryption.xml has a font changed so that it can't
+# be taken out and used alone, which hide no page: EPUB's own, and Adobe's.
+OBFUSCATED = ("http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC")
+ENCRYPTED = "{http://www.w3.org/2001/04/xmlenc#}"
 
 # What the first bytes of a file say it is, for the resources a page
 # shows. A manifest's media-type is the publisher's claim; an exporter
@@ -94,7 +99,7 @@ class Package:
     def __init__(self, path):
         self.path = path
         try:
-            self.archive = zipfile.ZipFile(path)
+            self.archive = bags.utf8_names(zipfile.ZipFile(path))
         except bags.UNREAD_ZIP as error:
             raise bags.Unread(bags.why_unread(error)) from None
         container = xmltext.root_of(self.archive, "META-INF/container.xml")
@@ -147,6 +152,25 @@ class Package:
         """A file of the package, whole. Raises bags.Unread where it isn't
         there or can't be read."""
         return bags.member(self.archive, name)
+
+    def locked(self):
+        """The files META-INF/encryption.xml says are encrypted, as a
+        store's DRM leaves a book, by their paths in the archive: a font
+        that's only obfuscated (OBFUSCATED) isn't. Their bytes are read as
+        any file's are, and mean nothing. An empty set where there's no
+        such file, or it isn't XML."""
+        try:
+            said = xmltext.root_of(self.archive, "META-INF/encryption.xml")
+        except bags.Unread:
+            return set()
+        found = set()
+        for data in said.iter(ENCRYPTED + "EncryptedData"):
+            method = data.find(ENCRYPTED + "EncryptionMethod")
+            if method is not None and method.get("Algorithm") in OBFUSCATED:
+                continue
+            found.update(posixpath.normpath(unquote(one.get("URI") or ""))
+                         for one in data.iter(ENCRYPTED + "CipherReference"))
+        return found
 
     def unread(self, name):
         """Why a file of the package can't be read, or ""."""
@@ -239,6 +263,65 @@ def sniff(data):
     a page can show: PNG, JPEG, GIF, WebP, or SVG, by lib/filekinds.py's
     reading of their first bytes."""
     return filekinds.media_type(data[:filekinds.HEAD])
+
+
+# The encoding a page's XML declaration names, and what a page of HTML's
+# says of it in a <meta>.
+DECLARED = re.compile(r"""^(\ufeff?<\?xml\b[^>]{0,200}?\sencoding\s*=\s*["'])([^"'>]{1,60})(["'])""")
+META_CHARSET = re.compile(r"""(<meta\b[^>]{0,400}?\bcharset\s*=\s*["']?)([\w.:-]{1,60})""", re.I)
+UTF8_MARK = codecs.BOM_UTF8.decode("latin-1")       # as its bytes read
+REPLACED = "\ufffd"
+
+
+def page_text(data):
+    """(a content document's bytes as text, what to report of it or None).
+    An EPUB's pages are in UTF-8, or in UTF-16, which begins with a mark
+    that says so. An older one, or one a program got wrong, may be in
+    another encoding, which its XML declaration names, or a <meta>. Read
+    as UTF-8 whatever they said, as they were, such a page lost each
+    accented letter, dash, and curly quote, with nothing said. One whose
+    bytes are UTF-8 is read so, whatever it names: another encoding's
+    accented letters are hardly ever UTF-8 by chance. The text says it's
+    in UTF-8, as the page made of it is."""
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        codec, label = "utf-16", "UTF-16"
+    elif data.startswith((b"<\0?\0", b"\0<\0?")):
+        codec, label = "utf-16-le" if data[1:2] == b"\0" else "utf-16-be", "UTF-16"
+    else:
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            text = None
+        head = data[:4096].decode("latin-1")
+        declared = DECLARED.match(head.replace(UTF8_MARK, "", 1))
+        label = declared.group(2).strip() if declared else ""
+        # But one in Japan's e-mail encoding, whose bytes are all ASCII's,
+        # an escape before each run of Japanese.
+        if text is not None and "\x1b" not in text:
+            if label.lower() not in ("", "utf-8", "utf8"):
+                text = DECLARED.sub(r"\g<1>UTF-8\3", text, count=1)
+            return text, None
+        if text is None and label.lower() in ("", "utf-8", "utf8"):
+            meta = META_CHARSET.search(head)
+            label = meta.group(2) if meta else label
+        if label.lower() in ("", "utf-8", "utf8"):
+            if text is not None:
+                return text, None
+            text = data.decode("utf-8", errors="replace")
+            return text, ("not-utf-8", f"{text.count(REPLACED)} character(s) in it aren't "
+                          "UTF-8, which it has to be in; each is a mark in the page "
+                          f"({REPLACED})")
+        import sitesource
+        codec = sitesource.page_codec(label)
+        if codec is None:
+            text = data.decode("utf-8", errors="replace")
+            why = ("encoding-not-known", f"it says it's in {label}, which isn't an encoding a "
+                   "browser reads; read as UTF-8")
+    if codec is not None:
+        text = data.decode(codec, errors="replace").lstrip("\ufeff")
+        why = ("encoding-changed", f"it was in {label}; written in UTF-8")
+    text = DECLARED.sub(r"\g<1>UTF-8\3", text, count=1)
+    return META_CHARSET.sub(r"\g<1>UTF-8", text, count=1), why
 
 
 # A page's references: the attributes, of any prefix (xlink:href, data-src),

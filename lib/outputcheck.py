@@ -761,7 +761,7 @@ def epub_documents(path):
     whose package can't be read, which check_epub reports."""
     try:
         with zipfile.ZipFile(path) as archive:
-            names = set(archive.namelist())
+            names = set(bags.utf8_names(archive).namelist())
             container = ET.fromstring(bags.read_member(archive, "META-INF/container.xml"))
             rootfile = container.find(
                 ".//{urn:oasis:names:tc:opendocument:xmlns:container}rootfile")
@@ -799,7 +799,7 @@ def _epub_findings(path):
     findings = []
     where = os.path.basename(path)
     with zipfile.ZipFile(path) as archive:
-        names = archive.namelist()
+        names = bags.utf8_names(archive).namelist()
         infos = archive.infolist()
         if not names or names[0] != "mimetype":
             findings.append(Finding(where, "mimetype-not-first",
