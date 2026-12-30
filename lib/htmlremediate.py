@@ -58,6 +58,9 @@ ATTRIBUTES = r"((?:[^>/]|/(?!>))*)"
 # A link and where one ends, read through htmlparse.opened_matches.
 LINK = re.compile(r"<a\b" + ATTRIBUTES + r">(.*?)</a\s*>", re.I | re.S)
 LINK_CLOSE = re.compile(r"</a\s*>", re.I)
+# A picture, read through htmlparse.opened_matches.
+IMAGE = re.compile(r"<img\b[^>]*>", re.I)
+IMAGE_OPENING = re.compile(r"<img\b", re.I)
 # A cell: its name, its attributes, and what it holds, None for <td/>.
 CELL = re.compile(r"<(td|th)\b" + ATTRIBUTES + r"(?:/>|>(.*?)</\1\s*>)", re.I | re.S)
 CELL_OPENING = re.compile(r"<(?:td|th)\b", re.I)
@@ -340,7 +343,7 @@ def remediate_images(page, alts, base=None, stem=None):
         counts["decorative" if alt is None else "described"] += 1
         return tag[:end].rstrip() + ' alt="%s"' % htmllib.escape(alt or "", quote=True) \
             + (" />" if end == -2 else ">")
-    page = re.sub(r"<img\b[^>]*>", one, page, flags=re.I)
+    page = htmlparse.opened_sub(IMAGE, one, page, None, IMAGE_OPENING)
     pieces, last = [], 0
     for picture in htmlrepair.svg_pictures(page):
         key = key_of(htmllib.unescape(picture.src))

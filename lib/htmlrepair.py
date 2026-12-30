@@ -71,26 +71,52 @@ INSIDE = ("p|li|dt|dd|td|th|caption|figcaption|blockquote|em|strong|b|i|u|s|"
           "cite|q|sup|sub|small|mark|abbr|dfn|kbd|samp|var|ins|del|summary")
 BEFORE = "ul|ol|dl"
 _ID = r"""\sid\s*=\s*("[^"]*"|'[^']*')"""
-_INSIDE = re.compile(rf"<({INSIDE})\b((?:[^<>\"']|\"[^\"]*\"|'[^']*')*?)"
-                     rf"{_ID}((?:[^<>\"']|\"[^\"]*\"|'[^']*')*)>", re.I)
-_BEFORE = re.compile(rf"<({BEFORE})\b((?:[^<>\"']|\"[^\"]*\"|'[^']*')*?)"
-                     rf"{_ID}((?:[^<>\"']|\"[^\"]*\"|'[^']*')*)>", re.I)
+# What a start tag says, to its own ">". The tag is read whole before its
+# id is looked for in it (_ids_moved): one pattern for both tried each id of
+# a tag as the one, reading on to the tag's end from each, so a tag of ten
+# thousand ids and no ">" took minutes (measured, 2026-12-30).
+_SAYS = r"((?:[^<>\"']|\"[^\"]*\"|'[^']*')*)"
+_INSIDE = re.compile(rf"<({INSIDE})\b{_SAYS}>", re.I)
+_BEFORE = re.compile(rf"<({BEFORE})\b{_SAYS}>", re.I)
+_TO_ID = re.compile(rf"((?:[^<>\"']|\"[^\"]*\"|'[^']*')*?){_ID}", re.I)
 # The elements whose ids are lost whatever they hold, blocks and what
 # stands in a line of text (measured, Pandoc 3.15).
 DROPPED_BLOCKS = ("address|article|center|dir|fieldset|footer|form|hgroup|hr|menu|nav|pre|"
                   "search")
 DROPPED_INLINES = ("acronym|bdi|bdo|big|br|button|canvas|data|font|label|map|math|meter|"
                    "object|output|progress|ruby|strike|svg|time|wbr")
-_DROPPED = re.compile(rf"<({DROPPED_BLOCKS}|{DROPPED_INLINES})\b"
-                      rf"((?:[^<>\"']|\"[^\"]*\"|'[^']*')*?)"
-                      rf"{_ID}((?:[^<>\"']|\"[^\"]*\"|'[^']*')*)>", re.I)
+_DROPPED = re.compile(rf"<({DROPPED_BLOCKS}|{DROPPED_INLINES})\b{_SAYS}>", re.I)
 # The page's own body, none of whose attributes the reader keeps.
-_BODY = re.compile(rf"<(body)\b((?:[^<>\"']|\"[^\"]*\"|'[^']*')*?)"
-                   rf"{_ID}((?:[^<>\"']|\"[^\"]*\"|'[^']*')*)>", re.I)
+_BODY = re.compile(rf"<(body)\b{_SAYS}>", re.I)
 # The anchors made for an element's id, before the paragraph it opens with,
 # a run of them tried from its first alone.
 _BEFORE_P = re.compile(r"""(?<!></span>)((?:<span id=(?:"[^"]*"|'[^']*')></span>)+)"""
                        r"""(\s*<p\b(?:[^<>"']|"[^"]*"|'[^']*')*(?<!/)>)""", re.I)
+
+
+def _ids_moved(pattern, moved, markup, once=False):
+    """markup with each start tag pattern matches that has an id made
+    moved(the tag, its name, what it says before its id, the id as written,
+    and what it says after); once, the first of them alone. The search goes
+    on from inside a tag with no id, not past it: one with a stray quote in
+    it (<p class="a"">) seems to run on over the tags that follow."""
+    pieces, last, at = [], 0, 0
+    while True:
+        match = pattern.search(markup, at)
+        if not match:
+            break
+        tag, says = match.groups()
+        found = _TO_ID.match(says)
+        if not found:
+            at = match.start() + 1
+            continue
+        pieces += [markup[last:match.start()],
+                   moved(match.group(0), tag, *found.groups(), says[found.end():])]
+        last = at = match.end()
+        if once:
+            break
+    return "".join(pieces) + markup[last:]
+
 
 _FRAGMENT = re.compile(r"""\shref\s*=\s*(?:"[^"#]*#([^"]+)"|'[^'#]*#([^']+)')""", re.I)
 
@@ -190,46 +216,42 @@ def repaired(markup, linked=(), elsewhere=()):
     named = linked_ids(markup).union(linked)
     heading = header_ids(markup)
 
-    def inside(match):
+    def inside(whole, tag, lead, name, rest):
         nonlocal count
-        tag, lead, name, rest = match.groups()
         if name[1:-1] in keep or tag.lower() in ("td", "th") and name[1:-1] in heading:
-            return match.group(0)
+            return whole
         count += 1
         if rest.rstrip().endswith("/"):          # <p id="x"/>, in XHTML
             return f"<{tag}{lead}{rest.rstrip()[:-1]}><span id={name}>" \
                    f"</span></{tag}>"
         return f"<{tag}{lead}{rest}><span id={name}></span>"
 
-    def before(match):
+    def before(_whole, tag, lead, name, rest):
         nonlocal count
-        tag, lead, name, rest = match.groups()
         count += 1
         return f"<div id={name}></div><{tag}{lead}{rest}>"
 
-    def named_before(match):
+    def named_before(whole, tag, lead, name, rest):
         nonlocal count
-        tag, lead, name, rest = match.groups()
         ident = html.unescape(name[1:-1])
         if ident not in named or name[1:-1] in keep:
-            return match.group(0)
+            return whole
         count += 1
         anchor = "div" if re.fullmatch(DROPPED_BLOCKS, tag, re.I) else "span"
         return f"<{anchor} id={name}></{anchor}><{tag}{lead}{rest}>"
 
-    def named_in_body(match):
+    def named_in_body(whole, tag, lead, name, rest):
         nonlocal count
-        tag, lead, name, rest = match.groups()
         if html.unescape(name[1:-1]) not in named:
-            return match.group(0)
+            return whole
         count += 1
         return f"<{tag}{lead}{rest}><div id={name}></div>"
 
-    markup = _INSIDE.sub(inside, markup)
+    markup = _ids_moved(_INSIDE, inside, markup)
     markup = _BEFORE_P.sub(r"\2\1", markup)
-    markup = _BEFORE.sub(before, markup)
-    markup = _DROPPED.sub(named_before, markup)
-    markup = _BODY.sub(named_in_body, markup, count=1)
+    markup = _ids_moved(_BEFORE, before, markup)
+    markup = _ids_moved(_DROPPED, named_before, markup)
+    markup = _ids_moved(_BODY, named_in_body, markup, once=True)
     markup = svg_pictures_shown(markup)[0]
     markup, marked = decorative_images(markup)
     markup, titled = title_block_id(markup)
