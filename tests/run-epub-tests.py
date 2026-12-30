@@ -74,6 +74,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 import downsample  # noqa: E402
 from checkprint import RAISED, print, why  # noqa: A004,E402
 import laidout  # noqa: E402
+import limits  # noqa: E402
 import parallel  # noqa: E402
 import projectpaths  # noqa: E402
 
@@ -674,7 +675,8 @@ def case_divisions(work):
         if not (epubcheck and os.path.exists(epubcheck) and shutil.which("java")):
             return True
         return subprocess.run(["java", "-jar", epubcheck, P(built_dir).target_file(
-            "epub", "org.example.fixtures.epub")], capture_output=True).returncode == 0
+            "epub", "org.example.fixtures.epub")], capture_output=True,
+            env=limits.java_environment()).returncode == 0
     return [
         ("a front-matter page whose heading says it's a preface is front matter, its "
          "section a preface with its ARIA role",
@@ -859,7 +861,8 @@ def case_declared_types(work):
          lambda: opener_book.status == 0 and "type ['glossary'] is not one of" in opener_book.stderr),
         ("epubcheck passes it", lambda: not (os.environ.get("EPUBCHECK_JAR") and shutil.which("java"))
          or subprocess.run(["java", "-jar", os.environ["EPUBCHECK_JAR"], P(work).target_file(
-             "epub", "org.example.fixtures.epub")], capture_output=True).returncode == 0),
+             "epub", "org.example.fixtures.epub")], capture_output=True,
+             env=limits.java_environment()).returncode == 0),
     ]
 
 

@@ -74,8 +74,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin")
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(ROOT, "lib"))
 from checkprint import RAISED, print, why  # noqa: A004,E402
 import laidout  # noqa: E402
+import limits  # noqa: E402
 import parallel  # noqa: E402
 import pdftext  # noqa: E402
 
@@ -848,6 +850,14 @@ def built_or_why(ok, said):
 
 SKIPPED = []
 SKIPS = [0]
+
+
+def verapdf_passes(verapdf, pdf):
+    """Whether veraPDF passes the PDF as PDF/UA-2, started with the
+    options for Java that a run gives it."""
+    done = subprocess.run([verapdf, "-f", "ua2", "--format", "text", pdf],
+                          capture_output=True, text=True, env=limits.java_environment())
+    return done.stdout.strip().startswith("PASS")
 
 
 def skip(reason):
@@ -5932,10 +5942,7 @@ def case_book_pdf(work):
         verapdf = os.environ.get("VERAPDF") or shutil.which("verapdf")
         if not verapdf:
             return skip("no veraPDF to check the PDF")
-        done = subprocess.run([verapdf, "-f", "ua2", "--format", "text",
-                               place(books["book"][0], "pdf", "book.pdf")],
-                              capture_output=True, text=True)
-        return done.stdout.strip().startswith("PASS")
+        return verapdf_passes(verapdf, place(books["book"][0], "pdf", "book.pdf"))
 
     def pages_unbuilt():
         """Why there's no PDF from the pages here, or None: the pages hold
@@ -6053,10 +6060,7 @@ def case_book_pdf(work):
             return skip("no veraPDF to check the PDF")
         if pages_unbuilt():
             return skip(pages_unbuilt())
-        done = subprocess.run([verapdf, "-f", "ua2", "--format", "text",
-                               place(books["pages"][0], "pdf", "book.pdf")],
-                              capture_output=True, text=True)
-        return done.stdout.strip().startswith("PASS")
+        return verapdf_passes(verapdf, place(books["pages"][0], "pdf", "book.pdf"))
 
     def struck_out():
         """A term the book strikes out with cancel, in its PDF from its own
@@ -8731,13 +8735,8 @@ def case_documents(work):
         verapdf = os.environ.get("VERAPDF") or shutil.which("verapdf")
         if not verapdf:
             return skip("no veraPDF to check the PDFs")
-        for name in ("Topic-A-One.pdf", "Topic-B-Two.pdf"):
-            done = subprocess.run([verapdf, "-f", "ua2", "--format", "text",
-                                   place(work, "pdf", name)],
-                                  capture_output=True, text=True)
-            if not done.stdout.strip().startswith("PASS"):
-                return False
-        return True
+        return all(verapdf_passes(verapdf, place(work, "pdf", name))
+                   for name in ("Topic-A-One.pdf", "Topic-B-Two.pdf"))
     return [
         ("a binder that only gathers PDFs stops the run, naming the documents of "
          "their names in its order, and the one with none",
@@ -10648,9 +10647,7 @@ def case_unsupported(work):
             import pypdf  # noqa: F401
         except ImportError:
             return skip("no pypdf for the run to find a figure's fonts to embed")
-        done = subprocess.run([verapdf, "-f", "ua2", "--format", "text", built],
-                              capture_output=True, text=True)
-        return done.stdout.strip().startswith("PASS")
+        return verapdf_passes(verapdf, built)
 
     def helvetica():
         """The line the book sets in Helvetica by its NFSS family is in TeX
