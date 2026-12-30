@@ -1225,6 +1225,33 @@ def check_dropped_ids():
     return checks
 
 
+def check_brace_names():
+    """A template's tag left in a page (<p {{#if x}}>), which a browser
+    reads as attributes named "{{#if" and "x}}": the first begins as the
+    name of an attribute in a namespace does in html5lib's tree, and isn't
+    one. The check of a page's active content ended in an IndexError at it,
+    so a run with --active-content strip stopped at such a page in a
+    traceback, --active-content refuse stopped for a file it couldn't read,
+    and any other reported it as not read."""
+    import activecontent
+    left = "<p {{#if x}}>Words.</p>"
+    run = left + '<p {{#if x}} onclick="go()">More.</p>'
+
+    def rows(markup):
+        return activecontent.browser_findings(markup).rows()
+    return [
+        ("a template's tag left in a page is read as attributes, and nothing's found in it",
+         lambda: activecontent.NO_BROWSER_PARSER in activecontent.browser_findings("<p>")
+         or rows(left) == [] or fail(repr(rows(left)))),
+        ("a handler beside one is found as anywhere else, and an attribute in a namespace is "
+         "still named without it",
+         lambda: [row[0] for row in rows(run)] == [
+             row[0] for row in rows('<p onclick="go()">More.</p>')]
+         and activecontent._name_of("{http://www.w3.org/1999/xlink}href") == "href"
+         and activecontent._name_of("{{#if") == "{{#if" or fail(repr(rows(run)))),
+    ]
+
+
 def check_epub_types():
     """What an element's epub:type or role would have Pandoc's reader do,
     settled on the copy it reads (lib/epubtypes.py): the notes the reader
@@ -43340,6 +43367,7 @@ GROUPS = [
     ("a cell and an anchor closed as they open, in an HTML copy", check_closed_tags_in_copy),
     ("an SVG that draws one picture", check_svg_pictures),
     ("the ids of elements Pandoc's reader drops", check_dropped_ids),
+    ("a template's tag left in a page, in its active content", check_brace_names),
     ("what an EPUB's types have Pandoc's reader do", check_epub_types),
     ("highlighted code's colors", check_highlighting),
     ("one file per chapter", check_one_file_chapters),

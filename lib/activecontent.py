@@ -1254,9 +1254,11 @@ IN_FOREIGN = ("markup that can run as a browser reads it inside an SVG or a Math
 
 def _name_of(name):
     """An element's or an attribute's name from html5lib's tree, its
-    namespace ({...}) taken off: _local's form."""
-    name = str(name)
-    return _local(name.split("}", 1)[1] if name.startswith("{") else name)
+    namespace ({...}) taken off: _local's form. An attribute's name may
+    begin with a brace that no namespace's does and nothing closes, as a
+    template's tag left in a page leaves one (<p {{#if x}}>)."""
+    space, closed, local = str(name).partition("}")
+    return _local(local if closed and space.startswith("{") else str(name))
 
 
 # A browser that runs scripts reads a <noscript>'s content as text, up to
