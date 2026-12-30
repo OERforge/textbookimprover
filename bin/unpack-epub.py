@@ -54,9 +54,9 @@ try:
     import unpacking
     import epubsource
     from unpacking import (SETTINGS_NAME, Placed, add_part_option, contents_tree,
-                           lost_pages, note_unread, outside_part, project_yaml, say_lost,
-                           settings_names, sort_people, write_file, write_report,
-                           summarize, zip_problem)
+                           lost_pages, note_unread, outside_part, place_unnamed,
+                           project_yaml, say_lost, settings_names, sort_people,
+                           write_file, write_report, summarize, zip_problem)
     from names import cut_stem, safe_stem, told_apart
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
@@ -204,19 +204,18 @@ def main():
                           f"links to {count} of {len(names)} pages; if it is "
                           "the book's own table of contents, 'generate: toc' "
                           "in contents replaces it"))
-    unnamed = [names[p] for p, _ in package.spine
-               if p in names and names[p] not in named]
-    for page in unnamed:
+    for page in place_unnamed(tree, dict.fromkeys(names[p] for p, _ in package.spine
+                                                  if p in names), named):
         notes.append((page + ".html", "not-in-navigation",
-                      "in the spine, named by no navigation entry; listed "
-                      "at the end of contents"))
+                      "in the spine, named by no navigation entry; in "
+                      "contents where the spine has it, with no title"))
 
     meta = dict(package.metadata)
     meta["people"] = sort_people(package.people, notes)
     title = (meta["title"] or [os.path.basename(out)])[0]
     placed.write_project(project_yaml("unpack-epub.py from "
                                       + os.path.basename(args.epub), meta, tree,
-                                      flagged, unnamed, title))
+                                      flagged, (), title))
     write_report(P(out).report("unpack-report.csv"), notes, P(out).top())
     say_lost(lost)
     summarize(notes, out, len(names), placed)

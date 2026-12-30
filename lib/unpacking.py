@@ -1191,6 +1191,60 @@ def contents_tree(outline, names, notes):
     return prune(tree), seen
 
 
+def _goes_on(page, before):
+    """Whether page's name says it goes on with the page named before:
+    the same but for the number it ends in, as Calibre's pieces of a file
+    are (book_split_003, book_split_004), or that one's with more after
+    it (ch02, ch02b)."""
+    def unnumbered(name):
+        return name.rstrip("0123456789")
+    return page.startswith(before) or (
+        unnumbered(page) == unnumbered(before) and unnumbered(page) != "")
+
+
+def place_unnamed(tree, order, named):
+    """The contents tree with each page of order, the book's pages as
+    they're read, that the navigation didn't name (named holds those it
+    did) put where it's read: after the page before it, first of what a
+    group holds after the group's own page, and before everything where no
+    page is before it. Where the page before it is a group's last, it's in
+    the group if its name says that it goes on with that page (_goes_on),
+    and after the group if not. Such an entry has no title.
+
+    A navigation needn't name every file: Calibre cuts a long chapter into
+    several and names the first alone, and a title page, or a page between
+    two parts, is often left out. Listed after all the rest, as they were,
+    the end of every such chapter came at the end of the book (measured,
+    on a book Calibre made). Returns the pages placed."""
+    runs, before = {}, None
+    for page in order:
+        if page in named:
+            before = page
+        else:
+            runs.setdefault(before, []).append({"page": page, "items": []})
+
+    def placed(nodes):
+        """(nodes with what follows each, what follows the last of them
+        and isn't the group's)."""
+        out, rest = [], []
+        for node in nodes:
+            out += rest
+            out.append(node)
+            rest = runs.get(node["page"], []) if node.get("page") else []
+            if node["items"]:
+                inside, after = placed(node["items"])
+                node["items"], rest = rest + inside, after
+        # The last one's, up to the first that doesn't go on with it.
+        last = out[-1]["page"] if out and not out[-1]["items"] else None
+        n = 0
+        while last is not None and n < len(rest) and _goes_on(rest[n]["page"], last):
+            last, n = rest[n]["page"], n + 1
+        return out + rest[:n], rest[n:]
+    inside, after = placed(tree)
+    tree[:] = runs.get(None, []) + inside + after
+    return [node["page"] for run in runs.values() for node in run]
+
+
 def write_contents(nodes, lines, indent, flagged, top=True):
     """No group around the whole book: it would push every page a level
     down in the cartridge and the EPUB's contents. An entry may say its
@@ -1221,7 +1275,9 @@ def write_contents(nodes, lines, indent, flagged, top=True):
         else:
             lines.append(f"{pad}- page: {page}" + (
                 "        # " + flagged[page] if page in flagged else ""))
-            lines.append(f"{pad}  title: {yaml_string(node['title'])}")
+            # One the navigation didn't name has no title (place_unnamed).
+            if node.get("title") is not None:
+                lines.append(f"{pad}  title: {yaml_string(node['title'])}")
             lines += extra
 
 

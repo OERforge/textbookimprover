@@ -17,7 +17,7 @@ python3 $T/bin/convert.py
 
 | Check | What it means |
 | --- | --- |
-| `not-in-navigation` | A file in the spine that no navigation entry names. It's listed at the end of `contents`. |
+| `not-in-navigation` | A file in the spine that no navigation entry names: a title page, a page between two parts, or the rest of a chapter Calibre cut into several files. It's in `contents` where the spine has it, after the page before it and with no title. Where that page is the last of a group, it's in the group if its name goes on from that page's (`ch02`, `ch02b`; `book_split_003`, `book_split_004`) and after the group if not. |
 | `contents-too-deep` | Navigation entries nested more than 16 levels deep. Each is placed at the 16th level of `contents`, after the entry above it. |
 | `looks-like-contents` | A page that links to most of the book, which is usually the book's own table of contents. `generate: toc` in `contents` writes one from the book as it now is; the entry carries a comment saying so. |
 | `image-is-not-an-image` | A file the pages show as an image whose bytes aren't one. One exporter packaged a web server's `403 Forbidden` page under each of 120 image names and declared them `text/html`; the pictures aren't in that EPUB at all and have to come from the book's site. Converting such a book stops early, where the run checks that every image a page shows is on disk and is an image (the media gate), and `media-unresolved.csv` names each one as an HTML page where an image should be. |

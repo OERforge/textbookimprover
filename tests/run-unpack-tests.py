@@ -33,6 +33,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import base64
 import csv
+import glob
 import os
 import re
 import shutil
@@ -302,6 +303,65 @@ def case_references(work):
          lambda: re.findall(r"UNRESOLVED: (.*?), and it is", checked.stderr)
          == ["chapter-1.json shows images/file1.html as an image"]
          and checked.stderr.count("UNRESOLVED") == 1),
+    ]
+
+
+def case_unnamed_pages(work):
+    """Pages the navigation doesn't name are in contents where the spine
+    has them: a title page first; the second file of a chapter Calibre cut
+    in two, and of the section that ends its group, in the group after the
+    first; a page of another name after that group, not in it. And the
+    book built of them reads in that order."""
+    os.makedirs(work)
+    epub = os.path.join(work, "small.epub")
+    more = {"title": "Title", "chapter%201b": "Chapter 1, going on",
+            "section-1-2": "Section 1.1, going on", "interlude": "Interlude"}
+    items = "\n".join(f'<item id="m{n}" href="text/{name}.xhtml" '
+                      'media-type="application/xhtml+xml"/>' for n, name in enumerate(more))
+    build_epub(epub, OPF.replace("</manifest>", items + "\n</manifest>").replace(
+        '<itemref idref="c1"/><itemref idref="s1"/>\n<itemref idref="cr"/>',
+        '<itemref idref="m0"/><itemref idref="c1"/><itemref idref="m1"/><itemref idref="s1"/>'
+        '<itemref idref="m2"/><itemref idref="m3"/><itemref idref="cr"/>').replace(
+            '<item id="bad" href="images/file1.html" media-type="text/html"/>\n', ""))
+    with zipfile.ZipFile(epub, "a") as z:
+        for name, words in more.items():
+            z.writestr(f"OEBPS/text/{name.replace('%20', ' ')}.xhtml",
+                       XHTML.format(title=words, body=f"<p>{words}.</p>"))
+    out = os.path.join(work, "small")
+    result = tool("unpack-epub.py", epub, "-o", out, "--part", "book")
+    import yaml
+    contents = yaml.safe_load(read(P(out).project_file()))["project"]["contents"]
+    with open(P(out).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
+        report = [r["Where"] for r in csv.DictReader(fh) if r["Check"] == "not-in-navigation"]
+    with open(P(out).source("chapter-1.html"), encoding="utf-8") as fh:
+        page = fh.read()
+    with open(P(out).source("chapter-1.html"), "w", encoding="utf-8") as fh:
+        fh.write(page.replace('<img src="images/file1.html" alt="Lost"/>', ""))
+    with open(P(out).config_file(), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  epub:\n    format: epub3\n")
+    built = tool("convert.py", "-d", out, "--quick")
+    text = ""
+    for path in glob.glob(os.path.join(P(out).target_dir("epub"), "*.epub")):
+        with zipfile.ZipFile(path) as z:
+            text = " ".join(re.sub(r"<[^>]*>", " ", z.read(name).decode()) for name in sorted(
+                n for n in z.namelist() if re.search(r"/text/ch\d+\.xhtml$", n)))
+    words = ["Title.", "See", "Chapter 1, going on.", "Deep,", "Section 1.1, going on.",
+             "Interlude.", "Thanks."]
+    return [
+        ("each is where the spine has it, in the group whose page it goes on with",
+         lambda: result.returncode == 0 and contents == [
+             {"page": "title"},
+             {"title": "Chapter 1", "items": [
+                 {"page": "chapter-1", "title": "Chapter 1"}, {"page": "chapter-1b"},
+                 {"page": "section-1-1", "title": "Section 1.1"}, {"page": "section-1-2"}]},
+             {"page": "interlude"}, {"page": "credits"}] or print(contents)),
+        ("and is reported", lambda: sorted(report) == [
+            "chapter-1b.html", "credits.html", "interlude.html", "section-1-2.html",
+            "title.html"] or print(report)),
+        ("the EPUB built of them reads in the spine's order",
+         lambda: built.returncode == 0 and all(w in text for w in words)
+         and sorted(words, key=text.index) == words
+         or print(built.stderr[-600:], sorted(words, key=text.find))),
     ]
 
 
@@ -2524,6 +2584,7 @@ CASES = [
     ("unpacking", case_unpack),
     ("a file the manifest names beside the package", case_beside_package),
     ("a page's references", case_references),
+    ("pages the navigation doesn't name", case_unnamed_pages),
     ("names a program may take for its own settings", case_settings_names),
     ("names an unpacker makes itself, and a folder of pages adopted", case_names_made_here),
     ("an EPUB's people, by their roles", case_people),
