@@ -16230,6 +16230,13 @@ def check_consistency():
              [{"page": "a", "type": "glossary"}, {"page": "b", "type": "glossary", "role": "main"},
               {"page": "c", "type": "appendix"}, "d"], {"a", "b", "c", "d"}, set(), [])]
          == ["back", "main", "appendix", "main"]),
+        ("and each is read by libyaml, where PyYAML has it, as PyYAML's own reader reads it",
+         lambda: all(repr(yaml.load(open(p, encoding="utf-8"), Loader=oerconfig.SCHEMA_LOADER))
+                     == repr(yaml.safe_load(open(p, encoding="utf-8")))
+                     for p in (os.path.join(ROOT, "bin", "schema-conversion.yaml"),
+                               os.path.join(ROOT, "bin", "schema-packaging.yaml"),
+                               os.path.join(ROOT, "lib", "schema-project.yaml")))
+         and oerconfig.SCHEMA_LOADER in (getattr(yaml, "CSafeLoader", None), yaml.SafeLoader)),
         ("every schema loads and declares its keys",
          lambda: all("keys" in yaml.safe_load(open(p, encoding="utf-8"))
                      for p in (

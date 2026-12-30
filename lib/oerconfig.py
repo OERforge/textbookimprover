@@ -451,9 +451,18 @@ def _defaults_of(node, include_target_only):
     return out
 
 
+# PyYAML's safe loader over libyaml, some ten times as fast, where PyYAML
+# was built with it, as its wheels and the systems' packages are. For the
+# schemas alone, which are TextbookImprover's own: a book's files are read
+# with SafeLoader above, whose refusals and messages are written over
+# PyYAML's own reader.
+SCHEMA_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
 def load_schema(path):
+    """The schema in the file at path, one of TextbookImprover's own."""
     with open(path, encoding="utf-8") as handle:
-        raw = yaml.safe_load(handle) or {}
+        raw = yaml.load(handle, Loader=SCHEMA_LOADER) or {}
     if "keys" not in raw:
         raise ConfigError(f"{path} is not a schema: it has no top-level keys")
     return Schema(Node("", "", raw), path, str(raw.get("target_noun") or "target"))
