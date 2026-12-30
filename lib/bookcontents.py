@@ -30,6 +30,27 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import html as html_module
 import re
+import reprlib
+
+
+# How a warning shows a contents entry that's neither a page nor a group.
+# A list written with aliases reads as up to a hundred thousand values
+# (oerconfig.MAX_ALIASED), each level of it an entry of its own, and each
+# was written out whole: 596 MB of warnings from a settings file of 663
+# bytes, before the loader held it (measured, 2026-12-30). An entry of a
+# few short words is shown as it always was.
+_SHOWN = reprlib.Repr()
+_SHOWN.maxlevel, _SHOWN.maxlist, _SHOWN.maxdict = 3, 6, 6
+_SHOWN.maxstring = _SHOWN.maxother = 80
+
+
+def _brief(entry):
+    """An entry as a warning shows it: what Python writes for it, its
+    lists and mappings cut at six things and three levels and its words
+    at 80 characters, read no further than that, and 300 characters of
+    it at most."""
+    shown = _SHOWN.repr(entry)
+    return shown if len(shown) <= 300 else shown[:300] + "..."
 
 
 # The order back matter appears in within a chapter. Different books use
@@ -743,7 +764,7 @@ def walk_contents(nodes, available, used, problems, depth=0,
         if isinstance(node, str):
             node = {"page": node}
         if not isinstance(node, dict):
-            problems.append(f"contents entry is not a page or a group: {node!r}")
+            problems.append(f"contents entry is not a page or a group: {_brief(node)}")
             continue
         if "deck" in node and "items" not in node and "generate" not in node:
             if decks is None:

@@ -25156,6 +25156,98 @@ def check_settings_nesting_bounded():
     ]
 
 
+def check_settings_aliases_bounded():
+    """A settings file that an alias (*name) makes more than it writes,
+    refused as YAML that can't be read (oerconfig._as_read): one nested
+    past oerconfig.MAX_NESTING once each alias is read as the block it
+    names, which the count of levels as the file is composed can't see,
+    and one whose aliases stand for more than oerconfig.MAX_ALIASED
+    values it doesn't write. A book's contents nested 1,500 deep so
+    ended a run in a traceback, and a list of eight aliases to a list of
+    eight aliases, eight deep, 663 bytes, made a run write 596 MB of
+    warnings in 47 s (measured, 2026-12-30). A file under either bound
+    reads as it did, its lists the lists the aliases name; what a file
+    writes out itself is never counted; and a contents entry that's
+    neither a page nor a group is shown briefly in its warning
+    (bookcontents._brief)."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import bookcontents
+    import oerconfig
+    import yaml
+
+    def chain(levels):
+        return "".join("a%d: &a%d [%s]\n" % (n, n, "*a%d" % (n - 1) if n else "x")
+                       for n in range(levels))
+
+    def fan(levels):
+        return "a: &a [x, x]\n" + "".join(
+            "b%d: &b%d [%s]\n" % (n, n, ", ".join(["*" + ("b%d" % (n - 1) if n else "a")] * 8))
+            for n in range(levels))
+
+    def said(text, loader=oerconfig.SafeLoader):
+        try:
+            yaml.load(text, Loader=loader)
+            return ""
+        except yaml.YAMLError as why:
+            return " ".join(str(why).split())
+
+    def deep():
+        most = oerconfig.MAX_NESTING
+        read = oerconfig.safe_load(chain(most - 2))["a%d" % (most - 3)]
+        for _ in range(most - 3):
+            read = read[0]
+        refused_at = said(chain(most))
+        return read == ["x"] and "nest more than %d deep, an alias (*name) read as the block " \
+            "it names" % most in refused_at and "line %d," % most in refused_at \
+            and "nest more than %d deep" % most in said(chain(most - 1)) \
+            and "nest more than %d deep" % most in said(chain(most - 1), oerconfig.StrictLoader) \
+            and refused(lambda: oerconfig.safe_load(chain(5000)), oerconfig.TooDeep, 8)
+
+    def many():
+        read = oerconfig.safe_load(fan(4))
+        past = said(fan(5))
+        return read["b3"][7][0][3][5] is read["a"] and len(read["b3"]) == 8 \
+            and "stand for more than %d values that it doesn't write" % oerconfig.MAX_ALIASED \
+            in past and "line 6," in past \
+            and "stand for more than" in said(fan(5), oerconfig.StrictLoader) \
+            and refused(lambda: oerconfig.safe_load(fan(60)), oerconfig.TooMany, 8)
+
+    def written():
+        kept = oerconfig.MAX_ALIASED
+        oerconfig.MAX_ALIASED = 50
+        numbers = "[" + ", ".join(str(n) for n in range(40)) + "]"
+        try:
+            once = said("a: &a %s\nb: *a\n" % numbers)
+            twice = said("a: &a %s\nb: *a\nc: *a\n" % numbers)
+            plain = said("a: %s\nb: %s\nc: %s\n" % (numbers, numbers, numbers))
+        finally:
+            oerconfig.MAX_ALIASED = kept
+        return (once, "stand for more than 50 values" in twice, plain) == ("", True, "")
+
+    def shown():
+        problems = []
+        wide = [[["a word"] * 50] * 50] * 50
+        bookcontents.walk_contents([None, ["one", "one"], 5, wide, ["w" * 5000]], {"one"}, set(),
+                                   problems)
+        start = "contents entry is not a page or a group: "
+        return problems[:3] == [start + "None", start + "['one', 'one']", start + "5"] \
+            and len(problems) == 5 and all(len(one) < 350 for one in problems) \
+            and problems[3].startswith(start + "[[['a word', 'a word', ") \
+            and ", ...], ['a word'," in problems[3] and len(problems[4]) < 150 \
+            or fail(repr([one[:120] for one in problems]))
+
+    return [
+        ("a settings file nested past %d by its aliases is refused as YAML, saying the line, by "
+         "both loaders, and in time; one under it reads" % oerconfig.MAX_NESTING, deep),
+        ("one whose aliases stand for more than %d values it doesn't write is refused, saying "
+         "the line of the block, by both loaders, and in time; one under it reads, its lists "
+         "the lists it names" % oerconfig.MAX_ALIASED, many),
+        ("what a file writes out itself isn't counted, with an alias in it or without", written),
+        ("a contents entry that's no page and no group is shown in its warning as it was where "
+         "it's short, and cut where it's long", shown),
+    ]
+
+
 def check_pages_depth_bounded():
     """A stranger's page read only as deep as htmlparse.MAX_DEPTH: past it
     refused by both parsers in time (html5lib took the square of the
@@ -43520,6 +43612,8 @@ GROUPS = [
     ("each suite runs every group of checks it defines", check_groups_listed),
     ("a settings file nested past what the settings need refused in time",
      check_settings_nesting_bounded),
+    ("a settings file that its aliases make deeper or longer than it's written",
+     check_settings_aliases_bounded),
     ("a stranger's page read only as deep as both parsers and the walks can",
      check_pages_depth_bounded),
     ("the contents an unpacker writes held to their depth, read without recursion",

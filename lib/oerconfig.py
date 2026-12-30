@@ -302,27 +302,97 @@ def _words_as_written(root):
     return root
 
 
+# The most values a settings file may hold beyond the ones it writes: an
+# alias (*name) stands for the block it names, as often as it's written,
+# and a list of eight aliases to a list of eight aliases, eight deep, is
+# thirty-three million values in a file of 663 bytes. PyYAML builds that
+# as nine lists, so reading it costs nothing; a run that walked a book's
+# contents so written took 47 s and wrote 596 MB of warnings (measured,
+# 2026-12-30). A settings file names a block again for a target's shared
+# settings, some tens of values.
+MAX_ALIASED = 100_000
+
+
+class TooMany(yaml.composer.ComposerError):
+    """A file whose aliases stand for more than MAX_ALIASED values that
+    it doesn't write (SafeLoader): YAML that can't be read, as TooDeep
+    is."""
+
+
+def _as_read(root):
+    """A composed settings file, refused where an alias makes it more
+    than it writes: nested deeper than MAX_NESTING once each alias is
+    read as the block it names (TooDeep), which the count of levels as
+    the file is composed can't see, a group's items naming the group
+    before 1,500 times having ended a run in a traceback; or holding
+    more than MAX_ALIASED values beyond those written (TooMany). Each
+    block is measured once, however often it's named, and no call is
+    made for a level, so the measuring is bounded by the file's length.
+    What's refused is said of the innermost block that's past the
+    bound, at the line it's written on."""
+    if root is None:
+        return root
+    ceiling = 1 << 62               # past any bound; keeps the sums small
+    held, order, pending = {}, [], [(root, False)]
+    while pending:
+        node, entered = pending.pop()
+        if id(node) in held:
+            continue
+        if isinstance(node, yaml.MappingNode):
+            inside = [one for pair in node.value for one in pair]
+        elif isinstance(node, yaml.SequenceNode):
+            inside = node.value
+        else:
+            inside = ()
+        if inside and not entered:
+            pending.append((node, True))
+            pending.extend((one, False) for one in inside if id(one) not in held)
+            continue
+        sizes = [held.get(id(one), (1, 0)) for one in inside]
+        values = min(ceiling, 1 + sum(size for size, _ in sizes))
+        depth = 1 + max(deep for _, deep in sizes) if sizes else 0
+        if depth >= MAX_NESTING:
+            raise TooDeep(
+                None, None, "its mappings and lists nest more than %d deep, an alias (*name) "
+                "read as the block it names" % MAX_NESTING, node.start_mark)
+        held[id(node)] = (values, depth)
+        order.append(node)
+    most = MAX_ALIASED + len(order)
+    for node in order:
+        if held[id(node)][0] > most:
+            raise TooMany(
+                None, None, "its aliases (*name) stand for more than %d values that it "
+                "doesn't write, each read as the block it names; write the block out "
+                "where it's wanted, or name it fewer times" % MAX_ALIASED, node.start_mark)
+    return root
+
+
 class SafeLoader(yaml.SafeLoader):
     """PyYAML's safe loader, a timestamp that isn't a real moment read as
     its text (_timestamp), a page's name and a title as they're written
-    (_words_as_written), and a file nested deeper than MAX_NESTING, or one
-    holding half a character (_text) or a block inside itself, refused as
-    YAML that can't be read."""
+    (_words_as_written), and a file nested deeper than MAX_NESTING, as
+    it's written or as its aliases make it, one whose aliases stand for
+    more than MAX_ALIASED values (_as_read), or one holding half a
+    character (_text) or a block inside itself, refused as YAML that
+    can't be read."""
 
     _nesting = 0
 
     def __init__(self, stream):
         super().__init__(stream)
         self._within = []       # the anchors of the blocks being read
+        self._aliased = False   # whether the file names a block again
 
     def compose_node(self, parent, index):
         # An alias to a block it's in (&a [*a]) makes a list that holds
         # itself, which PyYAML builds and nothing that reads it to its end
         # comes back from.
-        if self.check_event(yaml.AliasEvent) and self.peek_event().anchor in self._within:
-            raise yaml.composer.ComposerError(
-                None, None, "a block that holds itself (*%s)" % self.peek_event().anchor,
-                self.peek_event().start_mark)
+        if self.check_event(yaml.AliasEvent):
+            self._aliased = True
+            if self.peek_event().anchor in self._within:
+                raise yaml.composer.ComposerError(
+                    None, None, "a block that holds itself (*%s)" % self.peek_event().anchor,
+                    self.peek_event().start_mark)
         if self._nesting >= MAX_NESTING:
             raise TooDeep(
                 None, None, "its mappings and lists nest more than %d deep" % MAX_NESTING,
@@ -337,7 +407,9 @@ class SafeLoader(yaml.SafeLoader):
 
     def get_single_node(self):
         # What yaml.load and yaml.compose both read a file with.
-        return _words_as_written(super().get_single_node())
+        # A file with no alias is as deep and as long as it's written.
+        root = _words_as_written(super().get_single_node())
+        return _as_read(root) if self._aliased else root
 
     def construct_object(self, node, deep=False):
         # A tag written out on a value it doesn't fit (!!int abc, !!bool
