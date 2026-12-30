@@ -15,18 +15,20 @@ link to it is dead. Measured; it is how publishers anchor footnotes
 (`<li id="footnote-3">`), glossary terms (`<dt id=…>`), and every
 cross-referenced paragraph in an OpenStax book.
 
-The repair: the id moves to an empty `<span>` opening the element, which
-the reader keeps and the writers write, and the link lands on the same
-spot. For a list, where a span cannot open the element, the anchor is an
-empty `<div>` before it. The file is edited as text, tag by tag: an EPUB's
-pages are not reliably well-formed and a saved web page is not reliably
-anything, and an opening tag is an opening tag in both.
+The repair: the id moves to an empty `<span>` opening the element, or the
+paragraph the element opens with, which the reader keeps and the writers
+write, and the link lands on the same spot. For a list, where a span
+cannot open the element, the anchor is an empty `<div>` before it. The
+file is edited as text, tag by tag: an EPUB's pages are not reliably
+well-formed and a saved web page is not reliably anything, and an opening
+tag is an opening tag in both.
 
 So is the id of an element whose tags the reader hands over as raw markup,
 which goes (html-raw.lua), or that it reads without its attributes: an
-<article>, a <footer>, a <pre>, an <hr>, a <time>. Such an id is most
-often there for a stylesheet or a script, so it's kept, on an empty anchor
-before the element, only where a link of the book's names it.
+<article>, a <footer>, a <pre>, an <hr>, a <time>, the page's <body>. Such
+an id is most often there for a stylesheet or a script, so it's kept, on an
+empty anchor before the element (in a <body>, first), only where a link of
+the book's names it.
 
 One id is left where it is: the one a note reference names. The reader
 turns a footnote into a real note when it can match a reference
@@ -35,7 +37,8 @@ note by that element's own id (eNoteref and eFootnote), which is how it
 reads the endnotes Pandoc writes and the ones a careful EPUB carries.
 Moving such an id turned every note on a page into an empty one, with
 the text gone; a fixed-point test on a page with footnotes is what
-showed it.
+showed it. Which elements the reader makes notes of, and what else it
+takes out of a page for its type, is epubtypes.py's.
 
 The source is never touched. Standard library only.
 
@@ -56,10 +59,12 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import html
+import posixpath
 import re
 import xml.parsers.expat
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
+import epubtypes
 import headercells
 
 INSIDE = ("p|li|dt|dd|td|th|caption|figcaption|blockquote|em|strong|b|i|u|s|"
@@ -79,11 +84,13 @@ DROPPED_INLINES = ("acronym|bdi|bdo|big|br|button|canvas|data|font|label|map|mat
 _DROPPED = re.compile(rf"<({DROPPED_BLOCKS}|{DROPPED_INLINES})\b"
                       rf"((?:[^<>\"']|\"[^\"]*\"|'[^']*')*?)"
                       rf"{_ID}((?:[^<>\"']|\"[^\"]*\"|'[^']*')*)>", re.I)
-
-
-_NOTEREF = re.compile(r"<a\b[^<>]*\bnoteref\b[^<>]*>", re.I)
-_HREF = re.compile(r"""\bhref\s*=\s*["']#([^"']+)["']""", re.I)
-
+# The page's own body, none of whose attributes the reader keeps.
+_BODY = re.compile(rf"<(body)\b((?:[^<>\"']|\"[^\"]*\"|'[^']*')*?)"
+                   rf"{_ID}((?:[^<>\"']|\"[^\"]*\"|'[^']*')*)>", re.I)
+# The anchors made for an element's id, before the paragraph it opens with,
+# a run of them tried from its first alone.
+_BEFORE_P = re.compile(r"""(?<!></span>)((?:<span id=(?:"[^"]*"|'[^']*')></span>)+)"""
+                       r"""(\s*<p\b(?:[^<>"']|"[^"]*"|'[^']*')*(?<!/)>)""", re.I)
 
 _FRAGMENT = re.compile(r"""\shref\s*=\s*(?:"[^"#]*#([^"]+)"|'[^'#]*#([^']+)')""", re.I)
 
@@ -94,6 +101,25 @@ def linked_ids(markup):
     for match in _FRAGMENT.finditer(markup):
         name = html.unescape(match.group(1) or match.group(2))
         found.update((name, unquote(name)))
+    return found
+
+
+_ADDRESS = re.compile(r"""\shref\s*=\s*(?:"([^"#]+#[^"]+)"|'([^'#]+#[^']+)')""", re.I)
+
+
+def linked_pages(markup, name):
+    """The (page, id) that each link from a page to a place on another
+    names, the other's name as name, this page's, is written."""
+    found = set()
+    for match in _ADDRESS.finditer(markup):
+        try:
+            address = urlsplit(html.unescape(match.group(1) or match.group(2)))
+        except ValueError:                  # a stranger's, no address at all
+            continue
+        if not address.scheme and not address.netloc and address.path:
+            page = posixpath.normpath(posixpath.join(posixpath.dirname(name),
+                                                     unquote(address.path)))
+            found.update(((page, address.fragment), (page, unquote(address.fragment))))
     return found
 
 
@@ -152,24 +178,15 @@ def alphabets_said(markup):
     return (b"".join(pieces) + data[last:]).decode("utf-8")
 
 
-def note_ids(markup):
-    """The ids note references point at, which stay on their elements."""
-    found = set()
-    for tag in _NOTEREF.findall(markup):
-        target = _HREF.search(tag)
-        if target:
-            found.add(target.group(1))
-    return found
-
-
-def repaired(markup, linked=()):
+def repaired(markup, linked=(), elsewhere=()):
     """(markup, count): the page with every id the reader would lose moved
     onto an empty span (or, for a list, a div before it). linked: the ids
     the book's other pages link to, for an element whose own goes unless a
-    link names it (DROPPED_BLOCKS, DROPPED_INLINES)."""
+    link names it (DROPPED_BLOCKS, DROPPED_INLINES); elsewhere: those of
+    them that are this page's (linked_pages), for a note's."""
     count = 0
     markup = alphabets_said(markup)
-    keep = note_ids(markup)
+    markup, keep = epubtypes.kept(markup, elsewhere)
     named = linked_ids(markup).union(linked)
     heading = header_ids(markup)
 
@@ -200,9 +217,19 @@ def repaired(markup, linked=()):
         anchor = "div" if re.fullmatch(DROPPED_BLOCKS, tag, re.I) else "span"
         return f"<{anchor} id={name}></{anchor}><{tag}{lead}{rest}>"
 
+    def named_in_body(match):
+        nonlocal count
+        tag, lead, name, rest = match.groups()
+        if html.unescape(name[1:-1]) not in named:
+            return match.group(0)
+        count += 1
+        return f"<{tag}{lead}{rest}><div id={name}></div>"
+
     markup = _INSIDE.sub(inside, markup)
+    markup = _BEFORE_P.sub(r"\2\1", markup)
     markup = _BEFORE.sub(before, markup)
     markup = _DROPPED.sub(named_before, markup)
+    markup = _BODY.sub(named_in_body, markup, count=1)
     markup = svg_pictures_shown(markup)[0]
     markup, marked = decorative_images(markup)
     markup, titled = title_block_id(markup)
@@ -541,10 +568,10 @@ def empty_headers_back(markup):
     return _EMPTY_HEADER.sub(cell, markup), count
 
 
-def repaired_copy(source, destination, linked=()):
+def repaired_copy(source, destination, linked=(), elsewhere=()):
     """Write the repaired page to destination; returns how many ids moved."""
     with open(source, encoding="utf-8", errors="replace") as fh:
-        markup, count = repaired(fh.read(), linked)
+        markup, count = repaired(fh.read(), linked, elsewhere)
     with open(destination, "w", encoding="utf-8") as fh:
         fh.write(markup)
     return count

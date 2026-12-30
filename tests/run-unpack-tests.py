@@ -32,8 +32,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import base64
+import collections
 import csv
 import glob
+import html
 import os
 import re
 import shutil
@@ -408,6 +410,158 @@ def case_contents_linked(work):
         ("a link to one of the book's pages leads to its chapter",
          lambda: re.search(r'<a\s+href="ch\d+\.xhtml#page-section-1-1">Section 1\.1</a>', text)
          or print(text)),
+    ]
+
+
+def small_book(path, pages, entries):
+    """An EPUB of pages, {file: (title, body)} in the order they're read,
+    whose navigation has entries, [(file, title, entries under it)]."""
+    def listed(entries):
+        return "<ol>" + "".join(
+            f'<li><a href="{name}">{title}</a>{listed(under) if under else ""}</li>'
+            for name, title, under in entries) + "</ol>"
+    opf = ('<?xml version="1.0"?>\n<package xmlns="http://www.idpf.org/2007/opf" version="3.0" '
+           'unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+           '<dc:identifier id="id">small-book</dc:identifier><dc:title>The Book</dc:title>'
+           '<dc:language>en</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z'
+           '</meta></metadata><manifest><item id="nav" href="nav.xhtml" '
+           'media-type="application/xhtml+xml" properties="nav"/>' + "".join(
+               f'<item id="p{n}" href="{name}" media-type="application/xhtml+xml"/>'
+               for n, name in enumerate(pages)) + "</manifest><spine>" + "".join(
+                   f'<itemref idref="p{n}"/>' for n in range(len(pages))) + "</spine></package>")
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml",
+                   '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:'
+                   'opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" '
+                   'media-type="application/oebps-package+xml"/></rootfiles></container>')
+        z.writestr("book.opf", opf)
+        z.writestr("nav.xhtml", XHTML.format(
+            title="Contents", body=f'<nav epub:type="toc">{listed(entries)}</nav>'))
+        for name, (title, body) in pages.items():
+            z.writestr(name, XHTML.format(title=title, body=body))
+
+
+def rebuilt(work, epub, targets="  epub:\n    format: epub3\n"):
+    """(the run, {chapter file: its body} of the EPUB it built, where the
+    project is), of an EPUB unpacked and converted."""
+    out = os.path.join(work, "project")
+    tool("unpack-epub.py", epub, "-o", out)
+    with open(P(out).config_file(), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n" + targets)
+    built, chapters = tool("convert.py", "-d", out, "--quick"), {}
+    for path in glob.glob(os.path.join(P(out).target_dir("epub"), "*.epub")):
+        with zipfile.ZipFile(path) as z:
+            for name in sorted(z.namelist()):
+                if re.search(r"/text/ch\d+\.xhtml$", name):
+                    page = z.read(name).decode()
+                    chapters[os.path.basename(name)] = page[page.index("<body"):]
+    return built, chapters, out
+
+
+def dead_links(chapters):
+    """Each link between or in chapters whose place isn't there."""
+    ids = {(name, ident) for name, body in chapters.items()
+           for ident in re.findall(r'\sid="([^"]*)"', body)}
+    return [(name, page, ident) for name, body in chapters.items()
+            for page, ident in re.findall(r'\shref="([^"#:]*)#([^"]*)"', body)
+            if (page or name, ident) not in ids]
+
+
+def said_in(markup):
+    """The words of a page, its tags out of it."""
+    return html.unescape(re.sub(r"<[^>]+>", " ", re.sub(
+        r"</?(?:a|em|span|sup)\b[^>]*>", "", markup))).split()
+
+
+def epubchecked(out):
+    """What epubcheck says of the EPUB a project built, "" where it's
+    clean, or where there's no epubcheck here."""
+    jar = os.environ.get("EPUBCHECK_JAR")
+    if not (jar and os.path.exists(jar) and shutil.which("java")):
+        return ""
+    found = subprocess.run(["java", "-jar", jar, *glob.glob(os.path.join(
+        P(out).target_dir("epub"), "*.epub"))], capture_output=True, text=True)
+    return "" if found.returncode == 0 else found.stdout + found.stderr
+
+
+def case_typed_elements(work):
+    """What Pandoc's reader takes out of a page for its epub:type or its
+    role, in the EPUB built of it (lib/epubtypes.py): a book's notes in a
+    file of their own, marked in three ways; a note only an ordinary link
+    names, one of a list of two, and a reference to a paragraph; a title page
+    and a half title page, and a contents list in a chapter. And the notes
+    it makes of a page's: each once, without the number its author gave it
+    and the author's own way back, a link back that says something kept, and
+    what a link names there to be named. No word goes, and no link leads
+    nowhere."""
+    os.makedirs(work)
+    ref = '<a epub:type="noteref" id="{}" href="{}">{}</a>'
+    pages = {
+        "title.xhtml": ("Title Page", '<section epub:type="titlepage"><h1>Title Page</h1>'
+                        "<p>A subtitle, and a dedication.</p></section>"),
+        "half.xhtml": ("Half Title", '<div epub:type="halftitlepage"><p>The Book, by half.</p>'
+                       "</div>"),
+        "one.xhtml": ("One", "<h1>One</h1><p>Alpha" + ref.format("r1", "#n1", "1")
+                      + ', beta<sup id="r2"><a epub:type="noteref" href="#n2">2</a></sup>, '
+                      'gamma<a id="r3"></a><a epub:type="noteref" href="#n3">3</a>.</p>'
+                      '<p>See <a href="#n1">the first</a> and <a href="#r1">where it was</a>.</p>'
+                      '<nav epub:type="toc"><ol><li><a href="two.xhtml">The next chapter</a></li>'
+                      "</ol></nav>"
+                      '<aside epub:type="footnote" id="n1"><p><a href="#r1">1</a>. The first '
+                      'note.</p></aside><aside epub:type="footnote" id="n2"><p><sup>[<a '
+                      'href="#r2">2</a>]</sup> The second note.</p></aside>'
+                      '<aside epub:type="footnote" id="n3"><p>The third, <a href="#r3">said of '
+                      'gamma</a>. <a href="#r3">\u21a9</a></p></aside>'),
+        "two.xhtml": ("Two", "<h1>Two</h1><p>Delta" + ref.format("q1", "notes.xhtml#e1", "1")
+                      + ", epsilon" + ref.format("q2", "notes.xhtml#e2", "2") + ", zeta"
+                      + ref.format("q3", "notes.xhtml#e3", "3") + ".</p>"),
+        "three.xhtml": ("Three", "<h1>Three</h1><p>Eta" + ref.format("s1", "#m1", "1")
+                        + ', theta<a id="s2" href="#m2">2</a>, iota' + ref.format("s3", "#m3", "3")
+                        + '.</p><p id="m1"><a href="#s1">1</a> In a paragraph.</p>'
+                        '<aside epub:type="footnote" id="m2"><p><a href="#s2">2</a> By an ordinary '
+                        'link.</p></aside><section epub:type="footnotes"><ol><li id="m3"><p>One of '
+                        'two.</p></li><li id="m4"><p>The other.</p></li></ol></section>'),
+        "notes.xhtml": ("Notes", '<h1>Notes</h1><section epub:type="rearnotes"><h2>Chapter Two</h2>'
+                        '<ol><li id="e1"><p>The first endnote. <a href="two.xhtml#q1">Back</a></p>'
+                        '</li></ol></section><aside epub:type="footnote" id="e2"><p>The second '
+                        'endnote. <a href="two.xhtml#q2">Back</a></p></aside><div role="doc-endnotes">'
+                        '<ol><li id="e3"><p>The third endnote. <a role="doc-backlink" '
+                        'href="two.xhtml#q3">Back</a></p></li></ol></div>')}
+    epub = os.path.join(work, "small.epub")
+    small_book(epub, pages, [(name, title, ()) for name, (title, _) in pages.items()])
+    built, chapters, out = rebuilt(work, epub, "  epub:\n    format: epub3\n  html:\n"
+                                               "    format: html\n")
+    every = " ".join(chapters.values())
+    has = collections.Counter(said_in(every))
+    gone = {name: list((collections.Counter(said_in(body)) - has).elements())
+            for name, (_, body) in pages.items()}
+    one = next((b for b in chapters.values() if "Alpha" in b), "")
+    three = next((b for b in chapters.values() if "Eta" in b), "")
+    notes = re.findall(r'<aside epub:type="footnote"[^>]*>(.*?)</aside>', one, re.S)
+    page = read(P(out).target_file("html", "notes.html"))
+    return [
+        ("no word of any page is lost", lambda: built.returncode == 0
+         and not any(words for name, words in gone.items() if name != "one.xhtml")
+         or print(gone, built.stderr[-600:])),
+        ("but for the marks and the ways back of the notes that are notes, which it gives them",
+         lambda: set(gone["one.xhtml"]) <= {"1.", "[2]", "\u21a9"} or print(gone["one.xhtml"])),
+        ("no link leads nowhere", lambda: dead_links(chapters) == [] or print(dead_links(chapters))),
+        ("the page's notes are notes, each without its author's number and way back",
+         lambda: [" ".join(said_in(n)) for n in notes]
+         == ["1. The first note. \u21a9\ufe0e", "2. The second note. \u21a9\ufe0e",
+             "3. The third, said of gamma. \u21a9\ufe0e"] or print(notes)),
+        ("an ordinary link to one, and to its reference, find both",
+         lambda: re.search(r'id="page-one--r1"></span><a href="#fn1"', one)
+         and 'id="page-one--n1"' in notes[0] or print(one)),
+        ("a reference to what isn't a note is a link to it, no empty note",
+         lambda: 'epub:type="footnote" role="doc-footnote"' not in three
+         and re.search(r'<a href="[^"]*#page-three--m1"[^>]*>1</a>', three)
+         and "The other." in three or print(three)),
+        ("a web page has its notes too", lambda: all(
+            f"The {n} endnote." in " ".join(page.split()) for n in ("first", "second", "third"))
+         or print(page)),
+        ("epubcheck passes it", lambda: epubchecked(out) == "" or print(epubchecked(out))),
     ]
 
 
@@ -2721,6 +2875,7 @@ CASES = [
     ("a page's references", case_references),
     ("pages the navigation doesn't name", case_unnamed_pages),
     ("links to pages the EPUB doesn't hold", case_contents_linked),
+    ("notes, title pages, and the rest an EPUB's types mark", case_typed_elements),
     ("an older EPUB's encodings and names, and a locked one", case_older_epubs),
     ("names a program may take for its own settings", case_settings_names),
     ("names an unpacker makes itself, and a folder of pages adopted", case_names_made_here),

@@ -191,6 +191,15 @@ local function raw_html(el, block)
                         tag_attributes(el.text), block)
   end
   if tag ~= '' then dropped[tag] = (dropped[tag] or 0) + 1 end
+  -- Pandoc's reader had no element for an <aside> before 3.10, and a book's
+  -- notes are often asides that links name: its id is on an anchor there.
+  if tag == 'aside' and block and not el.text:match('^%s*</') then
+    for _, pair in ipairs(tag_attributes(el.text)) do
+      if pair[1] == 'id' and pair[2] ~= '' then
+        return pandoc.Div({}, pandoc.Attr(pair[2], { 'anchor' }))
+      end
+    end
+  end
   return {}
 end
 

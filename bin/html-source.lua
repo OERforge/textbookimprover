@@ -986,8 +986,23 @@ local function drop_bad_names(el)
   return #bad > 0 and el or nil
 end
 
+-- A type or a role the reader was made to pass by (lib/epubtypes.py),
+-- under its own name again.
+local PASSED_BY = { ['ti-type'] = 'epub:type', ['ti-role'] = 'role' }
+local function types_back(el)
+  local changed = false
+  for given, name in pairs(PASSED_BY) do
+    if el.attributes and el.attributes[given] then
+      el.attributes[name], el.attributes[given] = el.attributes[given], nil
+      changed = true
+    end
+  end
+  return changed and el or nil
+end
+
 local function repair_attributes(el)
-  local named = drop_bad_names(el)
+  local typed = types_back(el)
+  local named = drop_bad_names(typed or el) or typed
   return fix_ids(named or el) or named
 end
 

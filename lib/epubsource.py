@@ -328,10 +328,10 @@ def page_text(data):
 # that name a file.
 REFERRING = ("src", "href", "poster", "data")
 EXTERNAL = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//|#)", re.I)
-# What begins a start tag, or what holds none though it can look as though
-# it does, with what ends each: a comment, a CDATA section, a processing
+# What begins a tag, or what holds none though it can look as though it
+# does, with what ends each: a comment, a CDATA section, a processing
 # instruction, and a script's or a stylesheet's own text.
-OPENS = re.compile(r"<(?:!--|!\[CDATA\[|\?|([A-Za-z_][^\s/>]*))")
+OPENS = re.compile(r"<(?:!--|!\[CDATA\[|\?|(/?[A-Za-z_][^\s/>]*))")
 ENDS = {"<!--": "-->", "<![CDATA[": "]]>", "<?": "?>"}
 RAW_TEXT = re.compile(r"</(script|style)\s*>", re.I)
 # In a start tag: its end, or the mark that opens an attribute's value,
@@ -342,14 +342,14 @@ TAG_ENDS = re.compile(r"""=\s*(["'])|>""")
 ATTRIBUTE = re.compile(r"""(?<![^\s"'=<>/])([^\s"'=<>/]+)(\s*=\s*)(?:"([^"]*)"|'([^']*)')""")
 
 
-def start_tags(markup):
-    """(start, end) of each start tag in a page's markup, in order, each
-    read to its own ">" past any in a quoted value. What a comment, a
-    CDATA section, a script, or a stylesheet holds isn't a tag, nor is one
-    a page about HTML shows as its text (&lt;img src="..."&gt;). The
-    markup is read through once: a mark that opens a value and has no
-    fellow after it is looked for once, and the tag then ends at the
-    first ">"."""
+def tags(markup):
+    """(start, end, name) of each tag in a page's markup, in order, an end
+    tag's name after its slash (/p), each read to its own ">" past any in
+    a quoted value. What a comment, a CDATA section, a script, or a
+    stylesheet holds isn't a tag, nor is one a page about HTML shows as its
+    text (&lt;img src="..."&gt;). The markup is read through once: a mark
+    that opens a value and has no fellow after it is looked for once, and
+    the tag then ends at the first ">"."""
     at, alone = 0, set()
     while True:
         opened = OPENS.search(markup, at)
@@ -360,6 +360,14 @@ def start_tags(markup):
             if closed < 0:
                 return
             at = closed + len(ENDS[opened.group(0)])
+            continue
+        name = opened.group(1).lower()
+        if name.startswith("/"):
+            closed = markup.find(">", opened.end())
+            if closed < 0:
+                return
+            at = closed + 1
+            yield opened.start(), at, name
             continue
         inside = opened.end()
         while True:
@@ -374,8 +382,7 @@ def start_tags(markup):
                 alone.add(mark)
             inside = found.end() if closed < 0 else closed + 1
         at = found.end()
-        yield opened.start(), at
-        name = opened.group(1).lower()
+        yield opened.start(), at, name
         if name in ("script", "style") and markup[at - 2] != "/":
             for closed in RAW_TEXT.finditer(markup, at):
                 if closed.group(1).lower() == name:
@@ -397,9 +404,9 @@ def each_reference(markup, change):
         mark, value = ('"', match.group(3)) if match.group(3) is not None \
             else ("'", match.group(4))
         return f"{match.group(1)}{match.group(2)}{mark}{change(value)}{mark}"
-    for start, end in start_tags(markup):
+    for start, end, name in tags(markup):
         tag = markup[start:end]
-        if "=" in tag:
+        if "=" in tag and not name.startswith("/"):
             pieces += [markup[last:start], ATTRIBUTE.sub(one, tag)]
             last = end
     return "".join(pieces) + markup[last:]

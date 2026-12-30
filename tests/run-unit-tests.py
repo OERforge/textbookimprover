@@ -1175,11 +1175,15 @@ def check_dropped_ids():
             '<p>At <time id="noon" datetime="12:00">noon</time>.</p>')
     alone, count = htmlrepair.repaired(page)
     linked = htmlrepair.repaired(page, {"noon"})[0]
-    noted = ('<p><a role="doc-noteref" href="#fn1">1</a></p>'
-             '<article role="doc-footnote" id="fn1"><p>A note.</p></article>')
+    noted = ('<p><a role="doc-noteref" href="#fn1">1</a></p><section role="doc-endnotes"><ol>'
+             '<li id="fn1"><p>A note.</p></li></ol></section>')
+    listed = ('<ol><li id="a"><p id="b">A</p></li><li id="c">C</li><li id="d"/></ol>'
+              '<body class="k" id="ch"><p><a href="#ch">up</a></p></body>')
     started = time.process_time()
-    for opened in ("<article ", "<article id='x'", '<article "', " href='#", ' href="'):
+    for opened in ("<article ", "<article id='x'", '<article "', " href='#", ' href="',
+                   '<span id="a"></span>', "<body id='x'", "<li id='a'><p"):
         htmlrepair.repaired(opened * 40000)
+        htmlrepair.linked_pages(opened * 40000, "a.html")
     took = time.process_time() - started
     checks = [
         ("an id a link on the page names is on an anchor before the element, which hasn't it now",
@@ -1193,6 +1197,17 @@ def check_dropped_ids():
          lambda: htmlrepair.linked_ids(page) == {"n1", "e%201", "e 1", "c&d"}),
         ("a note reference's is left on the note, by which the reader makes it one",
          lambda: htmlrepair.repaired(noted) == (noted, 0)),
+        ("one that opens an element goes in the paragraph the element opens with, and a "
+         "linked <body>'s in it, first",
+         lambda: htmlrepair.repaired(listed)[0]
+         == ('<ol><li><p><span id="a"></span><span id="b"></span>A</p></li><li><span id="c">'
+             '</span>C</li><li><span id="d"></span></li></ol><body class="k"><div id="ch"></div>'
+             '<p><a href="#ch">up</a></p></body>')),
+        ("a link to another page's place names the page as this one's folder has it",
+         lambda: htmlrepair.linked_pages(
+             "<a href='../b%20c.html#d%C3%A9'><a href=\"#own\"><a href=\"e.html\">"
+             '<a href="https://example.org/f.html#g"><a href="//[h#i">', "x/a.html")
+         == {("b c.html", "d%C3%A9"), ("b c.html", "d\u00e9")}),
         ("and a header cell's on the cell where another cell names it (headers), any other "
          "cell's on an anchor in it",
          lambda: htmlrepair.repaired('<tr><th id="a">A</th><th id="b">B</th><td id="c" '
@@ -1208,6 +1223,100 @@ def check_dropped_ids():
         checks.append(("Pandoc's reader keeps the anchors", lambda: all(
             ident in read(alone) for ident in ('<div id="n1">', '<div id="c&amp;d">'))))
     return checks
+
+
+def check_epub_types():
+    """What an element's epub:type or role would have Pandoc's reader do,
+    settled on the copy it reads (lib/epubtypes.py): the notes the reader
+    is to make of a page's, in the forms the programs that write EPUBs give
+    them, and everything it would take out, passed by."""
+    import epubtypes
+    kept = epubtypes.kept
+    ref = '<a epub:type="noteref" href="#n">1</a>'
+    note = '<aside epub:type="footnote" id="n"><p>{}The note.{}</p></aside>'
+    plain = note.format("", "")
+    own = ('<p>A<a href="#fn1" class="footnote-ref" id="fnref1" epub:type="noteref" '
+           'role="doc-noteref">1</a></p><section class="footnotes" epub:type="footnotes"><hr />'
+           '<aside epub:type="footnote" role="doc-footnote" id="fn1"><p>{}The note.{}</p></aside>'
+           "</section>")
+    listed = ('<section epub:type="{}"><h2>Notes</h2><ol><li id="n">One<ol><li id="i">Of it</li>'
+              '</ol></li><li id="m">Two</li></ol></section>')
+    both = ref + ref.replace("#n", "#m")
+    types = ('<section epub:type="{0}" id="s"><p epub:type="{0}">x</p></section>'
+             '<!-- <p epub:type="{0}"> -->')
+    started = time.process_time()
+    for opened in ('<aside epub:type="footnote" id="n">', '<section epub:type="footnotes"><ol><li id="n">',
+                   ref, '<a epub:type="noteref" href="#n">', '<span id="r">' + ref, "<sup>" + ref,
+                   '<ol role="doc-endnotes"><li>', "type=", 'type="note', '<!-- type="note" ',
+                   '<b><a href="#r">', '<section epub:type="chapter" id="x">'):
+        kept(opened * 40000)
+        kept(ref.replace("href", 'id="r" href') + plain[:-12] + opened.replace('"n"', '"m"') * 40000
+             + "</p></aside>")
+    took = time.process_time() - started
+    # An <aside> as a Pandoc older than 3.10 reads it, its tags raw.
+    raw = subprocess.run(
+        ["pandoc", "-f", "markdown", "-t", "html", "-L", os.path.join(ROOT, "bin", "html-raw.lua")],
+        input="```{=html}\n<aside epub:type='footnote' id='n&amp;1'>\n```\n\nA note.\n\n"
+              "```{=html}\n</aside>\n```\n", capture_output=True, text=True).stdout \
+        if shutil.which("pandoc") else '<div id="n&amp;1" class="anchor">\n\n</div>\n<p>A note.</p>'
+    return [
+        ("an <aside> whose tags arrive raw, as before Pandoc 3.10, leaves its id on an anchor",
+         lambda: raw.split() == '<div id="n&amp;1" class="anchor"> </div> <p>A note.</p>'.split()
+         or fail(raw)),
+        ("a note one reference names stays as it is, and its id with it",
+         lambda: kept(ref + plain) == (ref + plain, {"n"})),
+        ("without the link its number is, nor its way back: the reference's id, or that of what "
+         "it's in, or of the anchor before it",
+         lambda: all(kept(before + note.format(*marks))[0] == before + plain for before, marks in (
+             (ref.replace("href", 'id="r" href'), ('<a href="#r">1</a>. ', "")),
+             (f'<span id="r">{ref}</span>', ('<a class="k" href="#r">1</a>\t', "")),
+             (f'<a id="r"></a>{ref}', ('<sup>[<a href="#r">1</a>]</sup> ', '<a href="#r">\u21a9</a>')),
+             (f'<sup id="r">{ref}</sup>', ("", '<a href="#r"><img src="up.png" alt="Up"/></a>')),
+             (ref.replace("1", '<b id="r">*</b>'), ("", '[<a href="#r">Return to the text</a>]'))))),
+        ("a link back that says something stays, with an anchor for it",
+         lambda: kept(ref.replace("href", 'id="r" href') + note.format("", ' <a href="#r">Of A</a>'))[0]
+         == '<span id="r"></span>' + ref.replace("href", 'id="r" href')
+         + note.format("", ' <a href="#r">Of A</a>')),
+        ("an ordinary link's, here or on another page, to a note has one too",
+         lambda: kept(ref + plain + '<a href="#n">N</a>')[0]
+         == ref + note.format('<span id="n"></span>', "") + '<a href="#n">N</a>'
+         and kept(ref + plain, {"n"})[0] == ref + note.format('<span id="n"></span>', "")),
+        ("an EPUB's page this pipeline wrote loses the number and the way back it wrote",
+         lambda: kept(own.format('<span class="footnote-number">1.</span> ', '<a href="#fnref1" '
+                                 'class="footnote-back" role="doc-backlink">\u21a9\ufe0e</a>'))
+         == (own.format("", ""), {"fn1"})),
+        ("a note is one by any type or role that says so, given the reader's",
+         lambda: kept(ref.replace("epub:type", "role").replace("noteref", "doc-noteref")
+                      + plain.replace("epub:type", "role").replace("footnote", "doc-footnote"))[0]
+         == ref.replace("epub:type", "role").replace("noteref", "doc-noteref")
+         + plain.replace("epub:type", 'epub:type="footnote" role').replace(
+             'role="footnote', 'role="doc-footnote')
+         and kept(both + listed.format("endnotes"))
+         == (both + listed.format("footnotes").replace('"><h2', '" ><h2'), {"n", "m"})),
+        ("one no reference on the page names is passed by, and so is a list with one such, whole, "
+         "and the references to it",
+         lambda: kept(plain) == (plain.replace("epub:type", "data-ti-type"), set())
+         and kept(ref + listed.format("rearnotes"))
+         == ((ref + listed.format("rearnotes")).replace("epub:type", "data-ti-type"), set())
+         and kept('<div role="doc-endnotes"><ol><li>x</li></ol></div>')[0]
+         == '<div data-ti-role="doc-endnotes"><ol><li>x</li></ol></div>'),
+        ("so is a reference to what is no note, one in a note, and two notes of one id",
+         lambda: kept(ref + '<p id="n">x</p>')[0]
+         == ref.replace("epub:type", "data-ti-type") + '<p id="n">x</p>'
+         and kept(plain.replace("The", ref))[1] == set() and kept(ref + plain * 2)[1] == set()),
+        ("one to a note in another file is the reader's to leave",
+         lambda: kept(ref.replace("#n", "b.html#n")) == (ref.replace("#n", "b.html#n"), set())),
+        ("a title page, a half title page, and a contents list are passed by, and a chapter's "
+         "section, and nothing a comment holds",
+         lambda: all(kept(types.format(kind))[0] == types.format(kind).replace(
+             "epub:type", "data-ti-type", 2) for kind in ("titlepage", "halftitlepage", "toc"))
+         and kept(types.format("chapter"))[0] == types.format("chapter").replace(
+             "epub:type", "data-ti-type", 1)),
+        ("any other type is left, and a page with none as it was",
+         lambda: kept(types.format("dedication")) == (types.format("dedication"), set())
+         and kept("<p>A note on type.</p>") == ("<p>A note on type.</p>", set())),
+        ("runs of forty thousand openings are read in time", lambda: took < 30),
+    ]
 
 
 def check_header_cells():
@@ -43230,6 +43339,7 @@ GROUPS = [
     ("a cell and an anchor closed as they open, in an HTML copy", check_closed_tags_in_copy),
     ("an SVG that draws one picture", check_svg_pictures),
     ("the ids of elements Pandoc's reader drops", check_dropped_ids),
+    ("what an EPUB's types have Pandoc's reader do", check_epub_types),
     ("highlighted code's colors", check_highlighting),
     ("one file per chapter", check_one_file_chapters),
     ("groups nested too deep", check_deep_groups),
