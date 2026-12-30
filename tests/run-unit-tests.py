@@ -1124,6 +1124,42 @@ def check_closed_tags_in_copy():
     ]
 
 
+def check_media_in_copy():
+    """A video's or a sound's description in the copy a source target writes
+    of an HTML page (htmlremediate.remediate_images): its aria-label, where
+    a page's is read first. A run asked for one where there was none, and
+    the copy was given nothing of the answer."""
+    import htmlremediate
+    alts = {"clips/a": 'A dot & a "line"', "b": "Two dots", "talk": "A lecture", "e": "Not it",
+            "rule": None, "https://example.org/f": "A song"}
+    page = ('<video src="clips/a.mp4" controls="controls"/>'
+            '<video controls><p>No video here.</p><source src="b.webm" type="video/webm">'
+            '<source src="c.mp4"></video>'
+            "<AUDIO src='talk.mp3#t=10,20' aria-label='Old words' controls></AUDIO>"
+            '<video controls></video><source src="e.mp4"><video><source src="e.mp4">'
+            '<audio src="rule.mp3"></audio><audio src="https://example.org/f.ogg"></audio>')
+    written, counts = htmlremediate.remediate_images(page, alts)
+    started = time.process_time()
+    for opened in ("<video>", "<video ", "<video><source ", '<video><source src="x.mp4">',
+                   "<audio></audio>", "</video><source>"):
+        htmlremediate.remediate_images(opened * 40000, alts)
+    took = time.process_time() - started
+    return [
+        ("each has it, by its own file or the first it names before it ends, one closed as it "
+         "opens and one on a server among them, in place of what its label said",
+         lambda: counts == {"described": 4, "decorative": 0} and written == page
+         .replace('controls="controls"/>', 'controls="controls" aria-label="A dot &amp; a '
+                                           '&quot;line&quot;"/>')
+         .replace("<video controls><p>", '<video controls aria-label="Two dots"><p>')
+         .replace(" aria-label='Old words' controls>", ' controls aria-label="A lecture">')
+         .replace('f.ogg">', 'f.ogg" aria-label="A song">') or fail(written)),
+        ("and written again, it's the same",
+         lambda: htmlremediate.remediate_images(written, alts)[0] == written),
+        ("forty thousand of them, or of the start of one, are read in time",
+         lambda: took < 10 or fail(f"{took:.1f} s")),
+    ]
+
+
 def check_svg_pictures():
     """An SVG that draws one picture file and nothing else, as Calibre
     writes a cover (htmlrepair.svg_pictures): read as the <img> it stands
@@ -33554,6 +33590,10 @@ def check_cased_images_in_copies():
     page = ('<p><img src="assets/Red.png"> <img src="./Assets/my%20pic.png" alt="">'
             ' <img src="assets/blue.png"></p>')
     copied = htmlremediate.remediate_images(page, alts, work)
+    # A backslash for a folder's slash, as Windows writes a path, and as an
+    # EPUB's unpacker leaves one, percent-encoded.
+    windows = htmlremediate.remediate_images(
+        r'<img src="Assets\red.png"><img src="Assets%5Cred.png">', alts, work)
     shutil.rmtree(work, ignore_errors=True)
     return [
         ("an HTML page's image in another case takes its file's alt text, spaces decoded",
@@ -33561,6 +33601,8 @@ def check_cased_images_in_copies():
          and 'alt="A picture"' in copied[0] and copied[1]["described"] == 2),
         ("one naming no file in any case is left as it is",
          lambda: '<img src="assets/blue.png">' in copied[0]),
+        ("one named with a backslash has its file's, percent-encoded or not",
+         lambda: windows[1]["described"] == 2 and windows[0].count('alt="A red square"') == 2),
         ("the Markdown copy's key and the HTML copy's agree",
          lambda: htmlremediate.image_key("assets/Red.png", None) == "assets/Red"
          and mdremediate.sidecar_key("assets/my%20pic.png") == "assets/my pic"
@@ -44079,6 +44121,7 @@ GROUPS = [
     ("the page stylesheet's contrast, light and dark", check_page_css),
     ("an empty header cell a data cell", check_header_cells),
     ("a cell and an anchor closed as they open, in an HTML copy", check_closed_tags_in_copy),
+    ("a video's or a sound's description, in an HTML copy", check_media_in_copy),
     ("an SVG that draws one picture", check_svg_pictures),
     ("the ids of elements Pandoc's reader drops", check_dropped_ids),
     ("a table cell's spans held to what a browser shows", check_table_spans_held),

@@ -32,6 +32,7 @@ saved from a platform is better fixed in the platform.
 Copyright 2026 Robert Szarka
 """
 
+import bisect
 import html as htmllib
 import os
 import re
@@ -61,6 +62,13 @@ LINK_CLOSE = re.compile(r"</a\s*>", re.I)
 # A picture, read through htmlparse.opened_matches.
 IMAGE = re.compile(r"<img\b[^>]*>", re.I)
 IMAGE_OPENING = re.compile(r"<img\b", re.I)
+# A video's or a sound's own tag, where one ends, and the files it names
+# within it, read through htmlparse.opened_matches as a picture is.
+MEDIUM = re.compile(r"<(video|audio)\b[^>]*>", re.I)
+MEDIUM_OPENING = re.compile(r"<(?:video|audio)\b", re.I)
+MEDIUM_CLOSE = re.compile(r"</(video|audio)\b", re.I)
+MEDIUM_FILE = re.compile(r"<source\b[^>]*>", re.I)
+MEDIUM_FILE_OPENING = re.compile(r"<source\b", re.I)
 # A cell: its name, its attributes, and what it holds, None for <td/>.
 CELL = re.compile(r"<(td|th)\b" + ATTRIBUTES + r"(?:/>|>(.*?)</\1\s*>)", re.I | re.S)
 CELL_OPENING = re.compile(r"<(?:td|th)\b", re.I)
@@ -279,6 +287,7 @@ def image_key(src, base=None):
     path = path[2:] if path.startswith("./") else path
     if base and "://" not in path and not os.path.isabs(path) \
             and not os.path.isfile(P(base).referenced(path)):
+        path = path.replace("\\", "/")         # one written as %5C
         cased = next(filter(None, (case_match(folder, path)
                                    for folder in P(base).reference_folders())), None)
         if cased:
@@ -310,11 +319,43 @@ def _svg_said(page, one, alt):
     return f"<{one.prefix}svg{attributes}{said}>{after}"
 
 
+def _src(tag):
+    """A tag's src, or None."""
+    src = re.search(r'\ssrc\s*=\s*("([^"]*)"|\'([^\']*)\')', tag, re.I)
+    if not src:
+        return None
+    return htmllib.unescape(src.group(2) if src.group(2) is not None else src.group(3))
+
+
+def media_files(page):
+    """[(match, address)] of each video and sound in the page: its own
+    tag, and the file it's known by, as the conversion reads one
+    (bin/players.lua): its src, or else the first <source> before it ends."""
+    files = [(m.start(), _src(m.group(0))) for m in htmlparse.opened_matches(
+        MEDIUM_FILE, page, None, MEDIUM_FILE_OPENING)]
+    starts = [start for start, _address in files]
+    ends, found = {"video": [], "audio": []}, []
+    for m in MEDIUM_CLOSE.finditer(page):
+        ends[m.group(1).lower()].append(m.start())
+    for m in htmlparse.opened_matches(MEDIUM, page, None, MEDIUM_OPENING):
+        address = _src(m.group(0))
+        if not address and not m.group(0).endswith("/>"):
+            closings = ends[m.group(1).lower()]
+            first, end = bisect.bisect(starts, m.start()), bisect.bisect(closings, m.start())
+            if first < len(files) and end < len(closings) and files[first][0] < closings[end]:
+                address = files[first][1]
+        if address:
+            found.append((m, address if "://" in address else address.split("#", 1)[0]))
+    return found
+
+
 def remediate_images(page, alts, base=None, stem=None):
     """alts: {path without extension: alt, or None for decorative}; base,
     the page's folder (image_key); stem, the page's name, which a picture
     in media/ is keyed under, as the pages key it (sidecars.page_media_key).
-    Returns (page, counts)."""
+    A video or a sound gets its description as its aria-label, where a
+    page's is read first; one marked decorative is left as it is. Returns
+    (page, counts)."""
     counts = {"described": 0, "decorative": 0}
     if not alts:
         return page, counts
@@ -330,11 +371,8 @@ def remediate_images(page, alts, base=None, stem=None):
 
     def one(m):
         tag = m.group(0)
-        src = re.search(r'\ssrc\s*=\s*("([^"]*)"|\'([^\']*)\')', tag, re.I)
-        if not src:
-            return tag
-        key = key_of(htmllib.unescape(
-            src.group(2) if src.group(2) is not None else src.group(3)))
+        src = _src(tag)
+        key = None if src is None else key_of(src)
         if key is None:
             return tag
         alt = alts[key]
@@ -345,6 +383,17 @@ def remediate_images(page, alts, base=None, stem=None):
             + (" />" if end == -2 else ">")
     page = htmlparse.opened_sub(IMAGE, one, page, None, IMAGE_OPENING)
     pieces, last = [], 0
+    for m, address in media_files(page):
+        key = key_of(address)
+        if key is None or alts[key] is None:
+            continue
+        tag = re.sub(r'\saria-label\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)', "", m.group(0), flags=re.I)
+        end = -2 if tag.endswith("/>") else -1
+        pieces += [page[last:m.start()], tag[:end].rstrip(),
+                   ' aria-label="%s"' % htmllib.escape(alts[key], quote=True), tag[end:]]
+        last = m.end()
+        counts["described"] += 1
+    page, pieces, last = "".join(pieces) + page[last:], [], 0
     for picture in htmlrepair.svg_pictures(page):
         key = key_of(htmllib.unescape(picture.src))
         if key is None:
