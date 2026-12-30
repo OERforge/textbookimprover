@@ -15337,6 +15337,54 @@ def case_html_images(work):
     ]
 
 
+def case_html_svg_pictures(work):
+    """A picture an HTML source frames in an SVG, as Calibre writes a
+    cover: in the page and the EPUB as any other picture is, reported
+    where nothing describes it, and given its sidecar's text in each and
+    in the source target's copy. It was in none of them, and in no
+    report: the SVG's tags went, and what they drew with them."""
+    import importlib.util
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    os.makedirs(work)
+    with open(place(work, "map.png"), "wb") as fh:
+        fh.write(ONE_PIXEL)
+    with open(place(work, "p.html"), "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE html><html lang="en"><head><title>P</title></head><body><h1>P</h1>'
+                 '<div><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink='
+                 '"http://www.w3.org/1999/xlink" width="100%" height="100%" viewBox="0 0 1 1">'
+                 '<image width="1" height="1" xlink:href="map.png"/></svg></div>'
+                 "<p>Words.</p></body></html>")
+    with open(place(work, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
+                 "  copy:\n    format: source\n")
+    command = ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"]
+    started(command, cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    missing = read(work, "image-alt-missing.csv") if exists(work, "image-alt-missing.csv") else ""
+    with open(place(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
+        fh.write("Image,Alt\nmap.png,A map of the valley\n")
+    started(command, cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    page = read(work, "html", "p.html") if exists(work, "html", "p.html") else ""
+    copied = read(work, "copy", "p.html") if exists(work, "copy", "p.html") else ""
+    chapters, pictures = "", []
+    for path in glob.glob(place(work, "epub", "*.epub")):
+        with zipfile.ZipFile(path) as z:
+            pictures = [n for n in z.namelist() if n.endswith(".png")]
+            chapters = "".join(z.read(n).decode() for n in z.namelist() if "/text/ch" in n)
+    return [
+        ("with nothing said of it, it's reported", lambda: "map.png,,p,missing" in missing),
+        ("the page shows it, with the text its row gives",
+         lambda: re.search(r'<img [^>]*src="map\.png"[^>]*alt="A map of the valley"', page)
+         is not None),
+        ("and so does the EPUB, which holds it",
+         lambda: len(pictures) == 1 and 'alt="A map of the valley"' in chapters),
+        ("the copy's SVG has the text as its name, and draws it as it did",
+         lambda: 'viewBox="0 0 1 1" role="img" aria-label="A map of the valley"><title>'
+                 'A map of the valley</title><image width="1" height="1" xlink:href="map.png"/>'
+                 "</svg>" in copied),
+    ]
+
+
 def case_frame_schemes(work):
     """A frame's address is read as a browser reads it: a tab or a line
     break in its scheme (java&#9;script:), which a browser takes out, and
@@ -22068,6 +22116,7 @@ CASES = [
     ("lists in quotations through Word", case_quoted_lists),
     ("ids with spaces in HTML sources", case_html_ids),
     ("decorative images and frame sizes in HTML sources", case_html_images),
+    ("a picture an HTML source frames in an SVG", case_html_svg_pictures),
     ("a frame's scheme read as a browser reads it", case_frame_schemes),
     ("AsciiDoc to Markdown and back", case_asciidoc_markdown),
     ("an AsciiDoc target", case_asciidoc_target),

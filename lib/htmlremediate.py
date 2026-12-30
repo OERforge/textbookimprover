@@ -11,7 +11,9 @@ saved from a platform is better fixed in the platform.
   among the page's tables, as Pandoc numbers them, and changed only when
   its row count and first cell are what the pre-pass saw.
 - **Images.** Alt text from the image-alt sidecar, matched by the image's
-  path, extension aside; `[decorative]` gives alt="".
+  path, extension aside; `[decorative]` gives alt="". An SVG that draws one
+  picture and nothing else (htmlrepair.svg_pictures) is given the text as
+  its name, or hidden.
 - **Links.** From the bare-links sidecar, a bare link's title, and its
   replacement address, which replaces both the address and the text.
 - **Captions.** A description from the table-captions sidecar: for a table
@@ -38,6 +40,7 @@ from urllib.parse import unquote
 
 import headercells
 import htmlparse
+import htmlrepair
 import sidecars
 from names import case_match
 import projectpaths
@@ -280,6 +283,30 @@ def image_key(src, base=None):
     return os.path.splitext(path)[0]
 
 
+# What an SVG's start tag says of it to a reader who can't see it.
+SVG_NAMING = re.compile(r"""(?<!\s)\s+(?:role|aria-(?:label|labelledby|hidden))\s*=\s*"""
+                        r"""(?:"[^"]*"|'[^']*')""", re.I)
+
+
+def _svg_said(page, one, alt):
+    """An SVG that draws one picture (htmlrepair.SvgPicture), given the
+    alternative text alt as its name and its title, or, alt None, hidden
+    from a reader who can't see it."""
+    attributes = SVG_NAMING.sub("", " " + one.attributes.strip()).rstrip()
+    after = page[one.opened:one.end]
+    if alt is None:
+        said = ' aria-hidden="true"'
+    else:
+        said = ' role="img" aria-label="%s"' % htmllib.escape(alt, quote=True)
+        text = htmllib.escape(alt, quote=False)
+        if one.titled:
+            start, end = (at - one.opened for at in one.titled)
+            after = after[:start] + text + after[end:]
+        else:
+            after = f"<{one.prefix}title>{text}</{one.prefix}title>" + after
+    return f"<{one.prefix}svg{attributes}{said}>{after}"
+
+
 def remediate_images(page, alts, base=None, stem=None):
     """alts: {path without extension: alt, or None for decorative}; base,
     the page's folder (image_key); stem, the page's name, which a picture
@@ -289,18 +316,23 @@ def remediate_images(page, alts, base=None, stem=None):
     if not alts:
         return page, counts
 
+    def key_of(path):
+        """The path's key in alts, or None."""
+        for key in (sidecars.page_media_key(stem, sidecars.pandoc_uri(path)),
+                    os.path.splitext(path[2:] if path.startswith("./") else path)[0]):
+            if key in alts:
+                return key
+        key = image_key(path, base)
+        return key if key in alts else None
+
     def one(m):
         tag = m.group(0)
         src = re.search(r'\ssrc\s*=\s*("([^"]*)"|\'([^\']*)\')', tag, re.I)
         if not src:
             return tag
-        path = htmllib.unescape(src.group(2) if src.group(2) is not None else src.group(3))
-        key = sidecars.page_media_key(stem, sidecars.pandoc_uri(path))
-        if key not in alts:
-            key = os.path.splitext(path[2:] if path.startswith("./") else path)[0]
-        if key not in alts:
-            key = image_key(path, base)
-        if key not in alts:
+        key = key_of(htmllib.unescape(
+            src.group(2) if src.group(2) is not None else src.group(3)))
+        if key is None:
             return tag
         alt = alts[key]
         tag = re.sub(r'\salt\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)', "", tag, flags=re.I)
@@ -308,7 +340,16 @@ def remediate_images(page, alts, base=None, stem=None):
         counts["decorative" if alt is None else "described"] += 1
         return tag[:end].rstrip() + ' alt="%s"' % htmllib.escape(alt or "", quote=True) \
             + (" />" if end == -2 else ">")
-    return re.sub(r"<img\b[^>]*>", one, page, flags=re.I), counts
+    page = re.sub(r"<img\b[^>]*>", one, page, flags=re.I)
+    pieces, last = [], 0
+    for picture in htmlrepair.svg_pictures(page):
+        key = key_of(htmllib.unescape(picture.src))
+        if key is None:
+            continue
+        pieces += [page[last:picture.start], _svg_said(page, picture, alts[key])]
+        last = picture.end
+        counts["decorative" if alts[key] is None else "described"] += 1
+    return "".join(pieces) + page[last:], counts
 
 
 def remediate_links(page, links):

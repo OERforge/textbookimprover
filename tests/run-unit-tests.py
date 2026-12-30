@@ -1115,6 +1115,53 @@ def check_closed_tags_in_copy():
     ]
 
 
+def check_svg_pictures():
+    """An SVG that draws one picture file and nothing else, as Calibre
+    writes a cover (htmlrepair.svg_pictures): read as the <img> it stands
+    for, and given a person's text, or hidden, in the copy a source target
+    writes (htmlremediate.remediate_images)."""
+    import htmlremediate
+    import htmlrepair
+    cover = ('<div>\n <svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 6 8" '
+             'preserveAspectRatio="none">\n  <image width="6" height="8" '
+             'xlink:href="img/R&amp;D%201.png"/>\n </svg>\n</div>')
+    named = ('<svg:svg id="s" role="none" aria-label="A &quot;map&quot;"><svg:title>Map</svg:title>'
+             '<svg:desc>Of it</svg:desc><svg:image xlink:href="map.png"></svg:image></svg:svg>')
+    hidden = '<svg aria-hidden="true"><image href="rule.png" /></svg>'
+    drawing = '<svg><image href="base.png"/><path d="M0 0h9"/></svg>'
+    alts = {"img/R&D 1": 'Cover: "R & D" <1>', "map": None, "rule": "A rule", "base": "A base"}
+    written, counts = htmlremediate.remediate_images(cover + named + hidden + drawing, alts)
+    said = 'Cover: &quot;R &amp; D&quot; &lt;1&gt;'
+    shown = htmlrepair.svg_pictures_shown
+    started = time.process_time()
+    for opened in ("<svg>", "<svg '", "<svg><image ", "<svg><title>", "<svg> "):
+        htmlrepair.svg_pictures(opened * 40000)
+    took = time.process_time() - started
+    return [
+        ("one is read as its picture, with no alt where it says nothing",
+         lambda: shown(cover) == ('<div>\n <img src="img/R&amp;D%201.png" />\n</div>', 1)),
+        ("with the name it gives where it gives one, by its label before its title, its id kept, "
+         "and as decorative where it's hidden",
+         lambda: shown(named.replace('role="none" ', ""))[0]
+         == '<img id="s" src="map.png" alt="A &quot;map&quot;" />'
+         and shown(named)[0] == '<img id="s" src="map.png" alt="" />'
+         and shown(hidden)[0] == '<img src="rule.png" alt="" />'),
+        ("a drawing that shows a picture among others isn't one", lambda: shown(drawing)
+         == (drawing, 0)),
+        ("a person's text is its name and its title in the copy, and one marked decorative is "
+         "hidden, whatever either said before",
+         lambda: counts == {"described": 2, "decorative": 1}
+         and f'preserveAspectRatio="none" role="img" aria-label="{said}"><title>'
+             'Cover: "R &amp; D" &lt;1&gt;</title>\n  <image' in written
+         and '<svg:svg id="s" aria-hidden="true"><svg:title>Map</svg:title>' in written
+         and '<svg role="img" aria-label="A rule"><title>A rule</title>' in written
+         and written.endswith(drawing)),
+        ("and written again, it's the same",
+         lambda: htmlremediate.remediate_images(written, alts)[0] == written),
+        ("runs of forty thousand openings are read in time", lambda: took < 10),
+    ]
+
+
 def check_header_cells():
     """An empty header cell written as a data cell (lib/headercells.py),
     as the pages, the EPUB's chapters, the presentations, and the copy of
@@ -43133,6 +43180,7 @@ GROUPS = [
     ("the page stylesheet's contrast, light and dark", check_page_css),
     ("an empty header cell a data cell", check_header_cells),
     ("a cell and an anchor closed as they open, in an HTML copy", check_closed_tags_in_copy),
+    ("an SVG that draws one picture", check_svg_pictures),
     ("highlighted code's colors", check_highlighting),
     ("one file per chapter", check_one_file_chapters),
     ("groups nested too deep", check_deep_groups),

@@ -103,6 +103,7 @@ def repaired(markup):
 
     markup = _INSIDE.sub(inside, markup)
     markup = _BEFORE.sub(before, markup)
+    markup = svg_pictures_shown(markup)[0]
     markup, marked = decorative_images(markup)
     markup, titled = title_block_id(markup)
     markup = NOTES_HEADING.sub("", markup)
@@ -150,6 +151,77 @@ def decorative_images(markup):
         count += 1
         return "<img" + attrs + ">"
     return _IMG.sub(mark, markup), count
+
+
+# An SVG that draws one picture file and nothing else, and what it says of
+# it: its start tag, any title and description, and its <image>, the names
+# with a prefix or without (<svg:svg>), as XHTML may give them one.
+_TAG = r"((?:[^<>\"']|\"[^\"]*\"|'[^']*')*)"
+_SVG_PICTURE = re.compile(
+    rf"<((?:[A-Za-z_][\w.-]*:)?)svg\b{_TAG}>\s*"
+    r"(?:<\1title\b[^<>]*>([^<]*)</\1title\s*>\s*)?(?:<\1desc\b[^<>]*>[^<]*</\1desc\s*>\s*)?"
+    rf"<\1image\b{_TAG}(?:(?<=/)>|>\s*</\1image\s*>)\s*</\1svg\s*>", re.I)
+
+
+class SvgPicture:
+    """An SVG in a page that draws one picture file and nothing else: start
+    and end, where it is in the page; opened, where its start tag ends;
+    prefix, its names' (svg:) or ""; attributes, its start tag's, as
+    written; titled, where its title is, or None; src, the picture's
+    address as the page writes it; name, the text it gives a reader who
+    can't see it, or ""; and hidden, whether it says there's nothing to
+    miss."""
+
+    __slots__ = ("start", "end", "opened", "prefix", "attributes", "titled", "src", "name",
+                 "hidden")
+
+
+def svg_pictures(markup):
+    """Each SvgPicture in a page, in order. Calibre, and other programs
+    that make EPUBs, put a book's cover, and a picture that fills the
+    screen, in an SVG so that it's fitted to the screen's size."""
+    found = []
+    for match in _SVG_PICTURE.finditer(markup):
+        src = re.search(_ATTR % r"(?:xlink:)?href", match.group(4), re.I)
+        if not src:
+            continue
+        one = SvgPicture()
+        one.start, one.end = match.span()
+        one.opened = match.end(2) + 1
+        one.prefix, one.attributes = match.group(1), match.group(2)
+        one.titled = match.span(3) if match.group(3) is not None else None
+        one.src = src.group(1).strip("\"'").strip()
+
+        def said(name):
+            value = re.search(_ATTR % name, one.attributes, re.I)
+            return html.unescape(value.group(1).strip("\"'")).strip() if value else ""
+        one.name = " ".join((said("aria-label")
+                             or html.unescape(match.group(3) or "")).split())
+        one.hidden = said("aria-hidden").lower() == "true" \
+            or said("role").lower() in ("presentation", "none")
+        found.append(one)
+    return found
+
+
+def svg_pictures_shown(markup):
+    """(markup, count): each SVG that draws one picture and nothing else
+    (svg_pictures) made the <img> it stands for, with the name it gives,
+    so that the picture is read as any other is. With raw HTML on, Pandoc's
+    reader gives an <svg>'s tags as raw markup, which the conversion drops
+    (html-raw.lua), and what they draw goes with them: a cover as Calibre
+    writes it was an empty page in every output, and in no report
+    (measured, Pandoc 3.15)."""
+    pieces, last, count = [], 0, 0
+    for one in svg_pictures(markup):
+        alt = ' alt=""' if one.hidden else \
+            f' alt="{html.escape(one.name, quote=True)}"' if one.name else ""
+        kept = re.search(_ID, " " + one.attributes, re.I)
+        mark = "'" if '"' in one.src else '"'
+        pieces += [markup[last:one.start],
+                   f"<img{kept.group(0) if kept else ''} src={mark}{one.src}{mark}{alt} />"]
+        last = one.end
+        count += 1
+    return "".join(pieces) + markup[last:], count
 
 
 _TITLE_H1 = re.compile(
