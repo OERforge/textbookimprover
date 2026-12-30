@@ -367,6 +367,40 @@ def case_unnamed_pages(work):
     ]
 
 
+def case_places_inside(work):
+    """An entry of the navigation that names a place inside a page, past
+    its heading, or past more than a line or two: not the page's title,
+    which is the page's own, and the page is in contents where it's read.
+    One that names a place at the start of a page, after its publisher's
+    name, an ornament, or the number of the printed page, is."""
+    os.makedirs(work)
+    pages = {
+        "one.xhtml": ("The Whole", '<h1>The Whole</h1><p>Of it.</p><h2 id="a">First</h2><p>Words.</p>'
+                      '<h2 id="b">Second</h2><p>Words.</p>'),
+        "two.xhtml": ("Two", '<p>The Press</p><p><img src="t.png" alt=""/></p><span epub:type='
+                      '"pagebreak">12</span><h2 id="c">Third</h2><p>Words.</p>'),
+        "three.xhtml": ("Three", "<p>" + "Words. " * 30 + '</p><h2 id="d">Fourth</h2><p>Words.</p>')}
+    epub = os.path.join(work, "small.epub")
+    small_book(epub, pages, [("one.xhtml#a", "First", ()), ("one.xhtml#b", "Second", ()),
+                             ("two.xhtml#c", "Third", ()), ("three.xhtml#d", "Fourth", ())],
+               ("t.png",))
+    out = os.path.join(work, "project")
+    tool("unpack-epub.py", epub, "-o", out)
+    contents = read(P(out).project_file()).split("  contents:\n")[1]
+    with open(P(out).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
+        report = {(r["Where"], r["Check"]): r["Detail"] for r in csv.DictReader(fh)}
+    return [
+        ("a page is titled by the entry that names its start alone",
+         lambda: contents == '    - page: one\n    - page: two\n      title: "Third"\n'
+                             '    - page: three\n' or print(contents)),
+        ("the others are said to be inside a page, and the page to be named only there",
+         lambda: report[("navigation", "entries-inside-pages")].startswith("3 navigation entries")
+         and "only places inside it" in report[("one.html", "not-in-navigation")]
+         and "only places inside it" in report[("three.html", "not-in-navigation")]
+         or print(report)),
+    ]
+
+
 def case_contents_linked(work):
     """A page's link to the EPUB's own navigation document, which isn't
     unpacked, and one to a page the book hasn't: in the EPUB built of it
@@ -2947,6 +2981,7 @@ CASES = [
     ("a file the manifest names beside the package", case_beside_package),
     ("a page's references", case_references),
     ("pages the navigation doesn't name", case_unnamed_pages),
+    ("entries of the navigation that name a place inside a page", case_places_inside),
     ("links to pages the EPUB doesn't hold", case_contents_linked),
     ("notes, title pages, and the rest an EPUB's types mark", case_typed_elements),
     ("a page's title, once", case_titles_once),

@@ -41,6 +41,7 @@ import os
 import posixpath
 import re
 import sys
+from urllib.parse import unquote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
@@ -144,14 +145,22 @@ def main():
     placed = Placed(out, args.part, args.epub, "epub", from_run=args.from_run)
     os.makedirs(out, exist_ok=True)
 
-    # The pages: text as shipped, references moved.
-    links_to_pages = {}
+    # The pages: text as shipped, references moved. The places the
+    # navigation names in each, for those that aren't where it starts.
+    links_to_pages, places, inside = {}, {}, {}
+    for _depth, _title, path, fragment in outline:
+        if fragment:
+            places.setdefault(path, set()).add(fragment)
     for path, linear in package.spine:
         if path not in names:
             continue
         markup, why = epubsource.page_text(package.read(path))
         if why:
             notes.append((names[path] + ".html", *why))
+        if path in places:
+            found = epubsource.places_inside(markup)
+            inside[path] = {place for place in places[path]
+                            if place in found or unquote(place) in found}
         rewritten = epubsource.rewrite_references(markup, path, names,
                                                   package.root)
         links_to_pages[path] = len(set(re.findall(
@@ -202,7 +211,8 @@ def main():
                           f"declared {kind or 'nothing'}; begins "
                           + repr(data[:40].decode("latin-1").strip())))
 
-    tree, named = contents_tree(outline, names, notes)
+    tree, named = contents_tree(outline, names, notes,
+                                lambda path, place: place in inside.get(path, ()))
     flagged = {}
     for path, count in links_to_pages.items():
         if len(names) >= 6 and count >= 0.6 * (len(names) - 1):
@@ -213,11 +223,13 @@ def main():
                           f"links to {count} of {len(names)} pages; if it is "
                           "the book's own table of contents, 'generate: toc' "
                           "in contents replaces it"))
+    inside = {names[path] for path, found in inside.items() if found}
     for page in place_unnamed(tree, dict.fromkeys(names[p] for p, _ in package.spine
                                                   if p in names), named):
         notes.append((page + ".html", "not-in-navigation",
-                      "in the spine, named by no navigation entry; in "
-                      "contents where the spine has it, with no title"))
+                      ("in the spine, and the navigation names only places inside it; in "
+                       if page in inside else "in the spine, named by no navigation entry; in ")
+                      + "contents where the spine has it, with no title"))
 
     meta = dict(package.metadata)
     meta["people"] = sort_people(package.people, notes)

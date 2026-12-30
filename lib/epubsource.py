@@ -392,6 +392,53 @@ def tags(markup):
                 return
 
 
+# What says more than where a page starts: a heading, or more words than a
+# line or two, a publisher's or a book's name over a chapter's title.
+_HEADINGS = {f"h{level}" for level in range(1, 7)}
+A_LINE_OR_TWO = 20
+
+
+def places_inside(markup):
+    """The ids of a page's places that are inside it, past a heading or
+    more words than A_LINE_OR_TWO: what an entry of the navigation that
+    names one is the title of is that place, and not the page. The number
+    of a printed page isn't counted, nor a picture, since an ornament often
+    stands over a chapter's title."""
+    found, past = set(), False
+    words, heading = 0, None        # so far, and [its name, its words] of one that's open
+    number = None                   # the element that holds a printed page's number
+    last = None if "<body" in markup.lower() else 0
+    for start, end, name in tags(markup):
+        if last is None:
+            last = end if name == "body" else None
+            if last is None:
+                continue
+        elif not past and number is None:
+            said = len(markup[last:start].split())
+            words += said
+            if heading:
+                heading[1] += said
+            past = words > A_LINE_OR_TWO
+        last = end
+        if name.startswith("/"):
+            if number == name[1:]:
+                number = None
+            elif heading and heading[0] == name[1:]:
+                past, heading = past or heading[1] > 0, None
+            continue
+        if name in _HEADINGS:
+            heading = [name, 0]
+        for match in ATTRIBUTE.finditer(markup, start, end):
+            attribute = match.group(1).lower()
+            value = match.group(3) if match.group(3) is not None else match.group(4)
+            if past and (attribute == "id" or attribute == "name" and name == "a"):
+                found.add(html.unescape(value))
+            elif number is None and markup[end - 2] != "/" and attribute in ("epub:type", "role") \
+                    and {"pagebreak", "doc-pagebreak"}.intersection(value.split()):
+                number = name
+    return found
+
+
 def each_reference(markup, change):
     """markup with each reference in its start tags (REFERRING), as the
     page writes it, made change(reference), and nothing else touched."""

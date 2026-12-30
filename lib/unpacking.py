@@ -1147,20 +1147,21 @@ def yaml_string(text):
 CONTENTS_DEPTH = 16
 
 
-def contents_tree(outline, names, notes):
+def contents_tree(outline, names, notes, inside_page=None):
     """The navigation's entries as a contents tree. An entry that names a
     page is that page; one with entries beneath it is a group, opened by
     its own page when it has one. An entry that points inside a page
-    (a fragment, after the page has already been named) is not a page
-    and is reported: that is the split's work. An entry deeper than
-    CONTENTS_DEPTH is kept at that depth, after the entry above it, and
-    said."""
+    (a fragment, after the page has already been named, or one that
+    inside_page(path, fragment), where it's given, says is past the page's
+    start) is not a page and is reported: that is the split's work. An
+    entry deeper than CONTENTS_DEPTH is kept at that depth, after the
+    entry above it, and said."""
     tree, stack, seen, inside, deep = [], [], set(), 0, 0
     for depth, title, path, fragment in outline:
         if depth >= CONTENTS_DEPTH:
             depth, deep = CONTENTS_DEPTH - 1, deep + 1
         page = names.get(path)
-        if page is None or page in seen:
+        if page is None or page in seen or inside_page and inside_page(path, fragment):
             if page is not None:
                 inside += 1
             node = {"title": title, "items": []}
@@ -1177,9 +1178,8 @@ def contents_tree(outline, names, notes):
                       "entry above it"))
     if inside:
         notes.append(("navigation", "entries-inside-pages",
-                      f"{inside} navigation entries point inside a page "
-                      "already named; pages.split_level in conversion.yaml "
-                      "cuts a page at its headings"))
+                      f"{inside} navigation entries point inside a page, not at its start; "
+                      "pages.split_level in conversion.yaml cuts a page at its headings"))
 
     def prune(nodes):
         out = []
