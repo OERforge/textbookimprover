@@ -33,8 +33,10 @@ a camera's.
 
 Everything is read as untrusted: each size and offset is held to what
 holds it, a structure read into memory to METADATA_MOST, a file's pieces
-to MOST_PIECES, and its tags to MOST_TAGS; a tag that can't be read is taken out whole, and
-a file whose own structure can't be is left, and said (Unread).
+to MOST_PIECES, its tags to MOST_TAGS, and what's to change in it, which
+is held until all of it is found, to MOST_CHANGES and HELD_MOST; a tag
+that can't be read is taken out whole, and a file whose own structure
+can't be is left, and said (Unread).
 
 Copyright 2026 Robert Szarka
 
@@ -77,6 +79,15 @@ MOST_RUNS = 1 << 20
 # is some four million pages, and a file of nothing but empty ones would
 # be read for hours.
 MOST_PIECES = 1 << 22
+# The most changes made to one file, and the most bytes of them that
+# aren't zeros. Each is held until all of them are found, so a small file
+# of nothing but short things to take out, or a long one of several long
+# tags, was held many times over: measured, 2026-12-29, a WebM of 7.8 MB,
+# four million empty elements of no known name, took 631 MB and 35 s, and
+# an MP3 of 480 MB, eight tags of 60 MB each, 798 MB. A camera's readings
+# are a run a second (MOST_RUNS). Past either a file is left, and said.
+MOST_CHANGES = 1 << 20
+HELD_MOST = METADATA_MOST
 # The most things said to have gone from one file, the rest counted.
 MOST_SAID = 60
 # How many tags are read of a file's, each held apart while they are, and
@@ -233,6 +244,7 @@ class File:
         self.writes = []            # (where, bytes, how many zeros after them)
         self.cut = None             # the file's new end
         self.said, self.left, self.more, self.pieces, self.tags = [], [], 0, 0, 0
+        self.held = 0               # the bytes of writes that aren't zeros at their end
 
     def read(self, at, count):
         if at < 0 or count < 0 or at + count > self.end:
@@ -254,7 +266,16 @@ class File:
             raise Unread(f"it has more than {MOST_TAGS} tags")
 
     def write(self, at, data, zeros=0):
-        self.writes.append((at, data, zeros))
+        """data to be written at a place, and zeros after it. The zeros
+        at data's own end are counted with those, so what's held is what
+        the file keeps there, however much room it had."""
+        kept = data.rstrip(b"\0")
+        self.held += len(kept)
+        if len(self.writes) >= MOST_CHANGES:
+            raise Unread(f"it has more than {MOST_CHANGES} things to take out")
+        if self.held > HELD_MOST:
+            raise Unread("what it keeps of its tags is past what's held at once")
+        self.writes.append((at, kept, zeros + len(data) - len(kept)))
 
     def gone(self, what):
         if what not in self.said:
@@ -1415,7 +1436,7 @@ class Ogg:
                 break                       # cut short in its last page
             serial = head[14:18]
             if head[5] & 2:
-                self.streams[serial] = {"number": 0, "pieces": [], "kind": None}
+                self.streams[serial] = {"number": 0, "pieces": [], "kind": None, "long": 0}
             if self.streams.get(serial) is not None:
                 self.page(at, laces, serial)
             at = stop
@@ -1434,10 +1455,14 @@ class Ogg:
             if lace == 255 and index + 1 < len(laces):
                 continue
             stream["pieces"].append((start, at, size))
+            # A packet that never ends would have every page's place kept.
+            stream["long"] += size
+            if stream["long"] > METADATA_MOST:
+                raise Unread("one of its first packets is past what's read")
             at, size = at + size, 0
             if lace < 255:
                 done = self.packet(stream)
-                stream["number"], stream["pieces"] = stream["number"] + 1, []
+                stream["number"], stream["pieces"], stream["long"] = stream["number"] + 1, [], 0
                 if done:
                     self.streams[serial] = None
                     return
@@ -1450,6 +1475,8 @@ class Ogg:
             stream["kind"] = next((kind for begins, kind in OGG_KINDS
                                    if head.startswith(begins)), None)
             if stream["kind"] == "skeleton" and length >= 64 and not self.file.kept(DATE):
+                if length > METADATA_MOST - self.held:
+                    raise Unread("one of its first packets is past what's read")
                 data = self.data(pieces)
                 if data[44:64].strip(b"\0"):
                     self.file.gone("Ogg UTC (date)")

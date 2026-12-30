@@ -2961,6 +2961,108 @@ def check_media_damage():
     ]
 
 
+def check_media_held():
+    """lib/mediastrip.py holds a file's changes until all of them are
+    found: no more of them than MOST_CHANGES, and of their bytes no more
+    than HELD_MOST, past either of which the file is left as it was, and
+    said; the zeros a change ends in are counted, not held, so what a tag
+    or a cover leaves behind costs nothing; and an Ogg packet that runs
+    from page to page is followed no further than METADATA_MOST, its
+    first among them."""
+    import mediastrip
+    import metastrip
+
+    def left(result, before):
+        said, after = result[0], result[1]
+        return [str(what)[:9] for what in said] == ["not read "] and after == before \
+            and isinstance(said[0], metastrip.Left)
+
+    def webm(count):
+        """A WebM of nothing but empty elements of no known name."""
+        return ebml("1A45DFA3") + ebml("18538067", ebml("F7") * count)
+
+    title = b"TIT2" + struct.pack(">I", 601) + bytes(3) + b"t" * 600
+
+    def tagged(count, room=0):
+        """An MP3 of count ID3 tags, each a title of 600 letters, which
+        stays, a frame of a program's own, which goes, and room."""
+        frames = b"TXXX\0\0\0\x0c\0\0\0dummy\0gone." + title
+        size = len(frames) + room
+        return (b"ID3\3\0\0" + bytes(size >> shift & 0x7F for shift in (21, 14, 7, 0))
+                + frames + bytes(room)) * count + b"\xff\xfbdummy"
+
+    def with_most(name, value, made):
+        was = getattr(mediastrip, name)
+        setattr(mediastrip, name, value)
+        try:
+            return made()
+        finally:
+            setattr(mediastrip, name, was)
+
+    few, many = (with_most("MOST_CHANGES", 50, lambda count=count: media_file(webm(count), ".webm"))
+                 for count in (50, 51))
+    short, long, roomy, cover = with_most("HELD_MOST", 1500, lambda: (
+        media_file(tagged(2), ".mp3"), media_file(tagged(3), ".mp3"),
+        media_file(tagged(1, 100000), ".mp3"),
+        media_file(b"fLaC\x86\0\x13\x88" + b"x" * 5000 + b"dummy", ".flac")))
+    # A skeleton's first packet, with its date; one too long to read, in
+    # one page; one within what's read that the pages already held for
+    # another stream's comments leave no room for; and comments just
+    # within it, after a first packet.
+    dated = b"fishead\0" + bytes(36) + b"2026-12-29T00:00:00Z" + bytes(16)
+    comments = b"OpusTags" + struct.pack("<I", 5) + b"dummy" + struct.pack("<II", 1, 9) \
+        + b"title=dot"
+    unended = ogg_pages([b"OpusHead", b"OpusTags" + b"x" * 2000], most=1)
+    unended = unended[:unended.rindex(b"OggS")]
+    packets = {
+        "dated": ogg_pages([dated]),
+        "long": ogg_pages([b"fishead\0" + b"x" * 892]),
+        "after": ogg_pages([b"OpusHead", comments]) + ogg_pages([b"fishead\0" + b"x" * 542],
+                                                                serial=b"dum2"),
+        "unended": unended,
+        "near": ogg_pages([b"OpusHead", b"OpusTags" + struct.pack("<I", 5) + b"dummy"
+                           + struct.pack("<II", 1, 574) + b"title=" + b"t" * 568])}
+    paged = with_most("METADATA_MOST", 600, lambda: {
+        name: media_file(data, ".ogg") for name, data in packets.items()})
+    plenty = media_file(packets["after"], ".ogg")
+
+    return [
+        ("a file of as many things to take out as are held has them taken out, and one of one "
+         "more is left as it was, and said",
+         lambda: [str(what) for what in few[0]] == ["WebM element 0xF7"]
+         and few[1].count(b"\xf7") == 0 and len(few[1]) == len(webm(50)) and left(many, webm(51))
+         and "more than 50 things to take out" in many[0][0]
+         or fail(repr((few[0], many[0])))),
+        ("tags whose kept frames are within what's held of one file are rewritten, and where a "
+         "third takes them past it the file is left as it was, and said",
+         lambda: [str(what) for what in short[0]] == ["ID3 TXXX dummy"]
+         and short[1].count(title) == 2 and b"gone" not in short[1]
+         and len(short[1]) == len(tagged(2)) and left(long, tagged(3))
+         and "past what's held at once" in long[0][0]
+         or fail(repr((short[0], long[0])))),
+        ("the zeros a change ends in aren't held: a tag's room of a hundred thousand bytes and "
+         "a cover's five thousand cost nothing of it, and are written",
+         lambda: [str(what) for what in roomy[0]] == ["ID3 TXXX dummy"]
+         and roomy[1] == tagged(1, 100000).replace(b"TXXX\0\0\0\x0c\0\0\0dummy\0gone." + title,
+                                                   title + bytes(22))
+         and [str(what) for what in cover[0]] == ["FLAC cover picture"]
+         and cover[1] == b"fLaC\x81\0\x13\x88" + bytes(5000) + b"dummy"
+         or fail(repr((roomy[0], cover[0], cover[1][:12])))),
+        ("an Ogg skeleton's date goes from its first packet; a first packet longer than is "
+         "read, one that the pages held for another stream's comments leave no room for, and "
+         "comments that run from page to page without an end leave the file as it was, and "
+         "said; comments just within what's read, after a first packet, are read",
+         lambda: [str(what) for what in paged["dated"][0]] == ["Ogg UTC (date)"]
+         and b"2026-12-29" not in paged["dated"][1]
+         and all(left(paged[name], packets[name]) for name in ("long", "after", "unended"))
+         and all("past what's read" in paged[name][0][0] for name in ("long", "after", "unended"))
+         and [str(what) for what in paged["near"][0]] == ["Ogg vendor (software)"]
+         and paged["near"][1].count(b"t" * 568) == 1
+         and [str(what) for what in plenty[0]] == ["Ogg vendor (software)", "Ogg UTC (date)"]
+         or fail(repr({name: result[0] for name, result in paged.items()}) + repr(plenty[0]))),
+    ]
+
+
 def check_media_long_run():
     """lib/mediastrip.py leaves a camera's readings where their sample
     lies in a played track's long run of samples, past another played
@@ -42239,6 +42341,7 @@ GROUPS = [
     ("lib/mediastrip.py, a sound's metadata taken out", check_media_tags),
     ("lib/mediastrip.py, a video in a zip, among the sources, and by hand", check_media_places),
     ("lib/mediastrip.py, damaged files", check_media_damage),
+    ("lib/mediastrip.py, what's held of a file's changes", check_media_held),
     ("lib/mediastrip.py, readings in a played track's long run", check_media_long_run),
     ("util/strip-metadata.py, files stripped outside a project", check_strip_utility),
     ("the strip's bounds: a zip's members, a copy read back, the utility's limits",
