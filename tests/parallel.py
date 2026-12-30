@@ -130,7 +130,8 @@ def stop():
 def slots():
     """How many workers the run shares, or 0 when nothing is shared;
     the folder is read again when it was last read LIST seconds ago or
-    more, for a slot added since."""
+    more, for a slot added since. A folder that was there and is gone is
+    a run that's over, however it ended, so nothing more is to start."""
     with _slots["lock"]:
         now = time.monotonic()
         if _slots["listed"] is None:
@@ -141,8 +142,10 @@ def slots():
         if _slots["folder"]:
             try:
                 names = sorted(os.listdir(_slots["folder"]))
-            except OSError:                   # the folder gone: a run that's over
+            except OSError:
                 names = []
+                if _slots["names"]:
+                    _stopped.set()
             for name in names:
                 if name not in _slots["names"]:
                     try:
@@ -269,15 +272,19 @@ def forked(function, items, jobs, order=None):
     failed checks, each run in a fork of this process: yields (item,
     (status, output)) in the items' order. This process has one thread,
     since a fork copies only the thread that made it, and what another
-    held stays held in the copy."""
+    held stays held in the copy. Stopped is raised, when the cases running
+    are done, where the run is over and some haven't been started."""
     waiting = list(order or items)
     running, ended = {}, {}
     try:
         for item in items:
             while item not in ended:
                 while waiting and len(running) < jobs:
-                    held = _take() if slots() else None
-                    if held is None and _slots["files"]:
+                    shared = slots()
+                    if _stopped.is_set():
+                        raise Stopped()
+                    held = _take() if shared else None
+                    if held is None and shared:
                         break
                     started, output = waiting.pop(0), tempfile.TemporaryFile()
                     running[_fork(function, started, output)] = started, held, output
@@ -414,6 +421,8 @@ def main():
         try:
             held = None
             while slots() and held is None:
+                if _stopped.is_set():         # the run is over
+                    return 130
                 held = _take()
                 if held is None:
                     time.sleep(LOOK)

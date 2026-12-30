@@ -35349,6 +35349,9 @@ def check_shared_workers():
                  "if 'slow' in sys.argv:\n"
                  "    CASES = [('a', slow), ('b', slow), ('c', first)]\n"
                  "    sys.argv.remove('slow')\n"
+                 "if 'brief' in sys.argv:\n"
+                 "    CASES = [('a', lambda: time.sleep(2) or 0), ('b', first)]\n"
+                 "    sys.argv.remove('brief')\n"
                  "failed, ran = parallel.suite(__file__, CASES,\n"
                  "                             lambda some: sum(case() for _, case in some), "
                  "'x')\n"
@@ -35392,6 +35395,26 @@ def check_shared_workers():
         os.killpg(stopping.pid, signal.SIGINT)
         stopping_said, _ = stopping.communicate(timeout=30)
         took = time.monotonic() - started
+
+    # A run that ended with no Ctrl-C, its folder gone: a suite waiting to
+    # be started, and a case, its suite's other one running, aren't.
+    gone, gone_cases = os.path.join(work, "gone"), os.path.join(work, "gone-cases")
+    for folder in (gone, gone_cases):
+        os.makedirs(folder)
+        open(os.path.join(folder, "0"), "w").close()
+    over, _ = fresh(gone)
+    left = {folder: subprocess.Popen(
+        [sys.executable, script, *arguments], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, stdin=subprocess.DEVNULL, env=dict(os.environ, OER_TEST_SLOTS=folder))
+        for folder, arguments in ((gone, ["--slot", stopped_suite]),
+                                  (gone_cases, [forking, "brief", "-j", "2"]))}
+    with over.slot():
+        left[gone_cases].stdout.readline()
+        time.sleep(1)
+        for folder in left:
+            shutil.rmtree(folder)
+        time.sleep(1.5)
+    left_said = {folder: process.communicate(timeout=30)[0] for folder, process in left.items()}
 
     # The PDF suite's books, with stand-ins for their builds.
     pdf_suite = load(os.path.join(HERE, "run-pdf-tests.py"), "pdf_suite")
@@ -35506,6 +35529,12 @@ def check_shared_workers():
          or stopping.returncode not in (0, None) and took < 15
          and "first [1]" not in stopping_said
          or fail(f"got: {stopping.returncode} after {took:.1f} s, {stopping_said}")),
+        ("nor is a suite or a case that waits for a slot, once the run is over and its "
+         "folder gone",
+         lambda: left[gone].returncode == 130 and not os.path.exists(stopped_log)
+         and (not shared.FORKS or left[gone_cases].returncode not in (0, None)
+              and "first [1]" not in left_said[gone_cases])
+         or fail(f"got: {[process.returncode for process in left.values()]}, {left_said}")),
         ("the PDF suite's books are built no more than two at once, the longest first, each "
          "in its own folder, and one after another in their own order with -j 1",
          lambda: builds_most == 2

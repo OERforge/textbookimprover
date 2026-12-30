@@ -224,8 +224,8 @@ skips="$(mktemp)"
 outs="$(mktemp -d)"
 trap 'rm -rf "$summary" "$skips" "$outs"' EXIT
 # Ctrl-C ends the run here too, with its files removed: the suites take
-# the signal themselves, and the ones run in turn stop when the folder
-# they write to is gone.
+# the signal themselves. However the run ends, a suite or a case that
+# waits for a worker isn't started once the folder of them is gone.
 trap 'exit 130' INT TERM
 
 # The suites, in the order their output is printed, and how each runs
