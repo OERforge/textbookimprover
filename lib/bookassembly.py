@@ -343,11 +343,16 @@ def opens_with_h1(blocks):
 SHAPES = str.maketrans("\u2018\u2019\u201c\u201d\u2013\u2014", "''\"\"--")
 
 
+def shaped(text):
+    """A title or a heading, any run of white space in it one space, a
+    no-break space among them, and the shapes of its quotation marks and
+    dashes aside."""
+    return " ".join(text.translate(SHAPES).split())
+
+
 def folded(text):
-    """A title or a heading as it's compared with another: any run of
-    white space one space, a no-break space among them, and case and the
-    shapes of its quotation marks and dashes aside."""
-    return " ".join(text.translate(SHAPES).split()).casefold()
+    """A title or a heading as it's compared with another, case aside too."""
+    return shaped(text).casefold()
 
 
 # A division's number, and what a heading has before the title a contents
@@ -359,11 +364,14 @@ BEFORE_TITLE = re.compile(rf"(?:\w+ )?{NUMBER}[.:)]?(?: ?-+)? ")
 NUMBERED = re.compile(rf"{NUMBER}[.:) ]")
 
 
-def says(heading, title):
+def says(heading, title, as_written=False):
     """Whether a heading's words are a title's, or have no more before
     them than the name and the number of a division, one or both of which
     a contents list often leaves out: "Chapter 1. Introduction" for "1.
-    Introduction" or "Introduction"."""
+    Introduction" or "Introduction"; as_written, the title's capitals the
+    same."""
+    if as_written and not shaped(heading).endswith(shaped(title)):
+        return False
     heading, title = folded(heading), folded(title)
     if not title or not heading.endswith(title):
         return False
@@ -699,12 +707,13 @@ class Assembly:
                 own = declared_title_inlines(doc)
         # The contents' title in its place, where it says something else;
         # the page's own words otherwise, a note, a formula, or a word in
-        # italics among them, and its number before either. A heading a
-        # level down that says it after "Chapter 1." keeps that too, where
-        # an H1's words give way to the contents'.
+        # italics among them, and its number before either. Capitals count:
+        # "Introduction" in the contents is there to replace INTRODUCTION.
+        # A heading a level down that says it after "Chapter 1." keeps that
+        # too, where an H1's words give way to the contents'.
         words = stringify(own or [], formula_texts(doc.get("meta", {})))
-        renamed = bool(title_override) and folded(title_override) != folded(words) \
-            and not (level > 1 and says(words, title_override))
+        renamed = bool(title_override) and shaped(title_override) != shaped(words) \
+            and not (level > 1 and says(words, title_override, as_written=True))
         if number:
             title = f"{number} {title}"
         # A page's own headings continue below its entry.
