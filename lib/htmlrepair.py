@@ -96,6 +96,16 @@ def linked_ids(markup):
     return found
 
 
+_HEADERS = re.compile(r"""\sheaders\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.I)
+
+
+def header_ids(markup):
+    """The ids a table's cells name their header cells by (headers="a b"),
+    which stay on those cells, as the attribute has to name a cell."""
+    return {name for match in _HEADERS.finditer(markup)
+            for name in (match.group(1) or match.group(2) or "").split()}
+
+
 def note_ids(markup):
     """The ids note references point at, which stay on their elements."""
     found = set()
@@ -114,11 +124,12 @@ def repaired(markup, linked=()):
     count = 0
     keep = note_ids(markup)
     named = linked_ids(markup).union(linked)
+    heading = header_ids(markup)
 
     def inside(match):
         nonlocal count
         tag, lead, name, rest = match.groups()
-        if name[1:-1] in keep:
+        if name[1:-1] in keep or tag.lower() in ("td", "th") and name[1:-1] in heading:
             return match.group(0)
         count += 1
         if rest.rstrip().endswith("/"):          # <p id="x"/>, in XHTML

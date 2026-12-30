@@ -1476,14 +1476,72 @@ end
 -- <div aria-label role tabindex> the next. Nothing was wrong with either,
 -- but a byte-level comparison of two runs was noise, and that comparison
 -- is the regression gate for everything the table work will change.
-local function wrap_table(tbl, label)
-  if not WRAP_TABLES then return tbl end
-  local attributes = { { 'tabindex', '0' } }
-  if label then
-    attributes[#attributes + 1] = { 'role', 'region' }
-    attributes[#attributes + 1] = { 'aria-label', label }
+local wrap_table
+do
+  -- A cell's headers attribute names the header cells over it and beside
+  -- it by their ids, which a screen reader reads where a table's headers
+  -- aren't in one row and one column. It may name only a cell of its own
+  -- table written as a <th> (epubcheck: RSC-005). Any other name goes: a
+  -- table is split at its bands, each part after the first repeating the
+  -- head without its ids, and a header cell of the source's can be a data
+  -- cell here. Which body cells are <th> is by the column each begins in,
+  -- as Pandoc's writers have it, a cell that spans rows taking its columns
+  -- in the rows below it.
+  local function settle_headers(tbl)
+    local written, naming = {}, {}
+    local function note(cell, heads)
+      if cell.attr.attributes.headers ~= nil then naming[#naming + 1] = cell end
+      -- An empty one is written as a data cell (lib/headercells.py).
+      if heads and cell.attr.identifier ~= '' and #cell.contents > 0 then
+        written[cell.attr.identifier] = true
+      end
+    end
+    for _, row in ipairs(tbl.head.rows) do
+      for _, cell in ipairs(row.cells) do note(cell, true) end
+    end
+    for _, body in ipairs(tbl.bodies) do
+      for _, row in ipairs(body.head) do
+        for _, cell in ipairs(row.cells) do note(cell, true) end
+      end
+      local taken, across = {}, body.row_head_columns or 0
+      for _, row in ipairs(body.body) do
+        local column, below = 1, {}
+        for c, left in pairs(taken) do
+          if left > 1 then below[c] = left - 1 end
+        end
+        for _, cell in ipairs(row.cells) do
+          while (taken[column] or 0) > 0 do column = column + 1 end
+          note(cell, column <= across)
+          for c = column, column + (cell.col_span or 1) - 1 do
+            if (cell.row_span or 1) > 1 then below[c] = cell.row_span - 1 end
+          end
+          column = column + (cell.col_span or 1)
+        end
+        taken = below
+      end
+    end
+    for _, row in ipairs(tbl.foot.rows) do
+      for _, cell in ipairs(row.cells) do note(cell, false) end
+    end
+    for _, cell in ipairs(naming) do
+      local kept = {}
+      for name in cell.attr.attributes.headers:gmatch('%S+') do
+        if written[name] then kept[#kept + 1] = name end
+      end
+      cell.attr.attributes.headers = #kept > 0 and table.concat(kept, ' ') or nil
+    end
   end
-  return pandoc.Div({ tbl }, pandoc.Attr('', { 'table-wrapper' }, attributes))
+
+  function wrap_table(tbl, label)
+    settle_headers(tbl)
+    if not WRAP_TABLES then return tbl end
+    local attributes = { { 'tabindex', '0' } }
+    if label then
+      attributes[#attributes + 1] = { 'role', 'region' }
+      attributes[#attributes + 1] = { 'aria-label', label }
+    end
+    return pandoc.Div({ tbl }, pandoc.Attr('', { 'table-wrapper' }, attributes))
+  end
 end
 
 -- A paragraph that is nothing but emphasized text -- Word's usual way of
@@ -1965,42 +2023,72 @@ end
 -- an id is invalid HTML (the Nu checker's "Duplicate ID") and an EPUB's
 -- file fails epubcheck (RSC-005): a source whose header cells carry ids
 -- (an HTML page's, a CNX book's) had one copy of each per part.
-local function clear_identifier(el)
-  if el.identifier ~= nil and el.identifier ~= '' then
-    el.identifier = ''
-    return el
+local inlines_without_ids, without_ids, ids_in, anchored
+do
+  local function clear_identifier(el)
+    if el.identifier ~= nil and el.identifier ~= '' then
+      el.identifier = ''
+      return el
+    end
   end
-end
 
--- An anchor, a span that held nothing but its id, goes with it.
-local function clear_span(el)
-  if el.identifier == '' then return nil end
-  if #el.content == 0 and #el.classes == 0 and #el.attributes == 0 then
-    return {}
+  -- An anchor, a span that held nothing but its id, goes with it.
+  local function clear_span(el)
+    if el.identifier == '' then return nil end
+    if #el.content == 0 and #el.classes == 0 and #el.attributes == 0 then
+      return {}
+    end
+    return clear_identifier(el)
   end
-  return clear_identifier(el)
-end
 
-local ID_HOLDERS = {
-  Span = clear_span, Div = clear_identifier, Link = clear_identifier,
-  Image = clear_identifier, Code = clear_identifier,
-  CodeBlock = clear_identifier, Header = clear_identifier,
-  Figure = clear_identifier, Table = clear_identifier,
-}
+  local ID_HOLDERS = {
+    Span = clear_span, Div = clear_identifier, Link = clear_identifier,
+    Image = clear_identifier, Code = clear_identifier,
+    CodeBlock = clear_identifier, Header = clear_identifier,
+    Figure = clear_identifier, Table = clear_identifier,
+  }
 
-local function inlines_without_ids(inlines)
-  return pandoc.Inlines(inlines):walk(ID_HOLDERS)
-end
-
-local function without_ids(row)
-  local cells = pandoc.List()
-  for _, cell in ipairs(row.cells) do
-    cells:insert(pandoc.Cell(pandoc.Blocks(cell.contents):walk(ID_HOLDERS),
-      cell.alignment, cell.row_span, cell.col_span,
-      pandoc.Attr('', cell.attr.classes, cell.attr.attributes)))
+  function inlines_without_ids(inlines)
+    return pandoc.Inlines(inlines):walk(ID_HOLDERS)
   end
-  return pandoc.Row(cells,
-    pandoc.Attr('', row.attr.classes, row.attr.attributes))
+
+  function without_ids(row)
+    local cells = pandoc.List()
+    for _, cell in ipairs(row.cells) do
+      cells:insert(pandoc.Cell(pandoc.Blocks(cell.contents):walk(ID_HOLDERS),
+        cell.alignment, cell.row_span, cell.col_span,
+        pandoc.Attr('', cell.attr.classes, cell.attr.attributes)))
+    end
+    return pandoc.Row(cells,
+      pandoc.Attr('', row.attr.classes, row.attr.attributes))
+  end
+
+  -- The ids of what blocks hold.
+  function ids_in(blocks)
+    local found, holders = pandoc.List({}), {}
+    for kind in pairs(ID_HOLDERS) do
+      holders[kind] = function(el)
+        if el.identifier ~= '' then found:insert(el.identifier) end
+      end
+    end
+    pandoc.Blocks(blocks):walk(holders)
+    return found
+  end
+
+  -- inlines opened by an empty anchor for each of names, ids of what's gone,
+  -- that isn't in them already.
+  function anchored(inlines, names)
+    local there, out = {}, pandoc.Inlines({})
+    for _, name in ipairs(ids_in({ pandoc.Plain(inlines) })) do there[name] = true end
+    for _, name in ipairs(names) do
+      if not there[name] then
+        there[name] = true
+        out:insert(pandoc.Span({}, pandoc.Attr(name)))
+      end
+    end
+    out:extend(inlines)
+    return out
+  end
 end
 
 local function compose_part_caption(base, band_inlines, band_text, given, part_no)
@@ -2245,6 +2333,7 @@ local function split_table(tbl, bands, part_captions, apply, head_leads)
     -- between, are the part's name in its caption.
     local band_inlines, texts, merged = pandoc.Inlines({}), {}, {}
     local own_head = nil
+    local names = pandoc.List({})
     for _, band in ipairs(band_for[i]) do
       local inlines, text = pandoc.Inlines({}), ''
       if is_band_row(band, width) then
@@ -2257,6 +2346,12 @@ local function split_table(tbl, bands, part_captions, apply, head_leads)
           text, inlines = cleaned, text_to_inlines(cleaned)
         end
         merged[#merged + 1] = band
+        local held = pandoc.List({ band.attr.identifier })
+        for _, cell in ipairs(band.cells) do
+          held:insert(cell.attr.identifier)
+          held:extend(ids_in(cell.contents))
+        end
+        names:extend(held:filter(function(name) return name ~= '' end))
       else
         -- A header row, the last of the part's bands: it heads this part,
         -- and its corner cell names it.
@@ -2280,6 +2375,13 @@ local function split_table(tbl, bands, part_captions, apply, head_leads)
     local caption_inlines, caption_text = compose_part_caption(
       i > 1 and base and inlines_without_ids(base) or base, band_inlines,
       band_text, part_captions and part_captions[i], i)
+    -- What a link names in a band, its row's id, a cell's, or one in its
+    -- words, opens the caption the band is made, where its words didn't
+    -- bring it: the row is gone, and a person's own caption has none
+    -- (EPUB 3.0's specification links to the group of rows under a band).
+    if #caption_inlines > 0 then
+      caption_inlines = anchored(caption_inlines, names)
+    end
 
     -- The first part keeps the table's own id, which a link to the table
     -- names (an HTML source's <table id>); the others are numbered from 2.
@@ -2315,7 +2417,7 @@ local function split_table(tbl, bands, part_captions, apply, head_leads)
     apply(part, headed)
     parts[#parts + 1] = { table = part,
                           label = caption_text ~= '' and caption_text or nil,
-                          bands = merged }
+                          bands = merged, names = names }
   end
   return parts, unused
 end
@@ -2448,7 +2550,8 @@ local function column_parts(parts, tbl, label)
       end
       local text = table.concat(texts, ': ')
         :gsub('\u{00A0}', ' '):gsub('%s+', ' '):gsub('^ ', ''):gsub(' $', '')
-      local group = pandoc.Cell({ pandoc.Plain(text_to_inlines(text)) },
+      local group = pandoc.Cell(
+        { pandoc.Plain(anchored(text_to_inlines(text), part.names)) },
         'AlignDefault', #rows, 1,
         pandoc.Attr('', {}, { { 'scope', 'rowgroup' } }))
       local lead = rows[1]
@@ -2627,7 +2730,10 @@ local function layout_rows(tbl)
   end
   add(tbl.foot.rows)
   for _, row in ipairs(rows) do
-    for _, cell in ipairs(row.cells) do cell.attr.attributes.scope = nil end
+    for _, cell in ipairs(row.cells) do
+      cell.attr.attributes.scope = nil
+      cell.attr.attributes.headers = nil
+    end
   end
   local attr = tbl.bodies[1] and tbl.bodies[1].attr or pandoc.Attr()
   tbl.head = pandoc.TableHead({}, tbl.head.attr)

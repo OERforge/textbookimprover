@@ -1193,6 +1193,12 @@ def check_dropped_ids():
          lambda: htmlrepair.linked_ids(page) == {"n1", "e%201", "e 1", "c&d"}),
         ("a note reference's is left on the note, by which the reader makes it one",
          lambda: htmlrepair.repaired(noted) == (noted, 0)),
+        ("and a header cell's on the cell where another cell names it (headers), any other "
+         "cell's on an anchor in it",
+         lambda: htmlrepair.repaired('<tr><th id="a">A</th><th id="b">B</th><td id="c" '
+                                     'headers="x a">1</td></tr>')
+         == ('<tr><th id="a">A</th><th><span id="b"></span>B</th><td headers="x a">'
+             '<span id="c"></span>1</td></tr>', 2)),
         ("runs of forty thousand openings are read in time", lambda: took < 10),
     ]
     if shutil.which("pandoc"):

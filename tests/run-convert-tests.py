@@ -12013,6 +12013,78 @@ def case_narrow_group(work):
                  for target in ("html", "grouped", "columned"))),
     ]
 
+# A table with a head and two bands, links to each and to a word in one, and
+# cells that name their headers: by a header cell of the table's, by the row
+# of a band, and by an id nothing has.
+BAND_IDS = """<!DOCTYPE html><html lang="en"><head><title>Types</title></head><body><h1>Types</h1>
+<p>See <a href="#images">images</a>, <a href="#cell">audio</a>, and <a href="#word">speech</a>.</p>
+<table id="t"><caption>Media types</caption>
+<thead><tr><th id="name">Name</th><th id="use">Use</th></tr></thead><tbody>
+<tr id="images"><th colspan="2">Images</th></tr>
+<tr><td headers="name">GIF</td><td headers="use images">Old</td></tr>
+<tr id="audio"><th colspan="2" id="cell">&#160;Audio and <i id="word">speech</i></th></tr>
+<tr><td headers="name">MP3</td><td headers="use nowhere">New</td></tr>
+</tbody></table>
+<table id="u"><caption>Salt</caption>
+<thead><tr><th id="none"></th><th id="y1">2001</th><th id="y2">2002</th></tr></thead><tbody>
+<tr><th id="salt" rowspan="2" scope="rowgroup">Salt</th><td headers="salt y1">1</td>
+<td headers="salt y2">2</td></tr>
+<tr><td headers="salt y1">3</td><td headers="none y2">4</td></tr>
+</tbody></table></body></html>
+"""
+
+
+def case_band_ids(work):
+    """The ids a table's bands hold, on the row, its cell, and a word in it,
+    where a link names them, whichever way the table is written: in the
+    part's caption, on the row, and in the row-group header. And a cell's
+    headers attribute, which names its header cells by their ids: kept
+    where it names a header cell of its own table as the table is
+    written, and otherwise gone, as an EPUB has to have it."""
+    os.makedirs(work)
+    with open(place(work, "types.html"), "w", encoding="utf-8") as fh:
+        fh.write(BAND_IDS)
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n" + "".join(
+            f"  {name}:\n    format: {fmt}\n    tables:\n      bands: {bands}\n"
+            for name, fmt, bands in (("html", "html", "split"), ("grouped", "html", "group"),
+                                     ("columned", "html", "column"), ("epub", "epub3", "split"))))
+    run_in(work, "  contents:\n    - types\n")
+    pages = {name: " ".join(read(work, name, "types.html").split()) if exists(
+        work, name, "types.html") else "" for name in ("html", "grouped", "columned")}
+
+    def tables(name):
+        return re.findall(r"<table.*?</table>", pages[name], re.S) + [""] * 3
+
+    def headers(table):
+        return re.findall(r'<td headers="([^"]*)">', table)
+    built = glob.glob(place(work, "epub", "*.epub"))
+    checked = epubcheck(built[0]) if built else None
+    return [
+        ("every id a link names is on the page once, however the bands are written",
+         lambda: all(pages[name].count(f'id="{ident}"') == 1 for name in pages
+                     for ident in ("images", "audio", "cell", "word"))),
+        ("a part's caption opens with its band's, a grouped table's row keeps its own, and "
+         "the row-group header a column is given has them",
+         lambda: '<caption><span id="images"></span>Media types: Images</caption>'
+         in pages["html"] and '<tr id="images">' in pages["grouped"]
+         and '<span id="images"></span>Images</th>' in pages["columned"]),
+        ("a cell names the header cells of its own table alone: in the first part, which has "
+         "the head's ids, and none in the second",
+         lambda: headers(tables("html")[0]) == ["name", "use"]
+         and headers(tables("html")[1]) == []),
+        ("and in a table kept whole, all but a band's row and an id nothing has",
+         lambda: headers(tables("grouped")[0]) == ["name", "use", "name", "use"]),
+        ("a header cell beside two rows is one to both, and an empty one, written as a data "
+         "cell, isn't",
+         lambda: headers(tables("html")[2]) == ["salt y1", "salt y2", "salt y1", "y2"]
+         and '<td class="empty-header" id="none"></td>' in tables("html")[2]
+         and '<th rowspan="2" id="salt" scope="rowgroup">' in tables("html")[2]),
+        ("epubcheck finds nothing wrong with the EPUB",
+         lambda: len(built) == 1 and (not checked or fail([f.row() for f in checked]))),
+    ]
+
+
 def case_scheme_case(work):
     """A link whose scheme is in capitals, as a source may type it, is a
     link to another site, not a file of the book's."""
@@ -22072,6 +22144,7 @@ CASES = [
     ("raw code in a Markdown source, as written", case_markdown_raw_code),
     ("a note in a link's text, after the link", case_note_in_link),
     ("title rows and bands, split and grouped", case_bands),
+    ("the ids of bands, and cells that name their headers", case_band_ids),
     ("a group's own header row, split", case_group_heads),
     ("a heading's id from its words gives way", case_heading_ids),
     ("headings that skip a level", case_heading_levels),
