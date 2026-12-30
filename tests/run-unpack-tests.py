@@ -227,34 +227,74 @@ PEOPLE = """<dc:creator id="a1">First Author</dc:creator>
 
 
 def case_beside_package(work):
-    """A file the manifest names beside the package's folder rather than
-    in it (a font at the archive's top, as some EPUBs keep one) would land
-    beside the part's folder, not in it: it isn't written, it's reported,
-    and the rest of the book is unpacked as before."""
+    """What an EPUB keeps outside its package document's folder: a font and a
+    picture at the archive's top, named in the manifest and on a page. Each
+    is in a folder of its own in the part, outside/, under another name
+    where the book has a folder of that one, since a page of the part may
+    name nothing outside it. They had been left out, and a run stopped at a
+    page that named one, as it did at a link into the site the book came
+    from (/wiki/Supply), which leads nowhere in the EPUB."""
     os.makedirs(work)
-    epub = os.path.join(work, "small.epub")
-    build_epub(epub, OPF.replace(
-        '<item id="css" href="style.css" media-type="text/css"/>',
-        '<item id="css" href="style.css" media-type="text/css"/>\n'
-        '<item id="font" href="../fonts/serif.otf" media-type="font/otf"/>'))
-    with zipfile.ZipFile(epub, "a") as z:
-        z.writestr("fonts/serif.otf", b"OTTO")
-    out = os.path.join(work, "small")
-    result = subprocess.run(["python3", os.path.join(BIN, "unpack-epub.py"),
-                             epub, "-o", out, "--part", "book"], capture_output=True, text=True)
-    with open(P(out).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
-        report = {(r["Where"], r["Check"]) for r in csv.DictReader(fh)}
+    reports = {}
+
+    def unpacked(name, also=""):
+        epub = os.path.join(work, name + ".epub")
+        build_epub(epub, OPF.replace(
+            '<item id="css" href="style.css" media-type="text/css"/>',
+            '<item id="css" href="style.css" media-type="text/css"/>\n' + also
+            + '<item id="font" href="../fonts/serif.otf" media-type="font/otf"/>\n'
+            '<item id="map" href="../art/map.png" media-type="image/png"/>\n'
+            '<item id="odd" href="..\\..\\odd.png" media-type="image/png"/>\n'
+            '<item id="ln" href="text/links.xhtml" media-type="application/xhtml+xml"/>').replace(
+                '<itemref idref="cr"/>', '<itemref idref="cr"/><itemref idref="ln"/>'))
+        with zipfile.ZipFile(epub, "a") as z:
+            z.writestr("fonts/serif.otf", b"OTTO")
+            z.writestr("art/map.png", ONE_PIXEL)
+            z.writestr("OEBPS/..\\..\\odd.png", ONE_PIXEL)
+            z.writestr("OEBPS/Outside/a.txt", b"")
+            z.writestr("OEBPS/text/links.xhtml", XHTML.format(title="Links", body=(
+                '<h1>Links</h1><p><img src="../../art/map.png" alt="A map"/></p><p>'
+                '<a href="/wiki/Supply">Supply</a>, <a href="/">home</a>, and '
+                '<a href="../../../../up.html">up</a>.</p>')))
+        out = os.path.join(work, name)
+        result = tool("unpack-epub.py", epub, "-o", out, "--part", "book")
+        with open(P(out).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
+            reports[name] = {(r["Where"], r["Check"]) for r in csv.DictReader(fh)}
+        return out, result, read(P(out).source("links.html"))
+    out, result, page = unpacked("small")
+    other, _result, renamed = unpacked(
+        "other", '<item id="own" href="Outside/a.txt" media-type="text/plain"/>\n')
+    # The picture under a page's name in the fixture isn't one, and stops a run.
+    os.remove(P(out).source("chapter-1.html"))
+    checked = tool("convert.py", "-d", out, "--check-only", "--quick", "--include-all-html")
     return [
         ("the run succeeds, the book's pages and its image unpacked",
          lambda: result.returncode == 0
-         and os.path.exists(P(out).source("chapter-1.html"))
+         and os.path.exists(P(out).source("section-1-1.html"))
          and os.path.exists(P(out).source("images", "curve.png"))),
-        ("the file beside the package is written nowhere: not beside the part's "
-         "folder, and not under it",
+        ("a file outside the package's folder is in the part, in a folder of its own, and nowhere "
+         "else, and the report says so",
          lambda: sorted(os.listdir(os.path.join(out, "src"))) == ["book"]
-         and not any(n.endswith("serif.otf") for n in listing(out))),
-        ("and the report says so",
-         lambda: ("fonts/serif.otf", "unsafe-path") in report),
+         and [n for n in listing(out) if n.endswith(("serif.otf", "map.png"))]
+         == ["src/book/outside/art/map.png", "src/book/outside/fonts/serif.otf"]
+         and {("fonts/serif.otf", "outside-package"), ("art/map.png", "outside-package")}
+         <= reports["small"] or fail(repr((listing(out), reports["small"])))),
+        ("one whose name Windows would read as leading out of the part is written nowhere",
+         lambda: ("OEBPS/..\\..\\odd.png", "unsafe-path") in reports["small"]
+         and not any("odd.png" in n for n in listing(out))),
+        ("a page names each there, and what the EPUB hasn't got too",
+         lambda: '<img src="outside/art/map.png" alt="A map"/>' in page
+         and '<a href="outside/wiki/Supply">Supply</a>' in page
+         and '<a href="outside/up.html">up</a>' in page or fail(page)),
+        ("in another folder where the book has one of that name, whatever its case",
+         lambda: '<img src="outside-2/art/map.png"' in renamed
+         and os.path.exists(P(other).source("outside-2", "art", "map.png"))
+         and os.path.exists(P(other).source("Outside", "a.txt")) or fail(renamed)),
+        ("and a run reads the page",
+         lambda: "outside what the part reads" not in checked.stdout + checked.stderr
+         and "UNRESOLVED" not in checked.stdout + checked.stderr
+         and "links" in checked.stdout + checked.stderr
+         or fail((checked.stdout + checked.stderr)[-900:])),
     ]
 
 
@@ -311,6 +351,47 @@ def case_references(work):
          lambda: re.findall(r"UNRESOLVED: (.*?), and it is", checked.stderr)
          == ["chapter-1.json shows images/file1.html as an image"]
          and checked.stderr.count("UNRESOLVED") == 1),
+    ]
+
+
+def case_followed(work):
+    """A path in an EPUB is followed as a reading system follows it: from the
+    archive's top where it begins with /, and no higher than that whatever
+    its ..s, in the manifest, the navigation, and a page. A page's
+    /images/a.png had been a path as many folders up as the folder the
+    unpacker ran in was deep, and the run stopped at it."""
+    import epubsource
+    os.makedirs(work)
+    epub = os.path.join(work, "flat.epub")
+    build_epub(epub, OPF.replace('href="images/curve.png"', 'href="../../images/curve.png"')
+               .replace('href="text/section-1-1.xhtml"', 'href="/text/section-1-1.xhtml"'))
+    # The same book with its package document at the archive's top.
+    flat = os.path.join(work, "top.epub")
+    with zipfile.ZipFile(epub) as old, zipfile.ZipFile(flat, "w") as new:
+        for name in old.namelist():
+            data = old.read(name)
+            if name == "META-INF/container.xml":
+                data = data.replace(b"OEBPS/", b"")
+            new.writestr(name.removeprefix("OEBPS/"), data)
+        new.writestr("text/ways.xhtml", XHTML.format(title="Ways", body="x"))
+    package = epubsource.Package(flat)
+    page = ('<img src="/images/curve.png"/><img src="../../../images/curve.png"/>'
+            '<img src="../images/curve.png"/><a href="/text/section-1-1.xhtml#p">1</a>')
+    names = {"text/section-1-1.xhtml": "section-1-1"}
+    here = os.getcwd()
+    moved = []
+    for folder in (here, os.sep):
+        os.chdir(folder)
+        moved.append(epubsource.rewrite_references(page, "text/ways.xhtml", names, package.root))
+    os.chdir(here)
+    return [
+        ("what the manifest names is where a reading system finds it",
+         lambda: {"images/curve.png", "text/section-1-1.xhtml"}
+         <= {path for path, _kind, _properties in package.manifest.values()}
+         and package.root == "" or fail(repr(package.manifest))),
+        ("and what a page names, wherever the unpacker is run",
+         lambda: moved == ['<img src="images/curve.png"/>' * 3
+                           + '<a href="section-1-1.html#p">1</a>'] * 2 or fail(repr(moved))),
     ]
 
 
@@ -2987,8 +3068,9 @@ def case_from_address(work):
 
 CASES = [
     ("unpacking", case_unpack),
-    ("a file the manifest names beside the package", case_beside_package),
+    ("what an EPUB keeps outside its package document's folder", case_beside_package),
     ("a page's references", case_references),
+    ("a path that leads to the top of an EPUB, or above it", case_followed),
     ("pages the navigation doesn't name", case_unnamed_pages),
     ("entries of the navigation that name a place inside a page", case_places_inside),
     ("links to pages the EPUB doesn't hold", case_contents_linked),

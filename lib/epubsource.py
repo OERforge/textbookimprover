@@ -40,6 +40,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import codecs
 import html
+import itertools
 import posixpath
 import re
 import zipfile
@@ -66,6 +67,33 @@ ENCRYPTED = "{http://www.w3.org/2001/04/xmlenc#}"
 # shows. A manifest's media-type is the publisher's claim; an exporter
 # that could not fetch an image has been seen to package the server's
 # error page under an image's name and declare it text/html.
+
+
+def followed(folder, target):
+    """The path in the archive of what a file in folder names, as a reading
+    system follows it (EPUB 3.3, 4.2.5): a target that begins with / is at
+    the archive's top, and no .. leads above that. Followed as a path on a
+    disk, /images/a.png was as many folders up as the folder the unpacker
+    ran in was deep, and a run stopped at a page that named it."""
+    return posixpath.normpath("/" + posixpath.join(folder, target)).lstrip("/") or "."
+
+
+# The folder of a part for what's outside the package document's, where the
+# book has none of that name (Package.outside).
+OUTSIDE = "outside"
+
+
+def placed(path, root, outside=None):
+    """Where a file of an archive goes in a part's folder: at its path from
+    root, the folder its package document is in, or, where outside names a
+    folder of the part and the file isn't in root, at its path from the
+    archive's top in that. A page of the part may name nothing outside it,
+    and a book may keep its pictures beside its package document's folder,
+    or link to a page of the site it came from (/wiki/Supply), which is
+    then missing from the part as it is from the archive."""
+    relative = posixpath.relpath(path, root or ".")
+    return posixpath.join(outside, path) if outside and (relative + "/").startswith("../") \
+        else relative
 
 
 def people(meta):
@@ -132,9 +160,15 @@ class Package:
                 continue
             href = unquote(item.get("href", ""))
             self.manifest[item.get("id")] = (
-                posixpath.normpath(posixpath.join(self.root, href)),
+                followed(self.root, href),
                 item.get("media-type", ""),
                 (item.get("properties") or "").split())
+
+        # The book's own folders, as a disk that ignores case tells them.
+        tops = {placed(path, self.root).split("/")[0].lower()
+                for path, _type, _props in self.manifest.values()}
+        self.outside = next(name for name in itertools.chain(
+            [OUTSIDE], (f"{OUTSIDE}-{n}" for n in itertools.count(2))) if name not in tops)
 
         self.spine = []                    # (archive path, linear)
         for ref in spine:
@@ -168,7 +202,7 @@ class Package:
             method = data.find(ENCRYPTED + "EncryptionMethod")
             if method is not None and method.get("Algorithm") in OBFUSCATED:
                 continue
-            found.update(posixpath.normpath(unquote(one.get("URI") or ""))
+            found.update(followed("", unquote(one.get("URI") or ""))
                          for one in data.iter(ENCRYPTED + "CipherReference"))
         return found
 
@@ -220,8 +254,7 @@ class Package:
                         label = li.find("x:span", NS)
                     if label is not None:
                         href, fragment = urldefrag(label.get("href") or "")
-                        target = posixpath.normpath(posixpath.join(
-                            base, unquote(href))) if href else None
+                        target = followed(base, unquote(href)) if href else None
                         entries.append((depth, " ".join(
                             "".join(label.itertext()).split()), target,
                             fragment))
@@ -248,8 +281,7 @@ class Package:
                         (content.get("src") if content is not None else "") or "")
                     entries.append((depth, " ".join(
                         (text.text or "").split()) if text is not None else "",
-                        posixpath.normpath(posixpath.join(
-                            base, unquote(href))) if href else None,
+                        followed(base, unquote(href)) if href else None,
                         fragment))
                     level.append((iter(point.findall("ncx:navPoint", NS)), depth + 1))
             nav_map = ncx.find("ncx:navMap", NS)
@@ -459,13 +491,13 @@ def each_reference(markup, change):
     return "".join(pieces) + markup[last:]
 
 
-def rewrite_references(markup, doc_path, page_names, root):
+def rewrite_references(markup, doc_path, page_names, root, outside=None):
     """A content document's references, rewritten for where the page now
     sits: at the top of the unpacked directory, with the book's other
-    files at their paths relative to the package document. A reference
-    to another content document becomes a reference to its page. One is
-    read as a reading system reads it, its character references first
-    (R&amp;D.png names R&D.png) and then the address's own escapes."""
+    files where placed() puts them. A reference to another content
+    document becomes a reference to its page. One is read as a reading
+    system reads it, its character references first (R&amp;D.png names
+    R&D.png) and then the address's own escapes."""
     here = posixpath.dirname(doc_path)
 
     def moved(value):
@@ -473,8 +505,7 @@ def rewrite_references(markup, doc_path, page_names, root):
         if not address or EXTERNAL.match(address):
             return value
         target, fragment = urldefrag(address)
-        resolved = posixpath.normpath(posixpath.join(
-            here, unquote(target))) if target else doc_path
+        resolved = followed(here, unquote(target)) if target else doc_path
         if resolved in page_names:
             # A place on the page itself is named by its id alone: InDesign
             # names the page's own file in a note's reference
@@ -483,6 +514,6 @@ def rewrite_references(markup, doc_path, page_names, root):
             here_on = not target or resolved == doc_path and fragment
             new = "" if here_on else page_names[resolved] + ".html"
         else:
-            new = quote(posixpath.relpath(resolved, root or "."))
+            new = quote(placed(resolved, root, outside))
         return new + "#" + html.escape(fragment) if fragment else new
     return each_reference(markup, moved)

@@ -162,7 +162,7 @@ def main():
             inside[path] = {place for place in places[path]
                             if place in found or unquote(place) in found}
         rewritten = epubsource.rewrite_references(markup, path, names,
-                                                  package.root)
+                                                  package.root, package.outside)
         links_to_pages[path] = len(set(re.findall(
             r'href="([^"#]+\.html)', rewritten)))
         with open(P(out).source(names[path] + ".html"), "w",
@@ -176,7 +176,7 @@ def main():
     # Everything else the manifest names, where it sat, but a name a
     # program run in the part's folder may take for its own settings.
     refused = settings_names([
-        posixpath.relpath(path, package.root or ".")
+        epubsource.placed(path, package.root, package.outside)
         for path, _kind, _props in package.manifest.values()
         if path not in pages and path not in (package.nav_path, package.ncx_path)])
     for path, kind, _props in package.manifest.values():
@@ -188,13 +188,12 @@ def main():
             note_unread(package.archive, path, why, "the manifest", notes)
             continue
         # Where it sat from the package's folder is where it goes in the
-        # part's: one the manifest names above that folder, or by a path
-        # from the archive's top, would land outside the part.
-        relative = posixpath.relpath(path, package.root or ".")
+        # part's, or in a folder of its own there where it sat outside that.
+        relative = epubsource.placed(path, package.root, package.outside)
         if outside_part(path) or outside_part(relative):
             notes.append((path, "unsafe-path",
-                          "the manifest names it outside the package's folder, "
-                          "so it would land outside the part; not written"))
+                          "its name would land it outside the part, as Windows reads it; "
+                          "not written"))
             continue
         if relative in refused:
             notes.append((path, SETTINGS_NAME, refused[relative]))
@@ -204,6 +203,9 @@ def main():
             notes.append((path[:200], "name-too-long", f"{why}; not written"))
             continue
         write_file(out, relative, data)
+        if relative.startswith(package.outside + "/"):
+            notes.append((path, "outside-package",
+                          "it isn't in the package document's folder; written as " + relative))
         shown = kind.startswith("image/") or relative.lower().endswith(
             IMAGE_EXTENSIONS) or "/images/" in "/" + relative.lower()
         if shown and epubsource.sniff(data) is None:
