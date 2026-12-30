@@ -450,6 +450,7 @@ def pdf(path, local_links=False):
     import pikepdf
     found, files = _Finding(), _Files()
     counted = set()          # attached files counted, by their object
+    begins = _begins(path)
     with pikepdf.open(path) as doc:
         root = doc.Root
         if "/OpenAction" in root:
@@ -493,7 +494,7 @@ def pdf(path, local_links=False):
                                         and obj.objgen == root.objgen, local_links, counted, files)
         except _Nested:
             found.add(PDF_UNREAD)
-        if _given_up(doc):
+        if _given_up(doc, begins):
             found.add(PDF_UNREAD)
     return found.rows()
 
@@ -506,6 +507,20 @@ MOST_NESTED = 1000000
 # reads it as nothing at all: one in another past 500 deep, or past
 # another of its limits.
 GIVEN_UP = re.compile(r"limits error\(|ignoring excessively|giving up on reading")
+# What begins a PDF. qpdf looks for it through a file's first kilobyte and
+# counts every address in the file from where it is; another reader counts
+# from the file's first byte. So a file with bytes before it can hold two
+# sets of objects, one for each, and neither reader says a word of it:
+# pypdf 6.17 read a script on opening where qpdf 12.4, and so the check,
+# read none (measured, 2026-12-30).
+PDF_BEGINS = b"%PDF-"
+# What qpdf says, among its warnings, where it couldn't follow a PDF's
+# table of where its objects are and made one of its own from the objects
+# it found, the last of each number. Which of two a reader takes for a
+# number, where the table is wrong, is that reader's choice: with one row
+# of the table a byte off, pypdf read the object the row was meant for,
+# a script on opening in it, and qpdf a later one of its number.
+REBUILT = re.compile(r"Attempting to reconstruct cross-reference table")
 
 
 class _Nested(Exception):
@@ -537,10 +552,28 @@ def _nested(obj):
                     if isinstance(child, both) and not child.is_indirect]
 
 
-def _given_up(doc):
-    """Whether qpdf read any object of doc, whose objects have all been
-    asked for, as nothing for its size (GIVEN_UP): a reader may read it."""
-    return any(GIVEN_UP.search(str(warning)) for warning in doc.get_warnings())
+def _begins(given):
+    """The first bytes of a PDF, as many as PDF_BEGINS has, where it's
+    given by its name or as a file object, which is left where it was."""
+    if hasattr(given, "read"):
+        at = given.tell()
+        try:
+            return given.read(len(PDF_BEGINS))
+        finally:
+            given.seek(at)
+    with open(given, "rb") as handle:
+        return handle.read(len(PDF_BEGINS))
+
+
+def _given_up(doc, begins):
+    """Whether what qpdf read of doc, whose objects have all been asked
+    for, isn't all that a reader may: an object read as nothing for its
+    size (GIVEN_UP), or the file read otherwise than its bytes say, by a
+    table of qpdf's own making (REBUILT) or from a header that isn't the
+    file's first bytes (begins against PDF_BEGINS)."""
+    said = [str(warning) for warning in doc.get_warnings()]
+    return begins != PDF_BEGINS or any(GIVEN_UP.search(one) or REBUILT.search(one)
+                                       for one in said)
 
 
 class _Files:
@@ -2432,7 +2465,7 @@ def strip_pdf_bytes(data):
                     _cut_array(here, kept)
         except _Nested:
             return data, [], PDF_UNREAD
-        if _given_up(doc):
+        if _given_up(doc, data[:len(PDF_BEGINS)]):
             return data, [], PDF_UNREAD
         rows = [(what, count, example) for _, what, count, example in found.rows()]
         if all(what in NOTICES for what, _, _ in rows):

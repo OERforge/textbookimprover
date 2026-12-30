@@ -38209,6 +38209,86 @@ def check_active_pdf_whole():
     ]
 
 
+def check_active_pdf_otherwise():
+    """lib/activecontent.py on a PDF that qpdf reads otherwise than its
+    bytes say, so that another reader may find other objects in it: one
+    with bytes before its header, which qpdf counts every address from,
+    and one whose table of objects is wrong, by its own address or by a
+    row's, which qpdf makes again from the objects it finds, the last of
+    each number. Each is named as one that wasn't read whole, by its name
+    and as a file object, with whatever qpdf did find, and the strip
+    leaves it and says why, a script the table names and qpdf doesn't
+    read among them; where one written right, and one with white space
+    before its table, which qpdf reads by the table, are read as any PDF.
+    Each PDF is written by hand, its script the word "success"."""
+    import io
+    import tempfile
+    import activecontent
+
+    def written(action=b"", before=b"", table=0, row=0, later=b""):
+        """A PDF of one page: action, what its catalog does on opening;
+        before, bytes ahead of its header; table and row, how far off the
+        table's address and its first row's are; later, what's written
+        after the objects the table names."""
+        out, places = b"%PDF-1.7\n", []
+        for number, body in enumerate((
+                b"<</Type/Catalog/Pages 2 0 R" + action + b">>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 9 9]>>"), 1):
+            places.append(len(out))
+            out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+        rows = [places[0] + row] + places[1:]
+        out += later
+        return before + out + b"\nxref\n0 4\n0000000000 65535 f \n" + b"".join(
+            b"%010d 00000 n \n" % at for at in rows) \
+            + b"trailer<</Size 4/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (len(out) + 1 + table)
+
+    def read(data):
+        """(found by name, found as a file object, why the strip left it,
+        whether it did, what's found in what the strip gives)."""
+        with tempfile.TemporaryDirectory() as folder:
+            name = os.path.join(folder, "one.pdf")
+            with open(name, "wb") as handle:
+                handle.write(data)
+            named = [row[1] for row in activecontent.pdf(name)]
+        new, _rows, why = activecontent.strip_pdf_bytes(data)
+        return (named, [row[1] for row in activecontent.pdf(io.BytesIO(data))], why,
+                new == data, [row[1] for row in activecontent.pdf(io.BytesIO(new))])
+    hot = b"/OpenAction<</S/JavaScript/JS(success)>>"
+    unread, script = activecontent.PDF_UNREAD, ["an action on opening", "JavaScript actions"]
+    right, spaced = read(written(hot)), read(written(hot, table=-1))
+    plain = read(written())
+    ahead = [read(written(hot, before=some)) for some in (b"\n", b"%!\n", b"x" * 40)]
+    moved = [read(written(hot, table=1)), read(written(hot, table=7)), read(written(hot, row=1)),
+             read(written(hot, row=-2))]
+    # The table's row for the catalog is a byte off, and a later object of
+    # its number is plain: qpdf takes that one, and reads no script.
+    hidden = read(written(hot, row=1, later=b"1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n"))
+    handle = io.BytesIO(b"abcdefghij")
+    handle.seek(2)
+    begins = (activecontent._begins(handle), handle.tell())
+    taken = (script, script, None, False, [])
+    left = (script + [unread], script + [unread], unread, True, script + [unread])
+    return [
+        ("a PDF written right is read by its table, a script on opening found and taken out, "
+         "and so is one with white space before its table; one with nothing in it has nothing",
+         lambda: right == spaced == taken and plain == ([], [], None, True, [])
+         or fail(repr((right, spaced, plain)))),
+        ("one with bytes before its header, a line break, a line, or forty letters, is named as "
+         "one that wasn't read whole, by its name and as a file object, with what qpdf found, and "
+         "the strip leaves it and says why",
+         lambda: ahead == [left] * 3 or fail(repr(ahead))),
+        ("so is one whose table's address is a byte or seven off, and one with a row of it off, "
+         "each of which qpdf reads by a table it makes of the objects it finds",
+         lambda: moved == [left] * 4 or fail(repr(moved))),
+        ("and one whose script is in the object a row of the table was meant for, a later object "
+         "of that number plain: qpdf reads no script in it, and it isn't passed as read",
+         lambda: hidden == ([unread], [unread], unread, True, [unread]) or fail(repr(hidden))),
+        ("a file object that a PDF is read from is left where it was",
+         lambda: begins == (b"cdefg", 2) or fail(repr(begins))),
+    ]
+
+
 def check_active_built():
     """lib/activecontent.py on what a run builds: a formula's MathML, as
     LaTeX's tagging attaches it through a structure element's /AF and the
@@ -43222,6 +43302,8 @@ GROUPS = [
      check_active_built),
     ("lib/activecontent.py, a PDF's links to a script's address", check_active_script_links),
     ("lib/activecontent.py, a PDF read whole, or said not to be", check_active_pdf_whole),
+    ("lib/activecontent.py, a PDF that another reader may read otherwise",
+     check_active_pdf_otherwise),
     ("a copy and a Word or PowerPoint target written with the umask's mode", check_written_modes),
     ("lib/activecontent.py, raw blocks of every format, and markup by what it is",
      check_active_formats),
