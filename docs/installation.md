@@ -129,7 +129,7 @@ echo "<digest>  <file>" | sha256sum -c -
 
 `sha256sum` computes the file's SHA-256 digest and compares it with the one in the line. It prints `<file>: OK` where the two are the same and `<file>: FAILED` where they differ. A file that fails isn't the file this page was written with, so don't unpack or run it: download it again, and if it fails again, [open an issue](https://github.com/OERforge/textbookimprover/issues).
 
-Each digest was computed from the file as it was downloaded on 2026-11-29, the Nu checker's on 2026-12-10, and Pandoc's on 2026-12-19. The digests of the two packages from the npm registry, the Nu checker and reveal.js, were compared with the registry's own. epubcheck's, TinyTeX's, Noto Sans Math's, and those of veraPDF's installer and modules were the same on an earlier download; Pandoc's is the one GitHub shows for the file on the release's page, and nvm's was computed from that one download. Two installers are checked against their projects' signatures: veraPDF's, as well as against a digest, and TeX Live's, which changes daily and so has no digest here. A signature check needs `gpg` and `gpgv` (`sudo apt install gnupg gpgv`), and each begins by checking that the downloaded key is the project's, by its fingerprint.
+Each digest was computed from the file as it was downloaded on 2026-11-29, the Nu checker's on 2026-12-28, and Pandoc's on 2026-12-19. The digests of the two packages from the npm registry, the Nu checker and reveal.js, were compared with the registry's own. epubcheck's, TinyTeX's, Noto Sans Math's, and those of veraPDF's installer and modules were the same on an earlier download; Pandoc's is the one GitHub shows for the file on the release's page, and nvm's was computed from that one download. Two installers are checked against their projects' signatures: veraPDF's, as well as against a digest, and TeX Live's, which changes daily and so has no digest here. A signature check needs `gpg` and `gpgv` (`sudo apt install gnupg gpgv`), and each begins by checking that the downloaded key is the project's, by its fingerprint.
 
 Where the commands need a place for a download, they make one with `mktemp -d` and use it as `$D` or as the current folder. `mktemp -d` makes a new, empty folder that only you can read and write, under a name chosen at random. A fixed name in `/tmp` is open to anyone else who uses the machine: they could make a file of that name first, or replace it between the check and the command that unpacks or runs it. Each folder stays after its commands have run, and can be deleted then.
 
@@ -200,10 +200,10 @@ curl -L -o "$D/epubcheck.zip" https://github.com/w3c/epubcheck/releases/download
 echo "33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c  $D/epubcheck.zip" | sha256sum -c -
 unzip -o "$D/epubcheck.zip" -d ~/tools          # gives ~/tools/epubcheck-5.4.0/epubcheck.jar
 
-curl -L -o "$D/vnu-jar.tgz" https://registry.npmjs.org/vnu-jar/-/vnu-jar-26.11.28.tgz
-echo "1f686452591219dbe41e81c9ae66143f347036b6cf3890e0bd6a2c8201d9c3bb  $D/vnu-jar.tgz" | sha256sum -c -
-mkdir -p ~/tools/vnu-26.11.28
-tar xzf "$D/vnu-jar.tgz" -C ~/tools/vnu-26.11.28 --strip-components=3 package/build/dist/vnu.jar    # gives ~/tools/vnu-26.11.28/vnu.jar
+curl -L -o "$D/vnu-jar.tgz" https://registry.npmjs.org/vnu-jar/-/vnu-jar-26.12.22.tgz
+echo "1350f94d396a5efef624a887a7292737e37eb9b68fcdb4e09fcd32eec4ee984f  $D/vnu-jar.tgz" | sha256sum -c -
+mkdir -p ~/tools/vnu-26.12.22
+tar xzf "$D/vnu-jar.tgz" -C ~/tools/vnu-26.12.22 --strip-components=3 package/build/dist/vnu.jar    # gives ~/tools/vnu-26.12.22/vnu.jar
 ```
 
 The Nu checker's jar is taken from the checker's package in the npm registry, [`vnu-jar`](https://www.npmjs.com/package/vnu-jar), which keeps each release as one file; unpacking it needs no Node.js. The `latest` jar among the checker's [GitHub releases](https://github.com/validator/validator/releases) is replaced as the checker is rebuilt, so no digest holds for it.
@@ -212,7 +212,7 @@ Then tell the run where they are. The two lines below go in `~/.bashrc`, the fil
 
 ```bash
 export EPUBCHECK_JAR="$HOME/tools/epubcheck-5.4.0/epubcheck.jar"
-export VNU_JAR="$HOME/tools/vnu-26.11.28/vnu.jar"
+export VNU_JAR="$HOME/tools/vnu-26.12.22/vnu.jar"
 ```
 
 Open a new terminal (or run `source ~/.bashrc` in this one) and check:
@@ -224,7 +224,7 @@ java -jar "$VNU_JAR" --version
 
 The next `convert.py` reports `epubcheck ran on 1 EPUB(s)` and `The Nu HTML checker ran on N page(s)`. If `java -version` still reports 11 after installing 17 (Ubuntu keeps both), `sudo update-alternatives --config java` picks the one the run sees. A `vnu:failed` finding carries the checker's own exception, which names the cause.
 
-Two notes on versions. Ubuntu packages `epubcheck` as well (`sudo apt install epubcheck`), which the run finds on the path with no variable set; it's 4.2.6 on 24.04, several years behind, and it checks EPUB 3 well enough that either works. And the Nu checker installed above is release 26.11.28, which is the version it prints and the one to note if a finding needs discussing. A later release is installed by the same commands with its version in the address, the folder's name, and `VNU_JAR`, and with its own digest ([Checking a download](#checking-a-download)).
+Two notes on versions. Ubuntu packages `epubcheck` as well (`sudo apt install epubcheck`), which the run finds on the path with no variable set; it's 4.2.6 on 24.04, several years behind, and it checks EPUB 3 well enough that either works. And the Nu checker installed above is release 26.12.22, which is the version it prints and the one to note if a finding needs discussing. A later release is installed by the same commands with its version in the address, the folder's name, and `VNU_JAR`, and with its own digest ([Checking a download](#checking-a-download)).
 
 ## For a PDF target: LuaLaTeX
 
