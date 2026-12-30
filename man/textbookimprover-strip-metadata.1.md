@@ -6,7 +6,7 @@ header: TextbookImprover
 
 # NAME
 
-textbookimprover-strip-metadata - take metadata about their makers out of pictures, PDFs, and office files
+textbookimprover-strip-metadata - take metadata about their makers out of pictures, videos, sounds, PDFs, and office files
 
 # SYNOPSIS
 
@@ -16,9 +16,9 @@ textbookimprover-strip-metadata - take metadata about their makers out of pictur
 
 # DESCRIPTION
 
-`strip-metadata.py` takes the metadata about the people who made them out of pictures, PDFs, and Office and OpenDocument files that are in no project, as a run does for a book's outputs (`project.strip_metadata`). Each _PATH_ is a file or a folder; a folder's files are read below it, with no link followed and no name that begins with a dot.
+`strip-metadata.py` takes the metadata about the people who made them out of pictures, videos, sounds, PDFs, and Office and OpenDocument files that are in no project, as a run does for a book's outputs (`project.strip_metadata`). Each _PATH_ is a file or a folder; a folder's files are read below it, with no link followed and no name that begins with a dot.
 
-`--level` chooses how much is taken. `report` writes nothing and lists what `private` would take. `private`, the default, keeps a picture's color profile, orientation, and resolution; its rights, license, and credit; its creator; and its description and alternative text. `bare` keeps only what a picture needs to be drawn as it is. `--keep` adds a category or a field to what is kept.
+`--level` chooses how much is taken. `report` writes nothing and lists what `private` would take. `private`, the default, keeps a picture's color profile, orientation, and resolution; its rights, license, and credit; its creator; and its description and alternative text; and of a video or a sound its title, album, words, and chapters too. `bare` keeps only what a picture needs to be drawn as it is, and what a video or a sound needs to be played. A TIFF picture and an AVI, Windows Media, AIFF, AAC, or MPEG file are named and left as they are. `--keep` adds a category or a field to what is kept.
 
 With `-o`, a copy of each file read goes into the folder named, and nothing there is written over. With `--in-place`, each file that changed is replaced by its stripped copy. The files are read in a sandbox (bubblewrap, or Landlock), since they may come from anyone; where neither can be used, the program stops unless `--no-sandbox` is given.
 

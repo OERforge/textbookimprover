@@ -22,6 +22,8 @@ A run that splits a source names each piece after its source and its heading, jo
 
 `-o` names the new project's folder. The pages are written as one part of it (`--part`, `book` by default), which must be missing or empty. A `project.yaml` or a sidecar already there is left as it is, and the program says what it would have written.
 
+Until the last page is written, the part's folder holds a hidden file, `.unpacking`. If the program is stopped before then, a run of [**textbookimprover-convert**(1)](textbookimprover-convert.1.md), [**textbookimprover-pack-project**(1)](textbookimprover-pack-project.1.md), and this program itself stop at that folder and say so: empty it, the hidden file too, and run the same command again.
+
 The options `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processes` limit what the program and the programs it starts may use, since a file it reads may come from anyone.
 
 # OPTIONS

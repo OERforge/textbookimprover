@@ -225,7 +225,7 @@ A file a program reads may come from anyone. A run starts Pandoc, LuaLaTeX, and 
 
 - [**textbookimprover-strip-metadata**(1)](textbookimprover-strip-metadata.1.md)
 
-  `util/strip-metadata.py`: take metadata about their makers out of pictures, PDFs, and office files.
+  `util/strip-metadata.py`: take metadata about their makers out of pictures, videos, sounds, PDFs, and office files.
 
 - [**textbookimprover-swap-in-pptx**(1)](textbookimprover-swap-in-pptx.1.md)
 
