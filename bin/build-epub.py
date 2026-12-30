@@ -1319,7 +1319,7 @@ VOCABULARIES = {"z3998": "http://www.daisy.org/z3998/2012/vocab/structure/#",
                 "se": "https://standardebooks.org/vocab/1.0"}
 DECLARED_VOCABULARIES = {"msv", "prism"}
 START_TAG = re.compile(rb"""<[^\s/>]+(?:[^"'>]|"[^"]*"|'[^']*')*>""")
-TAG_ATTRIBUTE = re.compile(rb"""\s+([^\s=/>]+)\s*=\s*(?:"[^"]*"|'[^']*')""")
+TAG_ATTRIBUTE = re.compile(rb"""(?<!\s)\s+([^\s=/>]+)\s*=\s*(?:"[^"]*"|'[^']*')""")
 
 
 def with_prefixes(text):
@@ -1336,12 +1336,16 @@ def with_prefixes(text):
     data = text.encode("utf-8")
     parser = xml.parsers.expat.ParserCreate("utf-8")
     parser.ordered_attributes = True
-    scopes, edits, used, left = [frozenset(("xml", "xmlns"))], [], set(), []
+    # How many of the elements open here declare each prefix, and which each
+    # of them does.
+    declared, scopes = {"xml": 1, "xmlns": 1}, []
+    edits, used, left = [], set(), []
 
     def start(_name, attributes):
         pairs = list(zip(attributes[::2], attributes[1::2]))
-        here = scopes[-1].union(n[6:] for n, _ in pairs if n.startswith("xmlns:"))
-        scopes.append(here)
+        scopes.append([n[6:] for n, _ in pairs if n.startswith("xmlns:")])
+        for prefix in scopes[-1]:
+            declared[prefix] = declared.get(prefix, 0) + 1
         gone, types = set(), None
         for name, value in pairs:
             prefix, _, local = name.partition(":")
@@ -1358,7 +1362,7 @@ def with_prefixes(text):
                         left.append(one)
                 if len(known) < len(value.split()):
                     types = " ".join(known)
-            elif local and prefix not in here:
+            elif local and not declared.get(prefix):
                 if prefix in NAMESPACES:
                     used.add(prefix)
                 else:
@@ -1368,7 +1372,8 @@ def with_prefixes(text):
             edits.append((parser.CurrentByteIndex, gone, types))
 
     def end(_name):
-        scopes.pop()
+        for prefix in scopes.pop():
+            declared[prefix] -= 1
     parser.StartElementHandler, parser.EndElementHandler = start, end
     try:
         parser.Parse(data, True)
@@ -1388,14 +1393,14 @@ def with_prefixes(text):
         pieces += [data[last:at], TAG_ATTRIBUTE.sub(kept, tag.group(0))]
         last = tag.end()
     text = (b"".join(pieces) + data[last:]).decode("utf-8")
-    declared = "".join(f' xmlns:{prefix}="{NAMESPACES[prefix]}"'
-                       for prefix in sorted(used & set(NAMESPACES)))
+    said = "".join(f' xmlns:{prefix}="{NAMESPACES[prefix]}"'
+                   for prefix in sorted(used & set(NAMESPACES)))
     vocabularies = ", ".join(f"{prefix}: {VOCABULARIES[prefix]}"
                              for prefix in sorted(used & set(VOCABULARIES)))
     if vocabularies:
-        declared += f' epub:prefix="{vocabularies}"'
-    if declared:
-        text = HTML_ROOT.sub(lambda root: root.group(0)[:-1] + declared + ">", text, count=1)
+        said += f' epub:prefix="{vocabularies}"'
+    if said:
+        text = HTML_ROOT.sub(lambda root: root.group(0)[:-1] + said + ">", text, count=1)
     return text, left
 
 

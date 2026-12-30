@@ -130,7 +130,9 @@ def _page_tags(markup):
     """A page's tags, each start tag's end tag found: the next of its name
     with none of its name open between them. An item of a list that isn't
     closed, as HTML lets one be, ends where the next begins, or the list
-    does."""
+    does. A link another opens in, which HTML has none of, isn't closed: a
+    browser ends it there, and links one in another, each read for its
+    words, would cost a page the square of their number."""
     found, opened = [], {}
     for start, end, name in tags(markup):
         place = len(found)
@@ -141,6 +143,8 @@ def _page_tags(markup):
         else:
             found.append(_Tag(start, end, name, _said(markup[start:end])))
             if markup[end - 2] != "/":
+                if name == "a":
+                    opened.pop(name, None)
                 opened.setdefault(name, []).append(place)
     after = None
     for place in range(len(found) - 1, -1, -1):
