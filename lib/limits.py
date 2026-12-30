@@ -826,6 +826,13 @@ JAVA_VARIABLES = ("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "JAV
 JAVA_OWN = re.compile(r"-XX:\+Use\w+GC\b|-XX:[-+]?Tiered|-Xss|-XX:ThreadStackSize")
 
 
+# The JVM's note of the options it picked up from the environment, which
+# it writes before anything else: "Picked up JAVA_TOOL_OPTIONS: ...", or
+# "NOTE: Picked up JDK_JAVA_OPTIONS: ...". A program's own words begin
+# after it.
+JVM_NOTE = re.compile(r"(?:NOTE: )?Picked up ")
+
+
 def java_environment(environ=None):
     """The environment for a JVM a run starts (epubcheck, the Nu checker,
     veraPDF). JDK_JAVA_OPTIONS is given JAVA_QUICK, then whatever it held,

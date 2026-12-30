@@ -1054,8 +1054,12 @@ def run_vnu(command, paths):
         if isinstance(exc, ValueError):
             # The tool crashed before reporting. Its exception line says
             # why -- a Java too old for it, a jar that is not a jar -- so
-            # that is what to show, in full.
-            output = result.stdout + result.stderr
+            # that is what to show, in full. The JVM's own notes of its
+            # options say nothing of that, and are longer than what's
+            # shown of anything else.
+            output = "\n".join(
+                line for line in (result.stdout + result.stderr).splitlines()
+                if not limits.JVM_NOTE.match(line))
             crash = next((line for line in output.splitlines()
                           if "Exception" in line or "Error" in line), "")
             detail = ("the checker produced no report; it said: "

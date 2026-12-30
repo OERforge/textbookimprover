@@ -1325,7 +1325,7 @@ def _no_report(result):
     said = _java_error(result.stderr) or next(
         (line.strip() for line in reversed(((result.stderr or "") + (result.stdout or ""))
                                            .splitlines())
-         if line.strip() and not JVM_NOTE.match(line.strip())), "")
+         if line.strip() and not limits.JVM_NOTE.match(line.strip())), "")
     said = "".join(ch if ch.isprintable() else " " for ch in said[:300])
     if said.strip():
         return said
@@ -1340,12 +1340,6 @@ def _no_report(result):
 # JVM's note of the options it picked up can (-XX:+HeapDumpOnOutOfMemoryError).
 JAVA_EXCEPTION = re.compile(r'^(?:Exception in thread "[^"]*" |Caused by: )?'
                             r'(?:[A-Za-z_$][\w$]*\.)+[\w$]*(?:Exception|Error)\b')
-
-
-# The JVM's note of the options it picked up from the environment, which
-# it writes before anything else: "Picked up JAVA_TOOL_OPTIONS: ...", or
-# "NOTE: Picked up JDK_JAVA_OPTIONS: ...".
-JVM_NOTE = re.compile(r"(?:NOTE: )?Picked up ")
 
 
 def _java_error(stderr):

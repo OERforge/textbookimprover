@@ -5832,6 +5832,10 @@ def check_java_temp():
                 with open(args[args.index("--json") + 1], "w") as fh:
                     json.dump({"messages": [{"severity": "ERROR", "ID": "X", "message": said,
                                              "locations": [{"path": "p"}]}]}, fh)
+            elif "--stdout" in args and "silent.html" in args:
+                sys.exit("NOTE: Picked up JDK_JAVA_OPTIONS: " + "-Dx=1 " * 40 +
+                         "\\nPicked up JAVA_TOOL_OPTIONS: " + said +
+                         "\\nno main manifest attribute, in vnu.jar")
             elif "--stdout" in args:
                 print(json.dumps({"messages": [{"type": "error", "url": "file:p",
                                                 "message": said}]}))
@@ -5844,6 +5848,7 @@ def check_java_temp():
     try:
         epub = " ".join(f.detail for f in outputcheck.run_epubcheck(command, "book.epub"))
         vnu = json_.dumps([f.detail for f in outputcheck.run_vnu(command, ["page.html"])[0]])
+        silent = [f.detail for f in outputcheck.run_vnu(command, ["silent.html"])[0]]
         captured = []
         real = subprocess.run
 
@@ -5883,6 +5888,9 @@ def check_java_temp():
         ("epubcheck, the Nu checker, and veraPDF given it",
          lambda: option in epub and "java.io.tmpdir" in vnu and folder in vnu
          and any(option in c for c in captured)),
+        ("what the Nu checker said, where it wrote no report, and not Java's notes of its options",
+         lambda: silent == ["the checker produced no report; it said: "
+                            "'no main manifest attribute, in vnu.jar'"] or fail(repr(silent))),
     ]
 
 
