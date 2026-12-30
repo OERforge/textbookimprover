@@ -1080,6 +1080,41 @@ def check_page_css():
     ]
 
 
+def check_closed_tags_in_copy():
+    """An XHTML page's cell or anchor closed as it opens (<td/>, <a id="x"/>)
+    in the copy a source target writes (lib/htmlremediate.py). The first
+    was taken for an opening, and written <th/ scope="col"> with the cell
+    after it inside, which isn't well-formed XML; the second hid every
+    link up to the next </a>."""
+    import htmlremediate
+    import xml.etree.ElementTree as ET
+    page = ('<table><tr><td/><td>Year</td><td>Sales</td></tr>'
+            '<tr><td>2001</td><td class="x"/><td>5</td></tr>'
+            '<tr><td class="a/b">2002</td><td>4</td><td/></tr></table>')
+    said = [{"supplier": "sidecar", "headers": "both", "index": 0, "rows": 3, "first": "",
+             "caption_rows": []}]
+    copied, counts = htmlremediate.remediate_tables(page, said)
+    first = htmlremediate.remediate_tables(page, [dict(said[0], first="Year")])
+    link = '<a id="d1"/><p>See <a class="b/c" href="http://x.org/a">http://x.org/a</a></p>'
+    linked, links = htmlremediate.remediate_links(link, {"http://x.org/a": ("", "The data")})
+    return [
+        ("a cell closed as it opens is an empty one, left as it is, and the cells after it are "
+         "given their scopes, one with a / in its class among them",
+         lambda: copied == (
+             '<table><tr><td/><th scope="col">Year</th><th scope="col">Sales</th></tr>'
+             '<tr><th scope="row">2001</th><td class="x"/><td>5</td></tr>'
+             '<tr><th class="a/b" scope="row">2002</th><td>4</td><td/></tr></table>')
+         and counts["header_rows"] == counts["header_columns"] == 1
+         and ET.fromstring(copied) is not None),
+        ("so it's the table's first cell, and a table whose first is said to be another isn't "
+         "the one meant", lambda: first == (page, dict(counts, header_rows=0, header_columns=0,
+                                                       skipped=1))),
+        ("a link after an anchor closed as it opens has its title",
+         lambda: links == {"links": 1, "replaced": 0}
+         and linked == link.replace('org/a">', 'org/a" title="The data">')),
+    ]
+
+
 def check_header_cells():
     """An empty header cell written as a data cell (lib/headercells.py),
     as the pages, the EPUB's chapters, the presentations, and the copy of
@@ -43097,6 +43132,7 @@ GROUPS = [
     ("a cartridge's pictures given as data: addresses", check_cartridge_data_pictures),
     ("the page stylesheet's contrast, light and dark", check_page_css),
     ("an empty header cell a data cell", check_header_cells),
+    ("a cell and an anchor closed as they open, in an HTML copy", check_closed_tags_in_copy),
     ("highlighted code's colors", check_highlighting),
     ("one file per chapter", check_one_file_chapters),
     ("groups nested too deep", check_deep_groups),

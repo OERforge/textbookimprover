@@ -46,10 +46,17 @@ P = projectpaths.of
 
 TABLE_TAG = re.compile(r"<table\b[^>]*>|</table\s*>", re.I)
 ROW_TAG = re.compile(r"<table\b[^>]*>|</table\s*>|<tr\b[^>]*>|</tr\s*>", re.I)
+# A tag's attributes, up to its ">" or to the "/>" that closes it. A page
+# from an EPUB is XHTML, where <td/> is an empty cell and <a id="x"/> an
+# anchor, each closed, as Pandoc reads them in any page. Taken for an
+# opening, the first was written <th/ scope="col"> with the cell after it
+# inside, and the second hid every link up to the next </a>.
+ATTRIBUTES = r"((?:[^>/]|/(?!>))*)"
 # A link and where one ends, read through htmlparse.opened_matches.
-LINK = re.compile(r"<a\b([^>]*)>(.*?)</a\s*>", re.I | re.S)
+LINK = re.compile(r"<a\b" + ATTRIBUTES + r">(.*?)</a\s*>", re.I | re.S)
 LINK_CLOSE = re.compile(r"</a\s*>", re.I)
-CELL = re.compile(r"<(td|th)\b([^>]*)>(.*?)</\1\s*>", re.I | re.S)
+# A cell: its name, its attributes, and what it holds, None for <td/>.
+CELL = re.compile(r"<(td|th)\b" + ATTRIBUTES + r"(?:/>|>(.*?)</\1\s*>)", re.I | re.S)
 CELL_OPENING = re.compile(r"<(?:td|th)\b", re.I)
 CELL_CLOSE = re.compile(r"</t[dh]\s*>", re.I)
 # A table's role, any, and a layout table's: presentation, or none, ARIA's
@@ -91,10 +98,18 @@ def _text(fragment):
     return " ".join(htmllib.unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
 
 
+def _begins_as(cell, first):
+    """Whether a table's first cell, CELL's match or None, is the one the
+    pre-pass saw, by the first of its words."""
+    return bool(cell) and _text(cell.group(3) or "").startswith(first[:30])
+
+
 def _header_cell(match, scope):
     """The cell as a header cell of the scope, or, holding nothing but
     white space, as a data cell, as the pages write one
-    (lib/headercells.py)."""
+    (lib/headercells.py). One closed as it opens (<td/>) holds nothing."""
+    if match.group(3) is None:
+        return match.group(0)
     attrs = re.sub(r'\sscope\s*=\s*("[^"]*"|\'[^\']*\'|\S+)', "", match.group(2))
     header = '<th%s scope="%s">%s</th>' % (attrs, scope, match.group(3))
     return headercells.empty_as_data(header)[0]
@@ -154,8 +169,8 @@ def remediate_tables(page, resolved):
         table = page[start:end]
         rows = _own_rows(table)
         first = _first_cell(table[rows[0][0]:rows[0][1]]) if rows else None
-        if len(rows) != entry.get("rows") or (entry.get("first") and not (
-                first and _text(first.group(3)).startswith(entry["first"][:30]))):
+        if len(rows) != entry.get("rows") or (
+                entry.get("first") and not _begins_as(first, entry["first"])):
             counts["skipped"] += 1
             continue
         if value == "layout":
@@ -238,8 +253,7 @@ def remediate_captions(page, applied, resolved):
         opening = TABLE_TAG.match(table)
         if len(rows) != entry.get("rows") or not opening \
                 or re.match(r"\s*<caption\b", table[opening.end():], re.I) \
-                or (entry.get("first") and not (
-                    first and _text(first.group(3)).startswith(entry["first"][:30]))):
+                or (entry.get("first") and not _begins_as(first, entry["first"])):
             counts["captions_left"] += 1
             continue
         at = start + opening.end()
