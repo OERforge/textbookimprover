@@ -1139,6 +1139,23 @@ def yaml_string(text):
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+# A page's name that YAML reads as itself, written bare: one that begins
+# with a letter or an underscore, but for the few words that mean a
+# setting's yes, no, or nothing, or that begins with a digit and has a
+# letter no number is written with, and holds nothing a name can't
+# (names.safe_stem).
+_BARE_NAME = re.compile(r"(?!(?:true|false|yes|no|on|off|null|[yn])\Z)"
+                        r"(?:[a-z_]|[0-9](?=[a-f0-9ox._-]*[g-npq-wyz]))[a-z0-9._-]*\Z", re.I)
+
+
+def page_name(name):
+    """A page's name as project.yaml's contents give it, quoted where YAML
+    would read it as something else: 0010, an EPUB's 0010.xhtml, is eight
+    to it, and 1.10 is 1.1, so a book lost its tenth chapter for want of a
+    page called 8 (measured, 2026-12-30)."""
+    return name if _BARE_NAME.match(name) else yaml_string(name)
+
+
 # How deep a book's contents may nest as an unpacker writes them. A
 # stranger's menus, navigation, or listings nest as deep as they like, the
 # readers and writers of contents call themselves at each level, and
@@ -1258,7 +1275,7 @@ def write_contents(nodes, lines, indent, flagged, top=True):
         if node.get("generate"):
             lines.append(f"{pad}- generate: {node['generate']}")
             if node.get("name"):
-                lines.append(f"{pad}  name: {node['name']}")
+                lines.append(f"{pad}  name: {page_name(node['name'])}")
             lines.append(f"{pad}  title: {yaml_string(node['title'])}")
             lines += extra
         elif items:
@@ -1267,13 +1284,13 @@ def write_contents(nodes, lines, indent, flagged, top=True):
                 lines.append(f"{pad}  role: {node['role']}")
             lines.append(f"{pad}  items:")
             if page:
-                lines.append(f"{pad}    - page: {page}")
+                lines.append(f"{pad}    - page: {page_name(page)}")
                 lines.append(f"{pad}      title: {yaml_string(node['title'])}")
                 if node.get("type"):
                     lines.append(f"{pad}      type: {node['type']}")
             write_contents(items, lines, indent + 4, flagged, False)
         else:
-            lines.append(f"{pad}- page: {page}" + (
+            lines.append(f"{pad}- page: {page_name(page)}" + (
                 "        # " + flagged[page] if page in flagged else ""))
             # One the navigation didn't name has no title (place_unnamed).
             if node.get("title") is not None:
@@ -1346,7 +1363,7 @@ def project_yaml(source, meta, tree, flagged, unnamed, title):
     lines += ["  contents:"]
     write_contents(tree, lines, 4, flagged)
     for page in unnamed:
-        lines.append(f"    - page: {page}" + (
+        lines.append(f"    - page: {page_name(page)}" + (
             "        # " + flagged[page] if page in flagged else ""))
     return "\n".join(lines) + "\n"
 

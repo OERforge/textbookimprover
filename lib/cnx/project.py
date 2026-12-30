@@ -47,6 +47,7 @@ import alttext
 import licenses
 import projectpaths
 import sidecars
+import unpacking
 
 from .emit import TEXT_FIXES, symbol_counts, symbol_report
 from .pages import Group
@@ -87,11 +88,11 @@ def contents_lines(items, indent):
             if item.type:
                 extra.append(("type", item.type))
             if extra:
-                lines.append(f"{pad}- page: {item.name}")
+                lines.append(f"{pad}- page: {unpacking.page_name(item.name)}")
                 for key, value in extra:
                     lines.append(f"{pad}  {key}: {value}")
             else:
-                lines.append(f"{pad}- {item.name}")
+                lines.append(f"{pad}- {unpacking.page_name(item.name)}")
     return lines
 
 
@@ -316,7 +317,6 @@ def copy_media(asm, out, notes, top=None):
     write among a part's sources (unpacking.settings_names), a file a
     coding assistant takes for its instructions among them, is left out
     and reported."""
-    import unpacking
     copied = 0
     refused = unpacking.settings_names(sorted(asm.media))
     for rel, source in sorted(asm.media.items()):
