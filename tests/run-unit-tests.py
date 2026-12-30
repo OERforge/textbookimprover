@@ -4079,6 +4079,7 @@ def check_audit_tools_bounded():
     exempt = {"util/settings-reference.py": "the repository's schemas",
               "util/man-pages.py": "the repository's programs and manual pages",
               "util/known-attachments.py": "the TeX installation's files",
+              "util/build-calibre-plugin.py": "the repository's plug-in",
               "util/make-import-tests.py": "writes cartridges, reads none",
               "util/make-role-tests.py": "writes cartridges, reads none"}
     programs = sorted(f"{d}/{n}" for d in ("bin", "util")
@@ -16816,7 +16817,8 @@ def check_consistency():
          "convert.py checks it", lambda: len(pandoc_minimums) == 1
          and {"run-convert-tests.py", "run-latex-tests.py", "run-pdf-tests.py",
               "run-unpack-tests.py", "run-epub-tests.py", "run-split-tests.py",
-              "run-filter-tests.py", "run-slides-tests.py", "run-decks-tests.py"}
+              "run-filter-tests.py", "run-slides-tests.py", "run-decks-tests.py",
+              "run-remediate-tests.py"}
          <= pandoc_checked),
         ("the page types a heading can give are the ones contents can, a tree written back "
          "keeps an entry's type, and a type with no role puts it where it usually is", lambda: lua_types == set(contents_lib.PAGE_TYPES)

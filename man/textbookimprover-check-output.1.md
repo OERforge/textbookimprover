@@ -57,6 +57,10 @@ Run by itself, the program holds itself and the programs it starts to the limits
 
   A JSON file naming each page's document, {page: name}: one alt text on different images is looked for within a document, and the pages are one without it.
 
+- **--authored** _FOLDER_
+
+  A folder whose pages and EPUBs are copies of the book's own (a source target's), where alt="" is the author's word that a picture is decorative (repeatable).
+
 - **--report** _REPORT_
 
   Write findings here as CSV.

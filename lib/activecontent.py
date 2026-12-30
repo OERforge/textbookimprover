@@ -2963,12 +2963,28 @@ def _own_scripts_findings(data, own_script):
             if what not in NOTICES]
 
 
+def strip_page_bytes(name, data):
+    """A page's bytes with what can run taken out, as raw HTML's is
+    (clean_html), a book's embedded player kept: (the bytes, [(what, count,
+    example)] taken, why it couldn't be or None). One that couldn't is as
+    it was."""
+    if len(data) > READ_LIMIT:
+        return data, [], TOO_BIG
+    if not _page_findings(name, data):
+        return data, [], None
+    new, rows, why = strip_svg_bytes(data)
+    still = [] if why else _page_findings(name, new)
+    if why or still:
+        return data, [], why or "still holds " + ", ".join(w for w, _, _ in still[:4])
+    return new, rows, None
+
+
 def strip_pages(folder):
     """Each page under folder, as a file, with what can run taken out in
     place, as raw HTML's is (clean_html), a book's embedded player kept:
     for a target whose pages are copies of the book's own (format: source), not
     written from the checked pages. A page inside an EPUB isn't stripped
-    here. ([(the file's path from folder, the member or "", what, count,
+    here (lib/epubremediate.py's are as it's written). ([(the file's path from folder, the member or "", what, count,
     example)] taken, [(the file's path, the member or "", why)] left: a
     page that holds what can run and can't be stripped, left as it was)."""
     taken, left = [], []
@@ -2979,15 +2995,10 @@ def strip_pages(folder):
             continue
         with open(path, "rb") as fh:
             data = fh.read(READ_LIMIT + 1)
-        if len(data) > READ_LIMIT:
-            left.append((where, "", TOO_BIG))
-            continue
-        if not _page_findings(path, data):
-            continue
-        new, rows, why = strip_svg_bytes(data)
-        still = [] if why else _page_findings(path, new)
-        if why or still:
-            left.append((where, "", why or "still holds " + ", ".join(w for w, _, _ in still[:4])))
+        new, rows, why = strip_page_bytes(path, data)
+        if why:
+            left.append((where, "", why))
+        if new == data:
             continue
         with open(path, "wb") as fh:
             fh.write(new)

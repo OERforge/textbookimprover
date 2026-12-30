@@ -26,7 +26,7 @@ Each suite is a program of its own, `tests/run-`_name_`-tests.py`, and can be ru
 
 - `-j` _N_
 
-  _N_ is how many things run at once in the whole run, not in each suite. Five suites take `-j` themselves and run their cases, or build their books, side by side: `run-convert-tests.py`, `run-epub-tests.py`, `run-latex-tests.py`, `run-decks-tests.py`, and `run-pdf-tests.py`. `run-all.sh` starts each of them with `-j` _N_ and gives them all one count of workers to share, through the environment variable `OER_TEST_SLOTS`: a case or a build holds one worker while it runs. The other suites do one thing at a time, are started with no option, and run in turn as one of the _N_ workers. With `-j 1`, every suite runs in turn and prints as it goes.
+  _N_ is how many things run at once in the whole run, not in each suite. Every suite is started at once, and what each does holds one of the _N_ workers while it runs: a case of a suite whose cases run side by side, a book that `run-pdf-tests.py` builds, or the whole of a suite that does one thing at a time. The suites share the workers through the environment variable `OER_TEST_SLOTS`. With `-j 1`, every suite runs in turn and prints as it goes. A suite run by itself takes `-j` too, where its cases run side by side.
 
 - `--verbose`
 

@@ -38,7 +38,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import argparse
 import csv
 import os
-import posixpath
 import re
 import sys
 from urllib.parse import unquote
@@ -58,32 +57,11 @@ try:
                            lost_pages, note_unread, outside_part, place_unnamed,
                            project_yaml, say_lost, settings_names, sort_people,
                            write_file, write_report, summarize, zip_problem)
-    from names import cut_stem, safe_stem, told_apart
 except ImportError:
     sys.exit("Cannot find the library. It should be in a lib/ directory "
              "beside bin/.")
 
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
-
-
-def page_names(package):
-    """{archive path: page name} for the spine, the navigation document
-    left out. A name is the file's own, made safe for a link; two files
-    of one name in different directories take their directory as well."""
-    names, taken, numbers = {}, set(), {}
-    for path, _linear in package.spine:
-        if path == package.nav_path:
-            continue
-        stem = safe_stem(posixpath.splitext(posixpath.basename(path))[0])
-        if stem in taken:
-            stem = safe_stem(posixpath.splitext(
-                posixpath.relpath(path, package.root or "."))[0]
-                .replace("/", "-"))
-        stem = cut_stem(stem, ".html")
-        # Two files of one name but for the extension, in one directory
-        # (chapter1.xhtml and chapter1.html), still meet: number them.
-        names[path] = told_apart(stem, taken, numbers)
-    return names
 
 
 def main():
@@ -131,7 +109,7 @@ def main():
     lost = lost_pages(package.archive, [path for path, _linear in package.spine
                                         if path != package.nav_path], "the spine", notes)
     package.spine = [(path, linear) for path, linear in package.spine if path not in lost]
-    names = page_names(package)
+    names = epubsource.page_names(package)
     if not names:
         sys.exit(f"{args.epub} has no page that can be read"
                  + (f" ({next(iter(lost.values()))})" if lost else "")
@@ -147,7 +125,7 @@ def main():
 
     # The pages: text as shipped, references moved. The places the
     # navigation names in each, for those that aren't where it starts.
-    links_to_pages, places, inside = {}, {}, {}
+    links_to_pages, places, inside, covers = {}, {}, {}, []
     for _depth, _title, path, fragment in outline:
         if fragment:
             places.setdefault(path, set()).add(fragment)
@@ -161,6 +139,8 @@ def main():
             found = epubsource.places_inside(markup)
             inside[path] = {place for place in places[path]
                             if place in found or unquote(place) in found}
+        if package.cover and epubsource.shows_only(markup, path, package.cover):
+            covers.append(names[path] + ".html")
         rewritten = epubsource.rewrite_references(markup, path, names,
                                                   package.root, package.outside)
         links_to_pages[path] = len(set(re.findall(
@@ -232,6 +212,22 @@ def main():
                       ("in the spine, and the navigation names only places inside it; in "
                        if page in inside else "in the spine, named by no navigation entry; in ")
                       + "contents where the spine has it, with no title"))
+
+    # The cover is a page here like any other, and a book built again has one
+    # of its own only where a setting names the picture.
+    cover = epubsource.placed(package.cover, package.root, package.outside) \
+        if package.cover else None
+    if cover and os.path.isfile(P(out).source(*cover.split("/"))):
+        with open(P(out).source(*cover.split("/")), "rb") as fh:
+            drawn = epubsource.sniff(fh.read(filekinds.HEAD)) in ("image/jpeg", "image/png")
+        notes.append((cover, "cover", "the package names it as the book's cover: "
+                      + (f"cover.image: src/{args.part}/{cover} in conversion.yaml makes it "
+                         "the cover of an EPUB or a PDF built again" if drawn else
+                         "saved as a JPEG or a PNG, which cover.image in conversion.yaml "
+                         "takes, it can be the cover of an EPUB or a PDF built again")))
+        notes += [(page, "cover-page", "it shows the cover and nothing else: take it out of "
+                   "contents where cover.image is set, or the cover is there twice")
+                  for page in covers]
 
     meta = dict(package.metadata)
     meta["people"] = sort_people(package.people, notes)

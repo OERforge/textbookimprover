@@ -300,7 +300,7 @@ SVG_NAMING = re.compile(r"""(?<!\s)\s+(?:role|aria-(?:label|labelledby|hidden))\
                         r"""(?:"[^"]*"|'[^']*')""", re.I)
 
 
-def _svg_said(page, one, alt):
+def svg_said(page, one, alt):
     """An SVG that draws one picture (htmlrepair.SvgPicture), given the
     alternative text alt as its name and its title, or, alt None, hidden
     from a reader who can't see it."""
@@ -398,7 +398,7 @@ def remediate_images(page, alts, base=None, stem=None):
         key = key_of(htmllib.unescape(picture.src))
         if key is None:
             continue
-        pieces += [page[last:picture.start], _svg_said(page, picture, alts[key])]
+        pieces += [page[last:picture.start], svg_said(page, picture, alts[key])]
         last = picture.end
         counts["decorative" if alts[key] is None else "described"] += 1
     return "".join(pieces) + page[last:], counts

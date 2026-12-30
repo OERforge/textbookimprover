@@ -191,6 +191,10 @@ def main():
                         help="a JSON file naming each page's document, {page: name}: one alt "
                              "text on different images is looked for within a document, and "
                              "the pages are one without it")
+    parser.add_argument("--authored", action="append", default=[], metavar="FOLDER",
+                        help="a folder whose pages and EPUBs are copies of the book's own "
+                             "(a source target's), where alt=\"\" is the author's word that a "
+                             "picture is decorative (repeatable)")
     parser.add_argument("--report", help="write findings here as CSV")
     parser.add_argument("--quick", action="store_true",
                         help="skip epubcheck, the Nu checker, veraPDF, and Ace "
@@ -249,11 +253,14 @@ def main():
         # still stand.
         print("Nothing to check.", file=sys.stderr)
         return 1
+    own = [os.path.realpath(folder) + os.sep for folder in args.authored]
+    authored = {path for path in [*pages, *epubs]
+                if any(os.path.realpath(path).startswith(folder) for folder in own)}
     findings = []
     if pages:
-        findings += outputcheck.check_html_files(pages, documents)
+        findings += outputcheck.check_html_files(pages, documents, authored)
     for path in epubs:
-        findings += outputcheck.check_epub(path)
+        findings += outputcheck.check_epub(path, path in authored)
     notes = []
     if not args.quick:
         more, notes = outputcheck.run_validators(pages, epubs)
@@ -353,7 +360,7 @@ def main():
                     findings_lib.Finding(
                         f.where, f.check, f.detail,
                         file=f.where.split("#")[0].split("/")[-1],
-                        kind="epub" if f.where.startswith("EPUB/") else "html",
+                        kind=f.kind,
                         tool=("vnu" if f.check.startswith("vnu") else
                               "epubcheck" if f.check.startswith("epubcheck")
                               else "oer"))

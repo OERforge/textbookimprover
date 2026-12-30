@@ -1,0 +1,909 @@
+#!/usr/bin/env python3
+"""
+run-remediate-tests.py -- check an EPUB given back remediated.
+
+    python3 tests/run-remediate-tests.py                  # run every case
+    python3 tests/run-remediate-tests.py --case "an EPUB 2"   # or one, by its label
+
+Needs Pandoc 3.9 or later, as convert.py does. The EPUBs are written here,
+so each oddity in one is there on purpose. epubcheck checks what's given
+back where it's installed (EPUBCHECK_JAR, or epubcheck on the path).
+
+WHAT IS LOAD-BEARING HERE
+
+A source target of an EPUB's part is the publisher's own file with what a
+person decided written into it: every page nobody decided anything about,
+and every other file but the package document, byte for byte what it was,
+the members in the order they were. What's written unasked is what the book
+says itself: a page's language and title, the cover's name, and in the
+package document what a count of the pages supports, never that the book
+meets a standard, nor over what the publisher claims.
+
+What a run leaves to decide is read with what's needed to decide it, and an
+answer goes into the sidecar in place of the row that had its key, all the
+rest of the file as it was.
+
+Copyright 2026 Robert Szarka
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import csv
+import gc
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+import zlib
+
+# Pandoc 3.14 looks in the folders PANDOC_DATA_DIRS names for templates,
+# init.lua, and its other data files, and --data-dir doesn't stop it. The
+# suites check TextbookImprover, not what a machine has put there.
+os.environ.pop("PANDOC_DATA_DIRS", None)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+BIN = os.path.join(ROOT, "bin")
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+sys.path.insert(0, HERE)
+import decisions  # noqa: E402
+import epubremediate  # noqa: E402
+import epubsource  # noqa: E402
+import parallel  # noqa: E402
+import projectpaths  # noqa: E402
+import tablecensus  # noqa: E402
+from checkprint import RAISED, print, why  # noqa: A004,E402
+
+
+def fail(said):
+    raise AssertionError(said)
+
+
+# --------------------------------------------------------------------------
+# an EPUB, written here
+# --------------------------------------------------------------------------
+
+def png(shade):
+    """A picture of one pixel, of a shade of gray."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(
+            ">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes([0, shade]))) + chunk(b"IEND", b""))
+
+
+GRAY, BLACK, WHITE = png(128), png(0), png(255)
+CONTAINER = ('<?xml version="1.0"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:'
+             'opendocument:xmlns:container"><rootfiles><rootfile full-path="OPS/book.opf" '
+             'media-type="application/oebps-package+xml"/></rootfiles></container>\n')
+TYPES = {".xhtml": "application/xhtml+xml", ".png": "image/png", ".css": "text/css",
+         ".gif": "image/gif", ".otf": "font/otf", ".js": "text/javascript",
+         ".ncx": "application/x-dtbncx+xml", ".svg": "image/svg+xml", ".jpg": "image/jpeg",
+         ".mp4": "video/mp4", ".mp3": "audio/mpeg"}
+
+
+def page(body, title="A Book", tag=' lang="en" xml:lang="en"', head="",
+         declared='<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n'):
+    title = "" if title is None else f"<title>{title}</title>"
+    return (f'{declared}<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.'
+            f'org/2007/ops"{tag}><head>{title}{head}</head><body>{body}</body></html>\n')
+
+
+def epub(path, pages, files=(), version="3.0", metadata="", properties=(), extra=(), title="A Book",
+         language="en", order=None, contents=None, opf=None):
+    """Write an EPUB at path: pages {name: markup or bytes} in the spine's
+    order, files {name: bytes} beside them, properties {name: a manifest
+    item's}, extra {a member's whole name: bytes} the manifest doesn't name,
+    contents [(name, title)] of the navigation."""
+    files, properties = dict(files), dict(properties)
+    contents = contents if contents is not None else [(name, name) for name in pages]
+    if version.startswith("3"):
+        rows = "".join(f'<li><a href="{name}">{said}</a></li>' for name, said in contents)
+        files["nav.xhtml"] = page(f'<nav epub:type="toc"><ol>{rows}</ol></nav>').encode()
+        properties["nav.xhtml"] = "nav"
+    else:
+        rows = "".join(f'<navPoint id="n{n}" playOrder="{n}"><navLabel><text>{said}</text></navLabel>'
+                       f'<content src="{name}"/></navPoint>'
+                       for n, (name, said) in enumerate(contents, 1))
+        files["toc.ncx"] = (
+            '<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version='
+            '"2005-1"><head><meta name="dtb:uid" content="urn:uuid:0f5a4dca-0000-4a00-8000-'
+            f'0000000000ab"/></head><docTitle><text>{title}</text></docTitle><navMap>{rows}'
+            '</navMap></ncx>').encode()
+    names = [*pages, *files]
+    items = "\n    ".join(
+        f'<item id="i{n}" href="{name.replace(" ", "%20")}" media-type="'
+        f'{TYPES[os.path.splitext(name)[1]]}"'
+        + (f' properties="{properties[name]}"' if name in properties else "") + "/>"
+        for n, name in enumerate(names))
+    spine = "".join(f'<itemref idref="i{n}"/>' for n in range(len(pages)))
+    ncx = f' toc="i{names.index("toc.ncx")}"' if "toc.ncx" in names else ""
+    modified = '    <meta property="dcterms:modified">2020-01-01T00:00:00Z</meta>\n' \
+        if version.startswith("3") else ""
+    language = f"    <dc:language>{language}</dc:language>\n" if language else ""
+    opf = opf or f"""<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="{version}" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:identifier id="id">urn:uuid:0f5a4dca-0000-4a00-8000-0000000000ab</dc:identifier>
+    <dc:title>{title}</dc:title>
+{language}{modified}{metadata}  </metadata>
+  <manifest>
+    {items}
+  </manifest>
+  <spine{ncx}>{spine}</spine>
+</package>
+"""
+    members = [("mimetype", b"application/epub+zip"), ("META-INF/container.xml", CONTAINER.encode()),
+               ("OPS/book.opf", opf.encode("utf-8"))]
+    members += [(os.path.normpath("OPS/" + name),
+                 data if isinstance(data, bytes) else data.encode("utf-8"))
+                for name, data in [*pages.items(), *files.items()]]
+    members += list(dict(extra).items())
+    if order:
+        members.sort(key=lambda one: order.index(one[0]) if one[0] in order else len(order))
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in members:
+            info = zipfile.ZipInfo(name, (2020, 1, 2, 3, 4, 6))
+            info.compress_type = zipfile.ZIP_STORED if name == "mimetype" else zipfile.ZIP_DEFLATED
+            archive.writestr(info, data)
+    return path
+
+
+def members(path):
+    """{name: bytes} of a zip, in its order."""
+    with zipfile.ZipFile(path) as archive:
+        return {name: archive.read(name) for name in archive.namelist()}
+
+
+def rows_of(path):
+    if not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        return list(csv.reader(fh))[1:]
+
+
+def quiet(command, **options):
+    options.setdefault("timeout", 600)
+    return subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", **options)
+
+
+class Given:
+    """An EPUB unpacked into a project with a source target, and what a run
+    of it gives back."""
+
+    def __init__(self, work, name="book.epub", *arguments, **made):
+        os.makedirs(work, exist_ok=True)
+        self.upstream = epub(os.path.join(work, name), **made)
+        self.folder = os.path.join(work, "project")
+        self.name = name
+        done = quiet([sys.executable, os.path.join(BIN, "unpack-epub.py"), self.upstream, "-o",
+                      self.folder])
+        if done.returncode:
+            fail(done.stdout + done.stderr)
+        with open(os.path.join(self.folder, "conversion.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("targets:\n  copy:\n    format: source\n")
+        self.project = projectpaths.of(self.folder)
+        self.was = members(self.upstream)
+
+    def answer(self, **answers):
+        return decisions.answer(answers, "RS", self.folder, "book", when="2026-01-02")
+
+    def run(self, *arguments, code=0):
+        done = quiet([sys.executable, os.path.join(BIN, "convert.py"), "-d", self.folder,
+                      *arguments])
+        self.said = done.stdout + done.stderr
+        if done.returncode != code:
+            fail(self.said)
+        self.made = os.path.join(self.folder, "output", "copy", self.name)
+        self.now = members(self.made) if os.path.isfile(self.made) else {}
+        self.rows = rows_of(self.project.report("epub-copy.csv", "book"))
+        return self
+
+    def text(self, name):
+        return self.now["OPS/" + name].decode("utf-8")
+
+    def changed(self):
+        return sorted(name for name in {*self.was, *self.now}
+                      if self.was.get(name) != self.now.get(name))
+
+    def findings(self):
+        return [row[:2] for row in rows_of(self.project.report("output-check.csv", "book"))]
+
+    def metadata(self):
+        """{property: [what each meta says]} of the package document."""
+        found = {}
+        for name, content, said in re.findall(
+                r'<(?:\w+:)?meta (?:property|name)="([^"]+)"(?:[^>]*? content="([^"]*)"/>|[^>]*>'
+                r'([^<]*)<)', self.text("book.opf")):
+            found.setdefault(name, []).append(content or said)
+        return found
+
+
+# --------------------------------------------------------------------------
+# the copy
+# --------------------------------------------------------------------------
+
+# A page written as no program here would write one, one place on two pages
+# named in two ways each among it, so that a page put back from what was read
+# of it, and not left as it was, shows.
+ODD = """<?xml version='1.0'  encoding='utf-8' ?>
+<!-- a "note" with <img src="pics/one.png"> & a link: href="two.xhtml" -->
+<html  xmlns = 'http://www.w3.org/1999/xhtml'
+       lang='en' xml:lang='en'><head><title>Odd</title>
+<link rel="stylesheet" href="style.css"/></head>
+<body   class='x' ><h1>Odd</h1><p>It's &#x201C;odd&#x201d;&#160;&amp; so on: href="two.xhtml".</p>
+<p><a href='two.xhtml#t'>two</a> <a href="odd%20one.xhtml">itself</a><img alt='A dot'
+ src='pics/its%20own.png'/></p><p id="p"><a href="./two.xhtml#t">two again</a>, <a href="#p">here</a>,
+<a href='odd%20one.xhtml#p'>and here</a></p></body></html>
+"""
+
+
+def case_copy(work):
+    """Everything there is to decide, decided, and everything else as it was."""
+    one = page(
+        '<h1>Supply &amp; Demand</h1>\n<p>See <a href="odd%20one.xhtml">the odd page</a> and '
+        '<a href="https://example.org/data">https://example.org/data</a>.</p>\n'
+        '<p><img src="pics/a%20dot.png"/></p>\n<p><img src="pics/two.png" alt="two.png"/></p>\n'
+        '<table><tr><td>Year</td><td>Sales</td></tr><tr><td>2001</td><td>5</td></tr>'
+        '<tr><td>2002</td><td/></tr></table>', title=None, tag="")
+    given = Given(work, pages={"one.xhtml": one, "odd one.xhtml": ODD, "two.xhtml": page(
+        '<h1 id="t">Two</h1><p>Words.</p>')},
+        files={"style.css": b"h1 { color: red }\n", "face.otf": b"OTTO\0\1not a font at all",
+               "pics/a dot.png": GRAY, "pics/two.png": BLACK, "pics/its own.png": WHITE},
+        contents=[("one.xhtml", "1 Supply &amp; Demand"), ("odd%20one.xhtml", "Odd"),
+                  ("two.xhtml", "Two")],
+        order=["mimetype", "OPS/two.xhtml", "OPS/book.opf", "META-INF/container.xml"],
+        extra={"META-INF/com.example.notes.xml": b"<notes/>"})
+    table = next(row for row in rows_of(given.run().project.report(
+        "table-headers-new.csv", "book")))
+    first = dict(given.now)
+    yield ("a book nobody has decided anything about comes back with only what it says itself "
+           "written in: the first page's language and its title, from the contents",
+           lambda: given.changed() == ["OPS/book.opf", "OPS/one.xhtml"]
+           and given.text("one.xhtml") == one.replace(
+               'ops">', 'ops" lang="en" xml:lang="en">').replace(
+               "<head>", "<head><title>1 Supply &amp; Demand</title>")
+           or fail(given.text("one.xhtml")))
+    yield ("under the EPUB's own name, its pages not beside it, and the check looks at it",
+           lambda: sorted(os.listdir(os.path.join(given.folder, "output", "copy")))
+           == ["book.epub"]
+           and any(where == "OPS/one.xhtml" and check == "image-without-alt"
+                   for where, check in given.findings()) or fail(repr(given.findings())))
+    yield ("the members in the order they were, the mimetype first and stored, each it changed "
+           "with the run's date and each other with its own", lambda: list(given.now)
+           == list(given.was) and list(given.now)[:2] == ["mimetype", "OPS/two.xhtml"]
+           and [info.compress_type for info in zipfile.ZipFile(given.made).infolist()][0]
+           == zipfile.ZIP_STORED
+           and {info.filename: info.date_time[0] for info in zipfile.ZipFile(given.made).infolist()
+                }["OPS/two.xhtml"] == 2020
+           and {info.filename: info.date_time[0] for info in zipfile.ZipFile(given.made).infolist()
+                }["OPS/one.xhtml"] > 2020)
+    given.answer(pictures=[{"key": "pics/a%20dot.png", "alt": 'A "dot" < 5 & gray'},
+                           {"key": "pics/two.png", "alt": "[decorative]"}],
+                 tables=[{"key": table[0], "headers": "first-row", "caption_key": "one#table-1",
+                          "caption": "Sales by year"}],
+                 links=[{"url": "https://example.org/data", "replacement": "the data"}])
+    given.run()
+    yield ("what's decided is in the page, and nothing else of it is touched",
+           lambda: given.text("one.xhtml") == first["OPS/one.xhtml"].decode()
+           .replace(">https://example.org/data<", ">the data<")
+           .replace('<img src="pics/a%20dot.png"/>',
+                    '<img src="pics/a%20dot.png" alt="A &quot;dot&quot; &lt; 5 &amp; gray" />')
+           .replace('alt="two.png"/>', 'alt="" />')
+           .replace("<table><tr><td>Year</td><td>Sales</td>",
+                    '<table><caption>Sales by year</caption><tr><th scope="col">Year</th>'
+                    '<th scope="col">Sales</th>') or fail(given.text("one.xhtml")))
+    yield ("and the other pages are byte for byte what they were, one no program here would "
+           "write among them", lambda: given.changed() == ["OPS/book.opf", "OPS/one.xhtml"]
+           and given.now["OPS/odd one.xhtml"] == ODD.encode())
+    yield ("and the report says which pages changed, and what was written in the metadata",
+           lambda: ["OPS/one.xhtml", "page-changed", "what was decided in it, its language, its "
+                    "title"] in given.rows
+           and ["OPS/book.opf", "metadata", "schema:accessibilityFeature: alternativeText"]
+           in given.rows or fail(repr(given.rows)))
+    yield ("and the output check finds nothing left in it, the author's alt=\"\" among it",
+           lambda: not [row for row in given.findings() if "epubcheck" not in row[1]]
+           or fail(repr(given.findings())))
+    was = given.made
+    before = open(was, "rb").read()
+    given.run()
+    yield ("run again with nothing changed, the same file", lambda: open(was, "rb").read() == before
+           and "not built: copy" in given.said or fail(given.said))
+    with zipfile.ZipFile(os.path.join(given.folder, "upstream", given.name), "a") as archive:
+        archive.writestr("OPS/new.css", "p { margin: 0 }")
+    given.run()
+    yield ("and where the EPUB it's from has changed, made from that",
+           lambda: "copy: built, since its part's sources changed" in given.said
+           and given.now["OPS/new.css"] == b"p { margin: 0 }" or fail(given.said))
+
+
+def case_claims(work):
+    """What the package document says: counted, added to, never made up."""
+    plain = Given(os.path.join(work, "plain"), pages={"a.xhtml": page(
+        "<h1>A</h1><p>Words.</p><h2>B</h2><p>More.</p>")}, files={"style.css": b"p { margin: 0 }"})
+    plain.run()
+    said = plain.metadata()
+    yield ("a book of words: textual, its contents and its headings, and no hazard, said in each "
+           "property the check asks for", lambda: said["schema:accessMode"] == ["textual"]
+           and said["schema:accessModeSufficient"] == ["textual"]
+           and said["schema:accessibilityFeature"] == ["tableOfContents", "structuralNavigation"]
+           and said["schema:accessibilityHazard"] == ["none"]
+           and "hasn't been evaluated" in said["schema:accessibilitySummary"][0]
+           and not any("conformsTo" in name for name in said) or fail(repr(said)))
+    yield ("the identifier as it was, and the day of the change", lambda: "0000000000ab<" in
+           plain.text("book.opf") and "2020-01-01" not in plain.text("book.opf")
+           and plain.was["META-INF/container.xml"] == plain.now["META-INF/container.xml"])
+    moving = Given(os.path.join(work, "moving"), pages={"a.xhtml": page(
+        '<h1>A</h1><p><img src="a.gif" alt="A spinning wheel"/><img src="b.png"/></p>'
+        '<h3>B</h3><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>'
+        '<span epub:type="pagebreak" id="p1" title="1"/>')},
+        files={"a.gif": b"GIF89a" + b"\x01\0\x01\0\0\0\0" + b"\x21\xf9\x04\0\0\0\0\0" * 2 + b"\x3b",
+               "b.png": GRAY},
+        metadata='    <meta property="schema:accessibilitySummary">Ours, and we mean it.</meta>\n'
+                 '    <meta property="schema:accessibilityFeature">alternativeText</meta>\n'
+                 '    <meta property="schema:accessibilityFeature">index</meta>\n'
+                 '    <meta property="schema:accessMode">visual</meta>\n'
+                 '    <link rel="dcterms:conformsTo" href="http://www.idpf.org/epub/a11y/'
+                 'accessibility-20170105.html#wcag-aa"/>\n')
+    moving.run()
+    now = moving.metadata()
+    yield ("the publisher's claims are kept, the features the pages have added to theirs, and "
+           "alternativeText, which one picture hasn't, taken out",
+           lambda: now["schema:accessibilitySummary"] == ["Ours, and we mean it."]
+           and now["schema:accessMode"] == ["visual"]
+           and now["schema:accessibilityFeature"] == ["index", "tableOfContents", "MathML",
+                                                      "pageBreakMarkers"]
+           and "wcag-aa" in moving.text("book.opf") or fail(repr(now)))
+    yield ("a picture that moves makes the hazard unknown, and words alone aren't said to be "
+           "enough where a picture isn't described",
+           lambda: now["schema:accessibilityHazard"] == ["unknown"]
+           and now["schema:accessModeSufficient"] == ["textual,visual"] or fail(repr(now)))
+    still = GRAY[:33] + b"\0\0\0\x08acTL\0\0\0\x02\0\0\0\0" + GRAY[33:]
+    yield ("so do a stylesheet's keyframes, a drawing that animates, a PNG and a WebP of more than "
+           "one frame, and a kind not known; not a picture that says such a word of its own",
+           lambda: [epubremediate.may_move(kind, lambda data=data: data) for kind, data in (
+               ("text/css", b"@-webkit-keyframes x {}"), ("image/svg+xml", b"<svg:animateMotion/>"),
+               ("image/png", still), ("image/webp", b"RIFF\0\0\0\0WEBPVP8X\0ANIM"),
+               ("image/avif", b""), ("video/mp4", b""))] == [True] * 6
+           and [epubremediate.may_move(kind, lambda data=data: data) for kind, data in (
+               ("text/css", b"p { color: red }"), ("image/svg+xml", b"<svg/>"),
+               ("image/png", GRAY + b"acTL"), ("image/webp", b"RIFF\0\0\0\0WEBPVP8 "),
+               ("image/jpeg", b"ANIM"), ("font/otf", b""))] == [False] * 6)
+    moving.answer(pictures=[{"key": "b.png", "alt": "A dot"}])
+    moving.run()
+    yield ("and once each is described, it's said to be there, and they are",
+           lambda: "alternativeText" in moving.metadata()["schema:accessibilityFeature"]
+           and moving.metadata()["schema:accessModeSufficient"] == ["textual"]
+           or fail(repr(moving.metadata())))
+
+
+def case_cover(work):
+    """The cover, as a picture and as Calibre frames one, called by the
+    book's title where nothing names it."""
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+           'version="1.1" width="100%" height="100%" viewBox="0 0 1 1"><image width="1" height="1" '
+           'xlink:href="cover.png"/></svg>')
+    given = Given(work, title="Salt &amp; Trade", pages={
+        "a.xhtml": page(f"<div>{svg}</div>"), "b.xhtml": page('<p><img src="cover.png"/></p>'),
+        "c.xhtml": page('<h1>C</h1><p><img src="other.png"/><img src="cover.png" alt="Ours"/></p>')},
+        files={"cover.png": GRAY, "other.png": BLACK, "aside.xhtml": page(
+            "<h1>Beside</h1>", title=None, tag="").encode()}, properties={"cover.png": "cover-image"})
+    report = rows_of(given.project.report("unpack-report.csv", "book"))
+    given.run()
+    yield ("in an SVG and in an <img>, and not over the page's own words, nor another picture's",
+           lambda: 'role="img" aria-label="Salt &amp; Trade"' in given.text("a.xhtml")
+           and '<img src="cover.png" alt="Salt &amp; Trade"/>' in given.text("b.xhtml")
+           and "OPS/c.xhtml" not in given.changed() or fail(given.text("a.xhtml")))
+    yield ("a page the manifest names and the spine doesn't is given its language and its title too",
+           lambda: ' lang="en"' in given.text("aside.xhtml")
+           and "<title>Beside</title>" in given.text("aside.xhtml")
+           or fail(given.text("aside.xhtml")))
+    yield ("the report says so, and the unpacker's said which picture is the cover and which "
+           "pages show it alone",
+           lambda: ["OPS/cover.png", "cover-named", "Salt & Trade"] in given.rows
+           and [row[0] for row in report if row[1] == "cover"] == ["cover.png"]
+           and [row[0] for row in report if row[1] == "cover-page"] == ["a.html", "b.html"]
+           or fail(repr((given.rows, report))))
+
+
+def case_epub2(work):
+    """An EPUB 2, whose pages' HTML has no lang and no ARIA, and whose
+    metadata has another form."""
+    declared = ('<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML '
+                '1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">\n')
+    first = page('<h1>One</h1><p>Caf&eacute;&nbsp;au lait.</p><p><img src="a.png"/></p>'
+                 '<table><tr><td>Year</td><td>Sales</td></tr><tr><td>2001</td><td>5</td></tr>'
+                 '<tr><td>2002</td><td>6</td></tr></table>', title="one.xhtml", tag="",
+                 declared=declared).replace(' xmlns:epub="http://www.idpf.org/2007/ops"', "")
+    given = Given(work, version="2.0", pages={"one.xhtml": first}, files={"a.png": GRAY},
+                  metadata='    <meta name="cover" content="none"/>\n')
+    given.run()
+    key = rows_of(given.project.report("table-headers-new.csv", "book"))[0][0]
+    given.answer(pictures=[{"key": "a.png", "alt": "A dot"}],
+                 tables=[{"key": key, "headers": "first-row"}])
+    given.run()
+    text = given.text("one.xhtml")
+    yield ("its page says its language in xml:lang alone, its headers and its title are written, "
+           "and its entities are as they were", lambda: ' xml:lang="en">' in text
+           and ' lang="' not in text and "<title>One</title>" in text
+           and '<th scope="col">Year</th>' in text and "Caf&eacute;&nbsp;au" in text
+           and not re.search(r"\b(role|aria-\w+)=", text) or fail(text))
+    said = given.metadata()
+    yield ("its metadata is written with a name and a content, and nothing an EPUB 3 has",
+           lambda: '<meta name="schema:accessMode" content="textual"/>' in given.text("book.opf")
+           and said["schema:accessibilityFeature"] == ["tableOfContents", "structuralNavigation",
+                                                       "alternativeText"]
+           and "property=" not in given.text("book.opf") or fail(given.text("book.opf")))
+    yield ("the output check reads both, and epubcheck, where it's here, finds nothing",
+           lambda: not given.findings() or fail(repr(given.findings())))
+
+
+def case_left_alone(work):
+    """What the copy can't change, it leaves, and says so."""
+    folder, copies = os.path.join(work, "part"), os.path.join(work, "copies")
+    for one in (folder, copies):
+        os.makedirs(one)
+    upstream = epub(os.path.join(work, "book.epub"), {
+        "a.xhtml": page("<h1>A</h1>"), "b.xhtml": page("<h1>B</h1>", tag=""),
+        "c.xhtml": page("<h1>\u00c9</h1>", tag="").replace('"utf-8"', '"x-nobodys"').encode("latin-1"),
+        "d.xhtml": page("<h1>D</h1><p>not<br>XML</p>", tag="")})
+    for name in "ab":
+        with open(os.path.join(copies, name + ".html"), "w", encoding="utf-8") as fh:
+            fh.write(page(f"<h1>{name.upper()}</h1><p>changed<br></p>" if name == "a" else
+                          "<h1>B</h1><p>added</p>", tag=""))
+    made = os.path.join(work, "made.epub")
+    rows, inside = epubremediate.remediated(upstream, folder, copies, made)
+    was, now = members(upstream), members(made)
+    kept = {where: detail for where, what, detail in rows if what == "page-left-as-it-was"}
+    yield ("a page that was XML, and wouldn't be, is as it was, and one whose letters can't be read",
+           lambda: sorted(kept) == ["OPS/a.xhtml", "OPS/c.xhtml"]
+           and "wouldn't be well-formed" in kept["OPS/a.xhtml"]
+           and all(now[name] == was[name] for name in kept) or fail(repr(rows)))
+    yield ("one that never was is given its language all the same, and one that's still XML what "
+           "was decided", lambda: b'lang="en" xml:lang="en"' in now["OPS/d.xhtml"]
+           and b"<p>added</p>" in now["OPS/b.xhtml"]
+           and inside == {"a", "b", "c", "d"} or fail(repr((now["OPS/d.xhtml"], inside))))
+    odd = {"in UTF-16": lambda text: text.replace("utf-8", "utf-16").encode("utf-16"),
+           "with an entity of its own": lambda text: text.replace(
+               "?>\n", '?>\n<!DOCTYPE package [<!ENTITY who "me">]>\n', 1).encode(),
+           "with a namespace prefix": lambda text: re.sub(
+               r"<(/?)(package|metadata|manifest|item|spine|itemref|meta)\b", r"<\1o:\2", text)
+           .replace('<o:package xmlns=', '<o:package xmlns:o=').encode()}
+    for said, change in odd.items():
+        path = os.path.join(work, "odd.epub")
+        opf = change(was["OPS/book.opf"].decode())
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, data in was.items():
+                archive.writestr(name, opf if name == "OPS/book.opf" else data)
+        rows, _inside = epubremediate.remediated(path, folder, copies, made)
+        new = members(made)["OPS/book.opf"]
+        if "prefix" in said:
+            yield (f"a package document {said} is written with it",
+                   lambda new=new: b'<o:meta property="schema:accessMode">textual</o:meta>' in new
+                   and not epubremediate.xmltext.ill_formed(new) or fail(new.decode()))
+        else:
+            yield (f"a package document {said} is left as it was, and said",
+                   lambda new=new, opf=opf, rows=rows: new == opf
+                   and any(row[1] == "package-left-as-it-was" for row in rows) or fail(repr(rows)))
+
+
+def case_strangers(work):
+    """An EPUB made to do harm, or that isn't one."""
+    folder = os.path.join(work, "part")
+    os.makedirs(folder)
+    made = os.path.join(work, "made.epub")
+
+    def remediated(name="book.epub", **options):
+        path = epub(os.path.join(work, name), {"a.xhtml": page("<h1>A</h1>")}, **options)
+        rows, _inside = epubremediate.remediated(path, folder, folder, made)
+        return path, rows, members(made)
+    _path, rows, now = remediated(extra={
+        "../../out.txt": b"x", "/etc/x": b"x", "C:\\x": b"x", "OPS/..\\y": b"x", "OPS/fine": b"x"})
+    yield ("a member whose name leads out of the book is left out of the copy, and said",
+           lambda: not [name for name in now if ".." in name or name[0] == "/" or ":" in name]
+           and "OPS/fine" in now and sum(row[1] == "file-left-out" for row in rows) == 4
+           or fail(repr((list(now), rows))))
+    _path, rows, now = remediated(extra={"META-INF/signatures.xml": b"<signatures/>"})
+    yield ("the publisher's signature of files that aren't these is left out, and said",
+           lambda: "META-INF/signatures.xml" not in now
+           and any(row[1] == "signature-left-out" for row in rows))
+    locked = (b'<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc='
+              b'"http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData><enc:EncryptionMethod '
+              b'Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><enc:CipherData><enc:'
+              b'CipherReference URI="OPS/a.xhtml"/></enc:CipherData></enc:EncryptedData>'
+              b'</encryption>')
+
+    def refused(why_not, change=None, **options):
+        try:
+            if change:
+                path = os.path.join(work, "bad.epub")
+                change(path)
+                epubremediate.remediated(path, folder, folder, made)
+            else:
+                remediated(**options)
+        except epubremediate.Refused as why:
+            return why_not in str(why) or fail(str(why))
+        return fail("taken")
+
+    def damaged(path):
+        epub(path, {"a.xhtml": page("<h1>A</h1>")}, files={"a.png": GRAY})
+        with open(path, "rb") as fh:
+            data = fh.read()
+        at = data.index(b"OPS/a.png") + len("OPS/a.png") + 4
+        with open(path, "wb") as fh:
+            fh.write(data[:at] + bytes([data[at] ^ 0xff]) + data[at + 1:])
+
+    def many(path):
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("mimetype", "application/epub+zip")
+            archive.writestr("big", b"\0" * (300 * 2 ** 20))
+
+    def text(path):
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("not a zip")
+    yield ("one that's locked, one that unpacks to far more than it is, one with a file that's "
+           "damaged, and one that's no zip are refused, with why, and nothing written",
+           lambda: [os.path.exists(made) and os.remove(made)] and refused("encrypted", extra={
+               "META-INF/encryption.xml": locked}) and refused("more than an unpacker", many)
+           and refused("OPS/a.png is damaged", damaged) and refused("isn't a zip", text)
+           and not os.path.exists(made))
+    many_of = 40000
+    runs = [page(f"<p{' ' * many_of}role='x'{' ' * many_of}>a</p>"), page("<img src='a.png'" * many_of),
+            page('<img src="a.png"/>' * many_of), page("<svg><image " * many_of),
+            page("", head="<title " * many_of), "<html lang='a'" * many_of, page("<!--" * many_of),
+            page('<img alt="' * many_of), page("<div>" * many_of + "</div>" * many_of),
+            page("<h1>" * many_of + "</h1>" * many_of),
+            page('<svg xmlns="http://www.w3.org/2000/svg"><title>' * many_of
+                 + "</title></svg>" * many_of),
+            page('<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="page-list">' * many_of
+                 + "</nav>" * many_of), page('<a href="a.xhtml#b">' * many_of + "</a>" * many_of)]
+
+    def quickly():
+        began = time.process_time()
+        for text in runs:
+            epubremediate.language_said(text, text, "en", "3")
+            epubremediate.title_said(text, "a.xhtml", "T")
+            epubremediate.cover_said(text, "a.xhtml", "a.png", "T")
+            epubremediate.without_aria(text)
+            epubsource.shows_only(text, "a.xhtml", "a.png")
+            epubsource.restore_references(text, text, "a.xhtml", {"a.xhtml": "a"}, "")
+            root = epubremediate.parsed(text.encode())
+            epubremediate.Facts().count(root)
+            epubremediate.lists_pages(root)
+            if root is not None:
+                epubremediate.heading_text(root)
+        document = epubremediate.PackageDocument((
+            '<package xmlns="http://www.idpf.org/2007/opf"><metadata>' + '<meta property="x">y</meta>'
+            * many_of + f'</metadata><manifest><item href="a"{" " * many_of}properties="scripted"/>'
+            '</manifest></package>').encode())
+        document.drop("x", "y")
+        document.without_property("a", "scripted")
+        document.written()
+        return time.process_time() - began
+    yield ("forty thousand of anything a page or a package can open take seconds, not their square",
+           lambda: quickly() < 30)
+    path = epub(os.path.join(work, "said.epub"), {"a.xhtml": page("<h1>A</h1>")}, metadata="".join(
+        f'    <meta property="schema:{name}">{said}</meta>\n' for name, said in (
+            ("accessMode", "textual"), ("accessModeSufficient", "textual"),
+            ("accessibilityFeature", "tableOfContents"),
+            ("accessibilityFeature", "structuralNavigation"), ("accessibilityHazard", "none"),
+            ("accessibilitySummary", "Fine."))), extra={
+                "META-INF/signatures.xml": b"<signatures/>"})
+    epubremediate.remediated(path, folder, folder, made)
+    yield ("one there's nothing to say of comes back byte for byte, its signature too",
+           lambda: open(path, "rb").read() == open(made, "rb").read())
+
+
+def case_active(work):
+    """--active-content strip takes what can run out of the copy, and the
+    manifest's word that a page has a script."""
+    given = Given(work, pages={"a.xhtml": page(
+        '<h1>A</h1><p onclick="go()">Words.</p><script>go()</script>'), "b.xhtml": page(
+        '<h1>B</h1>')}, properties={"a.xhtml": "scripted x-own:\\1&amp;"})
+    given.run()
+    kept = given.text("a.xhtml")
+    yield ("kept as the publisher has it where nothing's asked, its manifest too",
+           lambda: "<script>go()</script>" in kept and 'onclick="go()"' in kept
+           and 'properties="scripted x-own:' in given.text("book.opf"))
+    given.run("--active-content", "strip")
+    yield ("and out where it is, the page's own markup otherwise as it was",
+           lambda: given.text("a.xhtml") == given.was["OPS/a.xhtml"].decode().replace(
+               ' onclick="go()"', "").replace("<script>go()</script>", "")
+           and ' properties="x-own:\\1&amp;"' in given.text("book.opf")
+           and any(row[1] == "active-content-taken-out" for row in given.rows)
+           and "OPS/b.xhtml" not in given.changed() or fail(given.text("a.xhtml")))
+
+
+def case_own_files(work):
+    """What a person changes in the part's own folder goes back too, to where
+    it came from, beside the package document's folder or in it."""
+    beside = ('<p><img src="../art/side.png" alt="A line"/> <img src="/art/side.png" alt="It"/> '
+              '<a href="/wiki/Salt">Salt</a> <a href="../../../up.xhtml">Up</a>')
+    given = Given(work, pages={"a.xhtml": page(
+        f'<h1>A</h1>{beside}</p><p><img src="a.png" alt="A dot"/></p>')},
+        files={"a.png": GRAY, "../art/side.png": GRAY, "style.css": b"p { margin: 0 }"})
+    for name in ("a.png", "new.png", "outside/art/side.png", "outside/top.png"):
+        with open(given.project.source(name), "wb") as fh:
+            fh.write(BLACK)
+    source = given.project.source("a.html")
+    with open(source, encoding="utf-8") as fh:
+        text = fh.read()
+    with open(source, "w", encoding="utf-8") as fh:
+        fh.write(text.replace("</p></body>", '<img src="new.png" alt="Another"/> <img src="outside'
+                              '/top.png" alt="One more"/> <a href="gone.pdf">more</a></p></body>'))
+    given.run()
+    yield ("a picture replaced is replaced, one added is added and in the manifest, and one that "
+           "isn't there is said", lambda: given.now["OPS/a.png"] == BLACK
+           and given.now.get("OPS/new.png") == BLACK
+           and 'href="new.png" media-type="image/png"' in given.text("book.opf")
+           and "OPS/gone.pdf" not in given.now
+           and ["OPS/a.xhtml", "names-no-file", "OPS/gone.pdf"] in given.rows
+           and "gone.pdf" in given.said or fail(repr(given.rows)))
+    yield ("so are those outside the package document's folder, each where the EPUB has it",
+           lambda: given.now["art/side.png"] == BLACK and given.now.get("top.png") == BLACK
+           and 'href="../top.png" media-type="image/png"' in given.text("book.opf")
+           and '<img src="../top.png" alt="One more"/>' in given.text("a.xhtml")
+           and beside in given.text("a.xhtml") or fail(given.text("a.xhtml")))
+    yield ("and the rest is as it was", lambda: given.changed()
+           == ["OPS/a.png", "OPS/a.xhtml", "OPS/book.opf", "OPS/new.png", "art/side.png", "top.png"]
+           or fail(repr(given.changed())))
+
+
+# --------------------------------------------------------------------------
+# what's asked, and answered
+# --------------------------------------------------------------------------
+
+def case_asked(work):
+    """What a run leaves to decide, with what it takes to decide it."""
+    given = Given(work, title="Salt", pages={
+        "a.xhtml": page(
+            '<h1>Trade</h1><p>Salt went south, as the map shows.</p><figure><img src="map.png"/>'
+            '<figcaption>Figure 1. The routes</figcaption></figure><p>It came back as gold.</p>'
+            '<table><tr><td>Year</td><td>Loads</td></tr><tr><td>1301</td><td>5</td></tr>'
+            '<tr><td>1302</td><td>6</td></tr></table>'
+            '<table><thead><tr><th>Good</th><th>Price</th></tr></thead><tbody><tr><td>Salt</td>'
+            '<td>1</td></tr></tbody></table>'
+            '<table><caption>Prices, by town</caption><thead><tr><th>Town</th><th>Price</th></tr>'
+            '</thead><tbody><tr><td>Gao</td><td>1</td></tr></tbody></table>'
+            '<p>See <a href="https://example.org/salt">https://example.org/salt</a>.</p>'),
+        "b.xhtml": page('<h1>Gold</h1><p><img src="map.png"/><img src="media/coin.png" '
+                        'alt="coin.png"/></p>')},
+        files={"map.png": GRAY, "media/coin.png": BLACK},
+        contents=[("a.xhtml", "1 Trade"), ("b.xhtml", "2 Gold")])
+    asked = decisions.asked(given.run().folder, "book")
+    pictures = {one["file"]: one for one in asked["pictures"]}
+    yield ("a picture once, with each page it's on, the words around it, its caption, and what it "
+           "says now", lambda: list(pictures) == ["map.png", "media/coin.png"]
+           and pictures["map.png"]["pages"] == ["a", "b"]
+           and pictures["map.png"]["before"].endswith("as the map shows.")
+           and pictures["map.png"]["after"].startswith("It came back as gold.")
+           and pictures["map.png"]["caption"] == "Figure 1. The routes"
+           and pictures["media/coin.png"]["alt"] == "coin.png"
+           and pictures["media/coin.png"]["key"] == "b/media/coin.png" or fail(repr(pictures)))
+    tables = asked["tables"]
+    yield ("a table with its cells, the guess at its headers, and where its description goes; one "
+           "whose page marks them only for that; and one that has both not at all",
+           lambda: [(one["headers"], one["by"], one["caption_key"], one["rows"][0], one["size"])
+                    for one in tables]
+           == [("first-row", "guess", "a#table-1", ["Year", "Loads"], [3, 2]),
+               ("first-row", "page", "a#table-2", ["Good", "Price"], [2, 2])]
+           or fail(repr(tables)))
+    yield ("a link with the words before it, and the pages' titles as the book has them",
+           lambda: asked["links"] == [{"url": "https://example.org/salt", "context": "See",
+                                       "pages": ["a"]}]
+           and asked["titles"] == {"a": "1 Trade", "b": "2 Gold"} and asked["more"] == {}
+           or fail(repr(asked)))
+    path = given.project.sidecar("image-alt.csv", "book")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write("Image,Alt\r\nmap.png,An old answer\r\nkept.png,\"'-40 degrees\"\r\n"
+                 "map.png,A later one\r\n")
+    written = given.answer(
+        pictures=[{"key": "map.png", "alt": "=Two  routes\nsouth"},
+                  {"key": "b/media/coin.png", "alt": ""}],
+        tables=[{"key": tables[0]["key"], "headers": "first-column", "caption_key": "a#table-1",
+                 "caption": "Loads by year"}, {"key": tables[1]["key"], "caption_key": "a#table-2"}],
+        links=[{"url": "https://example.org/salt", "replacement": "the salt trade"}])
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        rows = list(csv.reader(fh))
+    yield ("an answer takes the place of the row that had its key, others stay, a cell a "
+           "spreadsheet would run is guarded, and who answered and when is kept",
+           lambda: written == {"image-alt.csv": 2, "table-headers.csv": 1, "table-captions.csv": 1,
+                               "bare-links.csv": 1}
+           and [row[:2] for row in rows] == [["Image", "Alt"], ["kept.png", "'-40 degrees"],
+                                             ["map.png", "'=Two routes south"],
+                                             ["b/media/coin.png", ""]]
+           and rows[2][-2:] == ["", "RS 2026-01-02"] or fail(repr((written, rows))))
+    headers = rows_of(given.project.sidecar("table-headers.csv", "book"))
+    yield ("a person's headers aren't said to be drafted by TextbookImprover where they differ",
+           lambda: len(headers) == 1 and headers[0][1] == "first-column"
+           and headers[0][-2:] == ["", "RS 2026-01-02"] or fail(repr(headers)))
+    given.answer(tables=[{"key": tables[0]["key"], "headers": "first-row"}])
+    headers = rows_of(given.project.sidecar("table-headers.csv", "book"))
+    yield ("and are where they're its guess, taken; the answer before in its place",
+           lambda: len(headers) == 1 and headers[0][1] == "first-row"
+           and headers[0][-2:] == ["TI", "RS 2026-01-02"] or fail(repr(headers)))
+    left = decisions.asked(given.run().folder, "book")
+    yield ("the next run applies them all, and asks what's left", lambda: [
+        left["pictures"], [one["key"] and one["caption_key"] for one in left["tables"]],
+        left["links"]] == [[], ["a#table-2"], []]
+        and 'alt="=Two routes south"' in given.text("a.xhtml") or fail(repr(left)))
+    before = {name: open(given.project.sidecar(name, "book"), "rb").read()
+              for name in sorted(os.listdir(os.path.dirname(path)))}
+
+    def refused(**answers):
+        try:
+            given.answer(**answers)
+        except ValueError:
+            return {name: open(given.project.sidecar(name, "book"), "rb").read()
+                    for name in sorted(os.listdir(os.path.dirname(path)))} == before
+        return False
+    yield ("an answer that isn't one is refused, and nothing of what came with it is written",
+           lambda: all(refused(pictures=[{"key": "x.png", "alt": "fine"}, bad]) for bad in (
+               {"key": "", "alt": "x"}, {"key": 5, "alt": "x"}, {"alt": "x"}, {"key": "y", "alt": 5},
+               {"key": "y"}, {"key": "y", "alt": "x" * 5000}))
+           and refused(tables=[{"key": "k", "headers": "diagonal"}])
+           and refused(tables=[{"key": "k", "headers": ["first-row"]}])
+           and refused(links=[{"url": "https://example.org/", "replacement": 5}]))
+
+
+def case_asked_of_many(work):
+    """A page of thousands of pictures, or of tables, all of them to decide
+    about."""
+    plain = ["", [], []]
+
+    def row(*cells):
+        return [plain, [[plain, {"t": "AlignDefault"}, 1, 1, [
+            {"t": "Plain", "c": [{"t": "Str", "c": cell}]}]] for cell in cells]]
+
+    def picture(n):
+        return {"t": "Para", "c": [{"t": "Image", "c": [plain, [], [f"{n}.png", ""]]}]}
+
+    def table(n):
+        return {"t": "Table", "c": [
+            plain, [None, []], [[{"t": "AlignDefault"}, {"t": "ColWidthDefault"}]] * 2, [plain, []],
+            [[plain, 0, [], [row("Year", f"n{n}"), row("2001", str(n))]]], [plain, []]]}
+
+    def asked(count, make):
+        """(the seconds it takes to ask about a page of that many, and what's
+        asked)."""
+        folder = tempfile.mkdtemp(dir=work)
+        project = projectpaths.of(folder)
+        blocks = [make(n) for n in range(count)]
+        columns = decisions.COLUMNS_OF
+        reports = {"image-alt-missing.csv": [columns["image-alt.csv"]] + [
+            [f"{n}.png", "", "a", "no alt", "", "", ""] for n in range(count)]} if make is picture else {
+            "table-headers-new.csv": [columns["table-headers.csv"]] + [
+                [tablecensus.key_from_pandoc(one), "first-row", "", "", "", "a.md", "", "Year", "", ""]
+                for one in blocks],
+            "table-captions-missing.csv": [columns["table-captions.csv"]] + [
+                [f"a#table-{n}", "", "a", "Year", "", ""] for n in range(1, count + 1)]}
+        for path, text in ((project.project_file(), "project:\n  title: T\n"),
+                           (project.page("a", "book"), json.dumps({"blocks": blocks}))):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        for name, rows in reports.items():
+            path = project.report(name, "book")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="") as fh:
+                csv.writer(fh).writerows(rows)
+        # Python's own housekeeping goes over every object there is, again
+        # and again as they grow in number, which isn't what's asked here.
+        gc.collect()
+        gc.disable()
+        began = time.process_time()
+        try:
+            found = decisions.asked(folder, "book")
+            return time.process_time() - began, found
+        finally:
+            gc.enable()
+
+    def in_step(make, kind, few):
+        """Whether four times as many take about four times as long, and
+        the first thousand are asked about, the rest counted."""
+        (some, _), (more, found) = asked(few, make), asked(4 * few, make)
+        return more < 8 * max(some, 0.1) and len(found[kind]) == decisions.MOST \
+            and found["more"] == {kind: 4 * few - decisions.MOST} \
+            and (kind == "pictures" or all(one["caption_key"] == f"a#table-{n}" for n, one in
+                                           enumerate(found[kind], 1))) \
+            or fail(f"{some:.2f} s, {more:.2f} s, {len(found[kind])}, {found['more']}")
+    yield ("pictures, each looked for on its page once", lambda: in_step(picture, "pictures", 5000))
+    yield ("and tables, each with its description's row", lambda: in_step(table, "tables", 2000))
+
+
+def case_sidecar_kept(work):
+    """A sidecar a person has been at, in what a spreadsheet makes of one."""
+    folder = os.path.join(work, "sidecars")
+    os.makedirs(folder)
+    path = os.path.join(folder, "bare-links.csv")
+    with open(path, "wb") as fh:
+        fh.write("URL,Replacement,Title,Source,Context,Drafted by,Reviewed,Mine\r\n"
+                 "https://a.example/,caf\u00e9,,,,,,note\r\nhttps://b.example/,b\r\n".encode("cp1252"))
+    decisions.merge(path, "bare-links.csv", {"https://b.example/": {
+        "URL": "https://b.example/", "Replacement": "B"}})
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        rows = list(csv.reader(fh))
+    yield ("one Excel saved in its own code page is made UTF-8, kept beside as it was, and a "
+           "column of the person's own stays", lambda: rows[1][1] == "caf\u00e9"
+           and rows[1][-1] == "note" and rows[2][:2] == ["https://b.example/", "B"]
+           and any("windows-1252" in name for name in os.listdir(folder)) or fail(repr(rows)))
+
+
+CASES = [
+    ("an EPUB given back with everything there is to decide in it decided", case_copy),
+    ("what the package document says of the copy", case_claims),
+    ("the cover's name", case_cover),
+    ("an EPUB 2", case_epub2),
+    ("what the copy can't change", case_left_alone),
+    ("an EPUB made to do harm, or that isn't one", case_strangers),
+    ("what can run taken out", case_active),
+    ("files a person has changed in the part's own folder", case_own_files),
+    ("what a run leaves to decide", case_asked),
+    ("a page of thousands of things to decide", case_asked_of_many),
+    ("a sidecar a spreadsheet has saved", case_sidecar_kept),
+]
+
+
+# Started first, so that none is waited on alone at the end.
+SLOW = {"an EPUB given back with everything there is to decide in it decided"}
+
+
+def run_cases(cases):
+    """The cases one after another, here: how many checks failed."""
+    failed_checks = 0
+    for label, case in cases:
+        print(f"\n{label[:1].upper()}{label[1:]}.")
+        work = tempfile.mkdtemp(prefix="remediate-tests-")
+        try:
+            for name, check in case(work):
+                try:
+                    ok = bool(check())
+                except RAISED as exc:
+                    ok, name = False, f"{name}  ({why(exc)})"
+                print(f"  {'ok  ' if ok else 'FAIL'}  {name}")
+                failed_checks += not ok
+        except RAISED as exc:
+            print(f"  ERROR {label}: {why(exc)}")
+            failed_checks += 1
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    return failed_checks
+
+
+def main():
+    if shutil.which("pandoc") is None:
+        sys.exit("pandoc is not on the path.")
+    version = subprocess.run(["pandoc", "--version"], capture_output=True,
+                             text=True).stdout.split()[1]
+    if tuple(int(p) for p in re.findall(r"\d+", version)[:3]) < (3, 9):
+        sys.exit(f"Pandoc {version} is too old; these tests need 3.9 or later, as convert.py "
+                 "does.")
+    failed, ran = parallel.suite(
+        __file__, CASES, run_cases,
+        "Check an EPUB given back remediated.", first=SLOW)
+    print(f"\n{failed} check(s) failed across {ran} case(s)" if failed
+          else "\nall checks of the remediated EPUB passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,6 +1,6 @@
 # An EPUB as the source
 
-When the cleanest copy of a book is its publisher's EPUB, unpack it and convert what comes out:
+When the cleanest copy of a book is its publisher's EPUB, unpack it and convert what comes out. To keep the EPUB as the publisher made it and write only what a reader needs into it, see [below](#the-publishers-epub-remediated).
 
 ```bash
 python3 $T/bin/unpack-epub.py book.epub -o ~/books/infosys --part book
@@ -26,11 +26,36 @@ python3 $T/bin/convert.py
 | `missing-from-archive`, `unreadable-in-archive` | The manifest names a file the archive doesn't have, or has and can't be read: damaged, encrypted, or packed in a way Python can't unpack, which the row says. The rest is unpacked. Where the file is one of the book's pages, a warning names it too, and it's in neither `contents` nor any link's page. |
 | `encoding-changed` | A page in another encoding than UTF-8: UTF-16, or the one its XML declaration or a `<meta>` names. It's read in that one and written in UTF-8, which it says it's in now. |
 | `encoding-not-known`, `not-utf-8` | A page that names an encoding no browser reads, or that isn't in UTF-8 and names nothing else. It's read as UTF-8, with a mark (`�`) where a character couldn't be. |
+| `cover` | The picture the package names as the book's cover, and what to write in `conversion.yaml` for an EPUB or a PDF built again to open with it (`cover.image`, which takes a JPEG or a PNG). |
+| `cover-page` | A page that shows the cover and nothing else. Take it out of `contents` where `cover.image` is set, or the cover is there twice. |
 | `navigation-unread` | The navigation document, or the `.ncx`, isn't in the archive or can't be read, and why. The pages it doesn't give are in the spine's order. |
 | `outside-package` | A file the manifest names outside the package document's folder (`../fonts/serif.otf`, or `/fonts/serif.otf`, beside a package in `OEBPS/`). It's written in `outside/`, or `outside-2/` in a book with a folder of that name, and the pages that name it do so there. |
 | `unsafe-path` | A file whose name would land it outside the part's folder, as Windows reads it (`..\serif.otf`). It isn't written. |
 | `name-too-long` | A file whose name, or whose path, is longer than a file system takes (255 bytes, and 1,024 characters). It isn't written. A page's name is cut to fit instead. |
 | `settings-name` | The manifest names a file under a name beginning with a dot (`.git/config`, `.envrc`), a `HEAD` with `objects` and `refs` beside it, which Git takes for a repository, or a file a coding assistant takes for its instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`): a name a program run in the part's folder may take for its own settings ([Unpacking a part from upstream](layout.md#unpacking-a-part-from-upstream)). It isn't written; the files beside it are. |
+
+## The publisher's EPUB, remediated
+
+Converting an EPUB rebuilds the book: it comes out in TextbookImprover's markup, and the publisher's styles, fonts, and narration are left behind. Where the publisher's EPUB is worth keeping, a target with `format: source` gives it back instead, under its own name, with what you've decided written into it:
+
+```yaml
+targets:
+  remediated:
+    format: source
+```
+
+Each page goes back where it came from, its references as the publisher wrote them, with your [sidecars'](sidecars.md) decisions in it as in [any HTML page's copy](formats.md#source): a picture's alternative text, a table's header cells and caption, a link's text, a page's language. A page nobody decided anything about is the publisher's byte for byte, and so is every other file but the package document and the pictures' own metadata, which [`strip_metadata`](project-settings.md) takes out of every output (`report` leaves it). A picture you've replaced in `src/book/` is replaced in the EPUB, and one you've added, that a page names, is added. A picture a page shows that the EPUB hasn't got is still missing from the copy: the run says so and goes on, in a project whose targets are all `source`, where it would stop for any other.
+
+Besides what you decide, it writes what the book says already, in the place where a reading system or a checker looks for it:
+
+- **Each page's language**, on its `<html>`, where the page says none: the book's, as the package gives it. An EPUB 2's page gets `xml:lang` alone, since its HTML has no `lang`.
+- **A title** for a page that has none, or only its file's name: the navigation's title for it, or else its first heading.
+- **The cover's name**, the book's title, where its picture has none.
+- **Accessibility metadata** in the package document, for each property the publisher doesn't give: what the book is read with (`accessMode`, `accessModeSufficient`), its features (a table of contents, headings in order, MathML, page breaks, narration, captions, and a text alternative for every picture where there is one), its hazards, `none` only where nothing in it moves or makes a sound and `unknown` otherwise, and a summary that says a program counted them. It never says the book conforms to a standard. What the publisher says stays, but for `alternativeText` where a picture has none.
+
+A page that couldn't be written back, one whose letters can't be read or that would stop being XML, stays as it was, with a warning. So does the package document where it isn't in UTF-8. The report `epub-copy.csv` has a row for everything the copy changed, added, or left. The publisher's own signature of the files (`META-INF/signatures.xml`), if there's one, is left out once any of them changes, since it's no longer of these. With `--active-content strip`, a script and anything else that can run in a reader is taken out of the pages.
+
+An EPUB 2 works as well, except that its metadata takes another form and its pages get no ARIA attributes. In the 18 IDPF samples tried (2026-12-29), and one EPUB that Calibre made, epubcheck 5.4 found nothing in any copy that it hadn't found in the original.
 
 ## A book that is one file
 

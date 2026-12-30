@@ -862,6 +862,11 @@ def stamp_targets(base, targets, latex_book=False):
     packaged = oerconfig.inline_project(P(base).packaging_file()) or {}
     import projectarchive
     said_inputs = projectarchive.run_inputs()
+    # A source target of an EPUB's part is made from the EPUB as well
+    # (give_back_epub), a source as much as the pages.
+    upstream = epub_upstream(base) if any(t.format == "source" for t in targets) else None
+    with_upstream = hashlib.sha256((sources + stamps.file_digest(upstream)).encode(
+        "utf-8")).hexdigest() if upstream else sources
     for target in targets:
         extra = {"derived": target.derived, "packaging_project": packaged,
                  "environment": stamps.environment_values(target.format)}
@@ -872,7 +877,7 @@ def stamp_targets(base, targets, latex_book=False):
         target.stamp = stamps.Stamp(
             settings=stamps.settings_digest(schema, project_schema, target.resolved, root,
                                             target.format, extra=extra),
-            sources=sources,
+            sources=with_upstream if target.format == "source" else sources,
             top=stamps.top_digest(root, PART, target_named_files(target, base, schema,
                                                                  latex_book)),
             software=stamps.software_digest(stamps.software(target.format, latex_book)),
@@ -1007,7 +1012,7 @@ def kept_outputs(target):
     from its folder, so the part's report still covers every target:
     its pages, EPUBs, PDFs, or PowerPoint files."""
     wanted = {"html": ".html", "revealjs": ".html", "epub3": ".epub", "pdf": ".pdf",
-              "pptx": ".pptx"}.get(target.format)
+              "pptx": ".pptx", "source": ".epub"}.get(target.format)
     if not wanted or not os.path.isdir(target.place):
         return []
     found = []
@@ -1055,13 +1060,16 @@ def recheck_outputs(base, targets, args, slides=False):
         say("NOTE: the output check isn't run again on the decks' outputs, which are up to "
             "date; --rebuild builds them and checks them as asked.")
         return
-    found = {fmt: [p for t in targets if t.format == fmt for p in kept_outputs(t)]
-             for fmt in ("html", "epub3", "pdf")}
+    found = {fmt: [p for t in targets if (t.format if t.format != "source" else "epub3") == fmt
+                   for p in kept_outputs(t)] for fmt in ("html", "epub3", "pdf")}
     report = P(base).report(targets[0]["reports.output_check"])
     command = [sys.executable, CHECK_TOOL, "--from-run", "--report", report] \
         + output_check_flags(args, any(found.values())) + found["html"]
     for epub in found["epub3"]:
         command += ["--epub", epub]
+    for target in targets:
+        if target.format == "source":
+            command += ["--authored", target.output_dir]
     for pdf in found["pdf"]:
         command += ["--pdf", pdf]
     run(command, check=False)
@@ -6595,7 +6603,8 @@ def check_remote(remote):
         "them as they are for this run. Nothing was converted.")
 
 
-def media_gate(base, stems, media_rows, report_path, namings=((True, False),)):
+def media_gate(base, stems, media_rows, report_path, namings=((True, False),),
+               given_back=False):
     """A dead image link is invisible in the generated HTML -- Pandoc
     emits an <embed> rather than an <img> for an extension it does not
     recognize. Stopping here is deliberate: broken output that looks fine
@@ -6610,6 +6619,11 @@ def media_gate(base, stems, media_rows, report_path, namings=((True, False),)):
 
     namings: (safe, lower) for each way the run's targets name the files
     they copy (names.output_path).
+
+    given_back: the run only gives an EPUB back (a source target of a part
+    unpacked from one). What the EPUB hasn't got it hasn't got in the copy
+    either, and nobody but its publisher can put it there, so that's said,
+    and the run goes on.
     """
     problems, rows = [], []
     # Two files a target would copy to one name: "a b.png" and "a-b.png"
@@ -6677,13 +6691,19 @@ def media_gate(base, stems, media_rows, report_path, namings=((True, False),)):
         if os.path.exists(report_path):
             os.remove(report_path)
         return
-    say("")
-    say("===================================================")
-    for problem in problems:
-        say(problem)
-    say("===================================================")
-    say(f"Stopping: {len(problems)} media reference(s) could not be "
-        "resolved.")
+    if given_back:
+        say(f"WARNING: {len(problems)} media reference(s) could not be resolved, and the EPUB "
+            "is given back with them as they are: "
+            + " ".join(problem.replace("UNRESOLVED: ", "", 1) for problem in problems[:5])
+            + (f" And {len(problems) - 5} more." if len(problems) > 5 else ""))
+    else:
+        say("")
+        say("===================================================")
+        for problem in problems:
+            say(problem)
+        say("===================================================")
+        say(f"Stopping: {len(problems)} media reference(s) could not be "
+            "resolved.")
     # Each row is a CSV line already; it's read as one and written again,
     # its cells guarded against a spreadsheet's formulas.
     with open(report_path, "w", encoding=sidecars.CSV_ENCODING, newline="") as fh:
@@ -6691,6 +6711,8 @@ def media_gate(base, stems, media_rows, report_path, namings=((True, False),)):
         sidecars.csv_writer(fh, lineterminator="\n").writerows(
             next(csv.reader([row])) for row in sorted(set(rows)))
     say(f"Written to {report_path}.")
+    if given_back:
+        return
     if re.search(r"metafile|EMF|WMF", "\n".join(rows), re.I):
         say("")
         say("EMF/WMF are Word's vector formats, used for equations, SmartArt")
@@ -8072,9 +8094,68 @@ def warn_math_keep(sidecar, kept_file, off=()):
         say(line)
 
 
+def epub_upstream(base):
+    """The EPUB this run's part was unpacked from, by its real path, or None
+    where it's from something else, or the EPUB isn't there: a project
+    archive packed without its upstream file."""
+    upstream = part_upstream(base, PART)
+    if upstream and upstream[2] in ("epub", "") and upstream[1].lower().endswith(".epub") \
+            and os.path.isfile(upstream[1]):
+        return upstream[1]
+    return None
+
+
+def give_back_epub(target, base, upstream, written, language):
+    """An EPUB part's pages, remediated in the target's folder, put into a
+    copy of the EPUB they came from (lib/epubremediate.py), under its own
+    name there; what the copy did and what it left is epub-copy.csv, in the
+    part's reports. A page that's in it isn't left beside it; one a person
+    added to the part since is, since the EPUB has none. Returns the files
+    written."""
+    import epubremediate
+    name = os.path.basename(upstream)
+    out = os.path.join(target.output_dir, name)
+    try:
+        rows, inside = epubremediate.remediated(upstream, P(base).sources(), target.output_dir,
+                                                out, language, strip=ACTIVE == "strip")
+    except epubremediate.Refused as why:
+        say(f"WARNING: {target.name}: {name} isn't given back, since {why}. Its pages are "
+            "written as files.")
+        return written
+    beside = []
+    for path in written:
+        if os.path.splitext(os.path.basename(path))[0] in inside:
+            os.remove(path)
+        else:
+            beside.append(path)
+    report = P(base).report("epub-copy.csv")
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    with open(report, "w", encoding=sidecars.CSV_ENCODING, newline="") as fh:
+        writer = sidecars.csv_writer(fh)
+        writer.writerow(["Where", "What", "Detail"])
+        writer.writerows(rows)
+    count = Counter(what for _, what, _ in rows)
+    say(f"{target.name}: {name} given back, {count['page-changed']} page(s) changed"
+        + (f", {count['file-replaced'] + count['file-added']} other file(s) replaced or added"
+           if count["file-replaced"] or count["file-added"] else "")
+        + (f", {count['metadata']} statement(s) written in its metadata"
+           if count["metadata"] else "")
+        + f" ({os.path.relpath(report, P(base).top())}).")
+    for where, what, detail in rows:
+        if what.endswith("-left-as-it-was") or what == "names-no-file":
+            say(f"WARNING: {target.name}: {where} "
+                + ("is left as it was: " + detail if what != "names-no-file" else
+                   f"names {detail}, which isn't in the EPUB or the part's folder") + ".")
+    if beside:
+        say(f"WARNING: {target.name}: {len(beside)} page(s) the part has and the EPUB hasn't "
+            f"are written beside it: {', '.join(os.path.basename(p) for p in beside[:5])}"
+            + ("..." if len(beside) > 5 else "") + ".")
+    return beside + [out]
+
+
 def remediate_sources(target, base, docs, paths, env, html_stems=(), language=None,
                       work=None, markdown=(), latex_parts=(), outputs=(), book_language=None,
-                      variants=()):
+                      variants=(), upstream=None):
     """A target with format source: the book's own files, remediated, one
     copy each in the target's folder under the source's name. A Word file
     gets what a person decided in the sidecars written into it, and nothing
@@ -8086,7 +8167,9 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
     text, as keys LaTeX's tagging reads (lib/texremediate.py), and each
     page's language where it isn't the copy's, for its tagging to read
     (book_language, the book's, the copy's where it says none). AsciiDoc
-    sources aren't written yet. outputs: the targets' folders, which hold
+    sources aren't written yet. upstream: the EPUB the part was unpacked
+    from, whose copy the pages go back into (give_back_epub). outputs: the
+    targets' folders, which hold
     no file of the book's. variants: (stem, path, variant_key) of the
     page's variant files (filter_source_variants), each written again
     beside it under its own name, from what the filter found in it: its
@@ -8164,6 +8247,8 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
             totals[key] = totals.get(key, 0) + n
         written.append(os.path.join(target.output_dir, name))
         pages += 1
+    if upstream and pages:
+        written = give_back_epub(target, base, upstream, written, language)
     md_files = 0
     for name in markdown:
         own, replacing = copy_language(name)
@@ -12625,7 +12710,9 @@ def main():
                    reports["media_unresolved"],
                    {(t.format not in SOURCE_TARGETS,
                      bool(t["media.lowercase"]) and t.format in LOWERCASED)
-                    for t in targets})
+                    for t in targets},
+                   given_back=all(t.format == "source" for t in targets)
+                   and epub_upstream(base) is not None)
 
         # Past the gate, this run will finish and the reports at the end
         # will be written with whatever is outstanding. Clear them now so
@@ -12775,7 +12862,7 @@ def main():
                     target, base, docs, paths, env, html_stems,
                     language if LANGUAGE_DECLARED else None, work, markdown,
                     latex_parts, [t.output_dir for t in targets], project["language"],
-                    source_variants)
+                    source_variants, epub_upstream(base))
             if target.format in SOURCE_TARGETS or target.format == "docx":
                 written[target.name] = render_markdown(
                     target, [p for p in pages_by_dir[target.pages_dir]
@@ -12881,7 +12968,8 @@ def main():
                 "column.")
 
         # ---- 5.5 EPUBs, per epub3 target -------------------------------------
-        epubs = []
+        # A source target's, given back, among them, for the check.
+        epubs = [path for paths_ in written.values() for path in paths_ if path.endswith(".epub")]
         for target in targets:
             if target.format != "epub3" or target.current:
                 continue
@@ -13005,7 +13093,8 @@ def main():
             if target.format in ("html", "revealjs"):
                 checked += kept
             elif kept:
-                {"epub3": epubs, "pdf": pdfs, "pptx": pptxs}[target.format].extend(kept)
+                {"epub3": epubs, "source": epubs, "pdf": pdfs, "pptx": pptxs}[
+                    target.format].extend(kept)
         command = [sys.executable, CHECK_TOOL, "--from-run", "--report",
                    reports["output_check"]] \
             + output_check_flags(args, bool(checked or epubs or pdfs))
@@ -13023,6 +13112,9 @@ def main():
                 [p for p in command if p.endswith(".html")], list(DECK_SOURCES), work)]
         for epub in epubs:
             command += ["--epub", epub]
+        for target in targets:
+            if target.format == "source" and not PPTX_RUN:
+                command += ["--authored", target.output_dir]
         for pdf in pdfs:
             command += ["--pdf", pdf]
         for pptx in pptxs:

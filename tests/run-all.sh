@@ -22,11 +22,11 @@
 # -j is how many things run at once in the whole run. Every suite is
 # started at once, and what each does holds one of the run's workers
 # while it runs (tests/parallel.py): a case of a suite whose cases run
-# side by side (unit, unpack, slides, CNX, archive, convert, EPUB, LaTeX,
-# decks), a book the PDF suite builds, or the whole of any other suite,
-# which does one thing at a time. Each suite's output is printed in the
-# order below, the suite being waited for as it comes. With -j 1 every
-# suite runs in turn, each printing as it goes.
+# side by side (unit, unpack, slides, CNX, archive, convert, EPUB,
+# remediated EPUB, LaTeX, decks), a book the PDF suite builds, or the whole
+# of any other suite, which does one thing at a time. Each suite's output
+# is printed in the order below, the suite being waited for as it comes.
+# With -j 1 every suite runs in turn, each printing as it goes.
 #
 # Under a suite's heading is a letter for each of its checks as it ends,
 # P for one that passed, S for one skipped, F for one that failed, and
@@ -84,6 +84,7 @@
 #   run-audit-tests.py     the audit, and convert.py --check-only.
 #   run-convert-tests.py   convert.py, every source and target.
 #   run-epub-tests.py      build-epub.py: the book's shape and claims.
+#   run-remediate-tests.py  an EPUB given back remediated.
 #   run-latex-tests.py     LaTeX as a source, and the copies and PDFs
 #                          made from it; its drawings and builds need a
 #                          TeX with the packages its books load (skipped
@@ -262,7 +263,7 @@ suite run-mathjax-tests.py
 # These convert real documents, so they need Pandoc. Skipping is
 # reported rather than silent: a suite that quietly does not run is worse
 # than one that fails.
-needs_pandoc="run-filter-tests.py, run-split-tests.py, run-archive-tests.py, run-audit-tests.py, run-convert-tests.py, run-epub-tests.py, run-latex-tests.py, run-decks-tests.py, and run-pdf-tests.py"
+needs_pandoc="run-filter-tests.py, run-split-tests.py, run-archive-tests.py, run-audit-tests.py, run-convert-tests.py, run-epub-tests.py, run-remediate-tests.py, run-latex-tests.py, run-decks-tests.py, and run-pdf-tests.py"
 if ! command -v pandoc >/dev/null 2>&1; then
   skipped="$needs_pandoc (pandoc not found)"
 elif [ "$(printf '%s\n3.9\n' \
@@ -277,6 +278,7 @@ else
   suite run-audit-tests.py
   suite run-convert-tests.py cases
   suite run-epub-tests.py cases
+  suite run-remediate-tests.py cases
   suite run-latex-tests.py cases
   suite run-decks-tests.py cases
   suite run-pdf-tests.py cases

@@ -49,6 +49,7 @@ from urllib.parse import parse_qsl, unquote
 import bags
 import filekinds
 import alttext
+import epubsource
 import limits
 import projectpaths
 from addresses import urlsplit
@@ -61,12 +62,13 @@ XHTML = "{http://www.w3.org/1999/xhtml}"
 
 
 class Finding:
-    """One thing wrong: where, which check, and what."""
+    """One thing wrong: where, which check, and what; and what kind of
+    output it's in, "html" or "epub"."""
 
-    __slots__ = ("where", "check", "detail")
+    __slots__ = ("where", "check", "detail", "kind")
 
-    def __init__(self, where, check, detail):
-        self.where, self.check, self.detail = where, check, detail
+    def __init__(self, where, check, detail, kind="html"):
+        self.where, self.check, self.detail, self.kind = where, check, detail, kind
 
     def row(self):
         return [self.where, self.check, self.detail]
@@ -118,6 +120,7 @@ class Page:
         # whether it has subtitles.
         self.uncaptioned = []
         self.parse_error = None
+        self.authored = False       # a copy of a page of the book's own
 
 
 # A player's address asking it to start by itself: autoplay=1 as
@@ -560,7 +563,7 @@ def check_page(page, findings):
     for has_alt, alt, decorative, src in page.images:
         if not has_alt:
             findings.append(Finding(where, "image-without-alt", src))
-        elif not alt.strip() and not decorative:
+        elif not alt.strip() and not decorative and not page.authored:
             findings.append(Finding(where, "image-empty-alt-not-decorative",
                                     src))
         elif alt_is_file_name(alt, src):
@@ -719,19 +722,22 @@ def page_name(path):
         else os.path.basename(path)
 
 
-def check_html_files(paths, documents=None):
+def check_html_files(paths, documents=None, authored=()):
     """The pages a run wrote, checked as a set so links between them
     count. Names are the file names, so a link to another page is
     resolved among them. documents: {path: name} of the document each
     page is part of, a deck's in a run of decks, within which one alt
     text on different images is looked for; the pages are one without
-    it."""
+    it. authored: those of the pages that are copies of the book's own,
+    where an empty alt is the author's word that a picture is decorative,
+    as HTML has it, and not one a conversion lost."""
     findings = []
     pages, folders, parts = {}, {}, {}
     for path in paths:
         name = page_name(path)
         with open(path, encoding="utf-8", errors="replace") as fh:
             pages[name] = read_html(name, fh.read())
+        pages[name].authored = path in authored
         folders[name] = os.path.dirname(os.path.abspath(path))
         parts.setdefault((documents or {}).get(path, ""), {})[name] = pages[name]
     for page in pages.values():
@@ -783,19 +789,23 @@ def epub_documents(path):
     return list(dict.fromkeys(spine + rest))
 
 
-def check_epub(path):
+def check_epub(path, authored=False):
     """What an EPUB's own archive, package, and pages show wrong. One that
     can't be read as a zip, or a member of which can't be, is that one
-    finding, so that an audit of a folder goes on to its other files."""
+    finding, so that an audit of a folder goes on to its other files.
+    authored: whether it's a copy of a publisher's own (check_html_files)."""
     try:
-        return _epub_findings(path)
+        findings = _epub_findings(path, authored)
     except bags.UNREAD_ZIP as exc:
         if isinstance(exc, OSError):
             raise
-        return [Finding(os.path.basename(path), "not-a-zip", str(exc))]
+        findings = [Finding(os.path.basename(path), "not-a-zip", str(exc))]
+    for finding in findings:
+        finding.kind = "epub"
+    return findings
 
 
-def _epub_findings(path):
+def _epub_findings(path, authored=False):
     findings = []
     where = os.path.basename(path)
     with zipfile.ZipFile(path) as archive:
@@ -831,7 +841,8 @@ def _epub_findings(path):
             if metadata is None or metadata.find(DC_NS + element) is None \
                     or not (metadata.find(DC_NS + element).text or "").strip():
                 findings.append(Finding(opf_name, "no-dc-" + element, ""))
-        props = {m.get("property") for m in (metadata or []) if m.tag
+        # An EPUB 2 gives its metadata a name and its content.
+        props = {m.get("property") or m.get("name") for m in (metadata or []) if m.tag
                  == OPF_NS + "meta"}
         for wanted in ("schema:accessMode", "schema:accessModeSufficient",
                        "schema:accessibilityFeature",
@@ -857,7 +868,8 @@ def _epub_findings(path):
                 continue
             if name not in listed:
                 findings.append(Finding(where, "file-not-in-manifest", name))
-        if not any("nav" in p.split() for _, _, p in manifest.values()):
+        if not any("nav" in p.split() for _, _, p in manifest.values()) \
+                and not opf.get("version", "").startswith("2"):
             findings.append(Finding(opf_name, "no-nav-document", ""))
         for ref in opf.iter(OPF_NS + "itemref"):
             if ref.get("idref") not in manifest:
@@ -867,8 +879,10 @@ def _epub_findings(path):
         pages = {}
         for name, media, _ in manifest.values():
             if media == "application/xhtml+xml" and name in names:
-                pages[name] = read_xhtml(name, bags.read_member(archive, name).decode(
-                    "utf-8", "replace"))
+                # In the encoding it says it's in, as a reader takes it.
+                pages[name] = read_xhtml(name, epubsource.page_text(
+                    bags.read_member(archive, name))[0])
+                pages[name].authored = authored
         for page in pages.values():
             check_page(page, findings)
         # Links may also point at non-XHTML files (images, CSS); those
@@ -1020,7 +1034,7 @@ def run_epubcheck(command, path):
                 result = json.load(fh)
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             return [Finding(os.path.basename(path), "epubcheck:failed",
-                            str(exc))]
+                            str(exc), "epub")]
     for message in result.get("messages", []):
         severity = str(message.get("severity", "")).upper()
         if severity not in ("FATAL", "ERROR", "WARNING"):
@@ -1033,7 +1047,7 @@ def run_epubcheck(command, path):
             if line and line > 0:
                 detail = f"line {line}: {detail}"
             findings.append(Finding(where, f"epubcheck:{message.get('ID')}",
-                                    f"{severity.lower()}: {detail}"))
+                                    f"{severity.lower()}: {detail}", "epub"))
     return findings
 
 

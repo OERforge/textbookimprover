@@ -50,6 +50,7 @@ import bags
 import filekinds
 import xmltext
 from addresses import urldefrag
+from names import cut_stem, safe_stem, told_apart
 
 NS = {"c": "urn:oasis:names:tc:opendocument:xmlns:container",
       "opf": "http://www.idpf.org/2007/opf",
@@ -94,6 +95,13 @@ def placed(path, root, outside=None):
     relative = posixpath.relpath(path, root or ".")
     return posixpath.join(outside, path) if outside and (relative + "/").startswith("../") \
         else relative
+
+
+def taken_from(place, root, outside=None):
+    """The path in the archive of what placed() puts at place in the part's
+    folder."""
+    top, _slash, rest = place.partition("/")
+    return followed("", rest) if outside and rest and top == outside else followed(root, place)
 
 
 def people(meta):
@@ -181,6 +189,13 @@ class Package:
         self.ncx_path = ncx[0] if ncx else next(
             (p for p, kind, _ in self.manifest.values()
              if kind == "application/x-dtbncx+xml"), None)
+        # The cover's picture: an EPUB 3 marks its item, and an EPUB 2 names
+        # the item in its metadata.
+        named = [self.manifest.get(one.get("content")) for one in meta
+                 if one.tag == "{%s}meta" % NS["opf"] and one.get("name") == "cover"]
+        self.cover = next((entry[0] for entry in [
+            *(entry for entry in self.manifest.values() if "cover-image" in entry[2]),
+            *filter(None, named)] if entry[1].startswith("image/")), None)
 
     def read(self, name):
         """A file of the package, whole. Raises bags.Unread where it isn't
@@ -471,6 +486,33 @@ def places_inside(markup):
     return found
 
 
+def shows_only(markup, path, picture):
+    """Whether a page, path, shows a picture of the package and nothing
+    else: no other picture, and no word but the names of its drawing."""
+    aside, last, shown = None, None, []
+    for start, end, name in tags(markup):
+        if last is None:
+            last = end if name == "body" else None
+            continue
+        if aside is None and markup[last:start].strip():
+            return False
+        last = end
+        if aside is None and name in _UNSEEN and markup[end - 2] != "/":
+            aside = name
+        elif name == "/" + str(aside):
+            aside = None
+        if name in ("img", "image", "video", "audio", "object", "iframe", "math", "table"):
+            shown += [named_by(match.group(3) if match.group(3) is not None else match.group(4))
+                      for match in ATTRIBUTE.finditer(markup, start, end)
+                      if match.group(1).lower() in ("src", "href", "xlink:href", "data")] or [None]
+    return len(shown) == 1 and shown[0] is not None \
+        and followed(posixpath.dirname(path), shown[0][0]) == picture
+
+
+# Elements whose words nobody sees on the page.
+_UNSEEN = ("title", "desc", "metadata", "style", "script")
+
+
 def each_reference(markup, change):
     """markup with each reference in its start tags (REFERRING), as the
     page writes it, made change(reference), and nothing else touched."""
@@ -491,29 +533,102 @@ def each_reference(markup, change):
     return "".join(pieces) + markup[last:]
 
 
+def page_names(package):
+    """{archive path: page name} for the spine, the navigation document
+    left out. A name is the file's own, made safe for a link; two files
+    of one name in different directories take their directory as well."""
+    names, taken, numbers = {}, set(), {}
+    for path, _linear in package.spine:
+        if path == package.nav_path:
+            continue
+        stem = safe_stem(posixpath.splitext(posixpath.basename(path))[0])
+        if stem in taken:
+            stem = safe_stem(posixpath.splitext(
+                posixpath.relpath(path, package.root or "."))[0]
+                .replace("/", "-"))
+        stem = cut_stem(stem, ".html")
+        # Two files of one name but for the extension, in one directory
+        # (chapter1.xhtml and chapter1.html), still meet: number them.
+        names[path] = told_apart(stem, taken, numbers)
+    return names
+
+
+def named_by(value):
+    """(path, fragment) a reference as a page writes it names, both as
+    they are: read as a reading system reads it, its character references
+    first (R&amp;D.png names R&D.png) and then the address's own escapes.
+    None for one that names no file of the package: empty, an address
+    elsewhere, or a place on its own page."""
+    address = html.unescape(value).strip()
+    if not address or EXTERNAL.match(address):
+        return None
+    target, fragment = urldefrag(address)
+    return unquote(target), fragment
+
+
+def _written(path, fragment):
+    """A path and a fragment as a page writes them in an attribute."""
+    return quote(path) + ("#" + html.escape(fragment, quote=True) if fragment else "")
+
+
+def _moved(value, doc_path, page_names, root, outside):
+    """A content document's reference as its page has it: to another
+    content document, that one's page; to any other file of the package,
+    where placed() puts it; anything else as it is. A place on
+    the page itself is named by its id alone: InDesign names the page's
+    own file in a note's reference (href="ch1.xhtml#fn-1"), which a reader
+    of notes takes for a link to another page."""
+    named = named_by(value)
+    if named is None:
+        return value
+    target, fragment = named
+    resolved = followed(posixpath.dirname(doc_path), target) if target else doc_path
+    if resolved in page_names:
+        here_on = not target or resolved == doc_path and fragment
+        return _written("" if here_on else page_names[resolved] + ".html", fragment)
+    return _written(placed(resolved, root, outside), fragment)
+
+
 def rewrite_references(markup, doc_path, page_names, root, outside=None):
     """A content document's references, rewritten for where the page now
     sits: at the top of the unpacked directory, with the book's other
     files where placed() puts them. A reference to another content
-    document becomes a reference to its page. One is read as a reading
-    system reads it, its character references first (R&amp;D.png names
-    R&D.png) and then the address's own escapes."""
-    here = posixpath.dirname(doc_path)
+    document becomes a reference to its page."""
+    return each_reference(markup, lambda value: _moved(value, doc_path, page_names, root, outside))
 
-    def moved(value):
-        address = html.unescape(value).strip()
-        if not address or EXTERNAL.match(address):
+
+def restore_references(page, original, doc_path, page_names, root, outside=None):
+    """page, a page's markup as a run copied it, with every reference as
+    the content document at doc_path has it in the archive: the inverse
+    of rewrite_references. One that original, that document's markup, holds
+    is written as it writes it, and where it writes one place in two ways
+    (href="ch1.xhtml#a", href="#a"), the first of the page's as its first
+    and so on, so a page nobody changed is the document again, byte for
+    byte. One it doesn't hold, which a person has written in the page since,
+    is worked out from where the file is. Returns (markup, the archive
+    paths the new references name)."""
+    came = {}                   # as the page has it -> as the document writes it, in turn
+
+    def learn(value):
+        came.setdefault(_moved(value, doc_path, page_names, root, outside), []).append(value)
+        return value
+    each_reference(original, learn)
+    for ways in came.values():
+        ways.reverse()
+    documents = {name + ".html": path for path, name in page_names.items()}
+    here = posixpath.dirname(doc_path) or "."
+    new = []
+
+    def back(value):
+        if value in came:
+            # The last for any more of them than the document had.
+            ways = came[value]
+            return ways.pop() if len(ways) > 1 else ways[0]
+        named = named_by(value)
+        if named is None:
             return value
-        target, fragment = urldefrag(address)
-        resolved = followed(here, unquote(target)) if target else doc_path
-        if resolved in page_names:
-            # A place on the page itself is named by its id alone: InDesign
-            # names the page's own file in a note's reference
-            # (href="ch1.xhtml#fn-1"), which a reader of notes takes for a
-            # link to another page.
-            here_on = not target or resolved == doc_path and fragment
-            new = "" if here_on else page_names[resolved] + ".html"
-        else:
-            new = quote(placed(resolved, root, outside))
-        return new + "#" + html.escape(fragment) if fragment else new
-    return each_reference(markup, moved)
+        target, fragment = named
+        path = documents.get(target) or taken_from(target, root, outside)
+        new.append(path)
+        return _written(posixpath.relpath(path, here), fragment)
+    return each_reference(page, back), new
