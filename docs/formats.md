@@ -231,7 +231,7 @@ A page has a video or a sound in either of two ways, in Markdown or in HTML, and
 </video>
 ```
 
-Its description is its `aria-label`, else its `title`, else the words between its tags, unless they're only the usual ones for an old browser ("Your browser does not support the video tag.").
+Its description is its `aria-label`, else its `title`, else the words between its tags, unless they're only the usual ones for an old browser ("Your browser does not support the video tag.") or for what an EPUB is read in ("Your Reading System does not support (this) video.").
 
 However it's written, a row of `image-alt.csv` ([Sidecars](sidecars.md)) gives it a description, or another, as it gives a picture one, and a video or a sound with none is listed in `image-alt-missing.csv`. Until it has one it's called by its title, the words in quotation marks in `![](clip.mp4 "Supply curve")`, or else by its file's name. The captions are a WebVTT file (`.vtt`). AsciiDoc's `video::clip.mp4[]` and `audio::talk.mp3[]` are read too, and have no description of their own and no captions; for those, an AsciiDoc page has the HTML in a passthrough (`++++`).
 

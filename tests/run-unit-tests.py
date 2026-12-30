@@ -28690,6 +28690,7 @@ def check_players():
     said = {text: words(text) for text in (
         "A dot.", "Video of a dot.", "VIDEO: a dot.", "Videos of dots.", "A browser opens a page.",
         "How HTML5 tags nest.", "Your browser does not support the video tag.",
+        "Your Reading System does not support (this) video.", "This e-reader can't play sound.",
         "Tu navegador no soporta v\u00eddeo HTML5.", "Votre navigateur ne prend pas en charge "
         "la vid\u00e9o.", "Ihr Browser unterst\u00fctzt dieses Video nicht.",
         "\u0412\u0430\u0448 \u0411\u0420\u0410\u0423\u0417\u0415\u0420 \u043d\u0435 "

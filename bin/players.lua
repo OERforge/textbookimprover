@@ -226,10 +226,13 @@ end
 -- The words between the tags are for a browser that can't play a video,
 -- and are what a person wrote about it, or that the browser can't: "Your
 -- browser does not support the video tag." describes nothing. So are taken
--- words that name a browser, or HTML5, and what one can't do, in the
--- languages most often met, Polish and Russian among them; those that name
--- a browser and say something else of it are a description.
-local BROWSER = { 'browser', 'navegador', 'navigateur', 'przeglądark', 'браузер', 'html5' }
+-- words that name a browser, HTML5, or what an EPUB is read in (EPUB's own
+-- word is a reading system), and what one can't do, in the languages most
+-- often met, Polish and Russian among them; those that name a browser and
+-- say something else of it are a description.
+local BROWSER = { 'browser', 'navegador', 'navigateur', 'przeglądark', 'браузер', 'html5',
+                  'reading system', 'reading app', 'reading device', 'e-reader', 'ereader',
+                  'ebook reader', 'e-book reader', 'your device', 'your reader' }
 local CANNOT = { 'support', "can't play", 'can’t play', 'cannot play', "can't display",
                  'can’t display', 'cannot display', 'unable to', 'upgrade', 'update your',
                  'soporta', 'admite', 'no puede', 'suport', 'compatib', 'compatív',
