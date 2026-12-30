@@ -809,16 +809,41 @@ def java_options():
     return [f"-Xmx{max(256, (soft // 2) >> 20)}m"]
 
 
+# What a JVM is started with that checks a book and ends: compiled once,
+# quickly, and collected by one thread. Java's own choices are for a
+# server's hours, and spend more of a validator's seconds compiling it a
+# second time than that wins back. Measured on Java 21 (2026-12-29), two
+# processors, processor seconds: epubcheck on a small EPUB 9.0 and now
+# 5.2, on one of 250 chapters 16.9 and 9.5; the Nu checker on a page 2.9
+# and 1.5, on one of 6 MB 17.2 and 13.8 (by the clock 12.6 and 13.4, the
+# one that got longer); veraPDF 2.4 and 1.2. The stack, since the Nu
+# checker's schema overflows Java's own of 1 MB where it's compiled so.
+JAVA_QUICK = "-XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xss4m"
+
+# Where a person may have named options of their own for Java, and what of
+# theirs has none of JAVA_QUICK given: Java stops on two collectors.
+JAVA_VARIABLES = ("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "JAVA_OPTS")
+JAVA_OWN = re.compile(r"-XX:\+Use\w+GC\b|-XX:[-+]?Tiered|-Xss|-XX:ThreadStackSize")
+
+
 def java_environment(environ=None):
     """The environment for a JVM a run starts (epubcheck, the Nu checker,
-    veraPDF): JAVA_TOOL_OPTIONS given -Djava.io.tmpdir, the run's own
-    temporary folder (TMPDIR, output/work/tmp/), after whatever it held.
-    Java takes /tmp whatever TMPDIR says, and the Landlock sandbox doesn't
-    let a run write /tmp: epubcheck then calls a picture it can't copy
-    there corrupt. Nothing changes where the folder is /tmp, or a name a
-    JVM's options can't quote, or where TMPDIR isn't set. A copy; the
-    run's own environment is left."""
+    veraPDF). JDK_JAVA_OPTIONS is given JAVA_QUICK, then whatever it held,
+    where nobody named a collector, a stack, or how much is compiled in
+    any of the variables: that one, since Java's launcher makes the
+    program's own stack, and reads its size there and not in
+    JAVA_TOOL_OPTIONS; a Java older than 9 reads neither it nor these. And
+    JAVA_TOOL_OPTIONS is given -Djava.io.tmpdir, the run's own temporary
+    folder (TMPDIR, output/work/tmp/), after whatever it held. Java takes
+    /tmp whatever TMPDIR says, and the Landlock sandbox doesn't let a run
+    write /tmp: epubcheck then calls a picture it can't copy there
+    corrupt. The folder isn't given where it's /tmp, or a name a JVM's
+    options can't quote, or where TMPDIR isn't set. A copy; the run's own
+    environment is left."""
     environment = dict(os.environ if environ is None else environ)
+    if not any(JAVA_OWN.search(environment.get(name) or "") for name in JAVA_VARIABLES):
+        environment["JDK_JAVA_OPTIONS"] = " ".join(
+            filter(None, [JAVA_QUICK, environment.get("JDK_JAVA_OPTIONS", "").strip()]))
     folder = os.environ.get("TMPDIR", "")
     if not folder or not os.path.isabs(folder) or os.path.realpath(folder) == "/tmp" \
             or '"' in folder or "\\" in folder or not folder.isprintable():

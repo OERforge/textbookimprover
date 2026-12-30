@@ -5773,8 +5773,10 @@ def check_java_temp():
     /tmp whatever TMPDIR says, and the Landlock sandbox doesn't let a run
     write there, where epubcheck then calls a picture corrupt. The option
     added after what JAVA_TOOL_OPTIONS held, quoted so a space is kept;
-    nothing added for /tmp or a name with a quote; Java itself taking the
-    folder; and the output check's epubcheck, Nu checker, and veraPDF runs
+    no folder for /tmp or a name with a quote; Java itself taking the
+    folder, and what's given it to start and end soon, the stack of the
+    program's own thread with it, unless a person named any of those; and
+    the output check's epubcheck, Nu checker, and veraPDF runs
     given it (stand-ins that say what they were given)."""
     import json as json_
     import limits
@@ -5801,14 +5803,22 @@ def check_java_temp():
     quoted_folder = os.path.join(work, 'a"b')
     os.makedirs(quoted_folder)
     quoted = with_tmp(quoted_folder, {})
+    path = {"PATH": os.environ.get("PATH", "")}
+    own = {(name, said): with_tmp("/tmp", dict(path, **{name: said}))
+           for name in limits.JAVA_VARIABLES
+           for said in ("-Da=b -XX:+UseParallelGC", "-Xss2m", "-XX:TieredStopAtLevel=4")}
+    beside = with_tmp("/tmp", dict(path, JDK_JAVA_OPTIONS="-Da=b"))["JDK_JAVA_OPTIONS"]
 
-    def java_takes():
+    def java_takes(environ, wanted):
         if not shutil.which("java"):
-            print("  skip  no java here; Java's own reading of the option isn't checked")
+            print("  skip  no java here; Java's own reading of its options isn't checked")
             return True
-        done = subprocess.run(["java", "-XshowSettings:properties", "-version"],
-                              capture_output=True, text=True, env=given, timeout=120)
-        return f"java.io.tmpdir = {folder}" in done.stderr
+        done = subprocess.run(["java", "-XshowSettings:properties", "-XX:+PrintFlagsFinal",
+                               "-version"], capture_output=True, text=True, env=environ,
+                              timeout=120)
+        said = re.sub(r"[ \t]+", " ", done.stdout + done.stderr)
+        return done.returncode == 0 and all(words in said for words in wanted) \
+            or fail(said[-900:])
     # Stand-ins for the three checkers, each saying what it was given.
     stub = os.path.join(work, "stub.py")
     with open(stub, "w", encoding="utf-8") as fh:
@@ -5857,7 +5867,17 @@ def check_java_temp():
          lambda: given["JAVA_TOOL_OPTIONS"] == "-Dx=1 " + option),
         ("nothing added for /tmp, or for a folder whose name has a quote",
          lambda: "JAVA_TOOL_OPTIONS" not in plain and "JAVA_TOOL_OPTIONS" not in quoted),
-        ("Java takes the folder, its space and all", java_takes),
+        ("Java takes the folder, its space and all, and what has it start and end soon",
+         lambda: java_takes(given, [f"java.io.tmpdir = {folder}", "TieredStopAtLevel = 1 ",
+                                    "UseSerialGC = true ", "ThreadStackSize = 4096 "])),
+        ("that's given before what JDK_JAVA_OPTIONS held, which Java's launcher reads the "
+         "stack from, and not at all where a person named a collector, a stack, or how much "
+         "is compiled, in any of the variables Java or veraPDF's launcher reads",
+         lambda: beside == limits.JAVA_QUICK + " -Da=b"
+         and all({key: value for key, value in environ.items() if key != "PATH"} == {name: said}
+                 for (name, said), environ in own.items())
+         and java_takes(own["JAVA_TOOL_OPTIONS", "-Da=b -XX:+UseParallelGC"],
+                        ["UseParallelGC = true ", "UseSerialGC = false "])),
         ("epubcheck, the Nu checker, and veraPDF given it",
          lambda: option in epub and "java.io.tmpdir" in vnu and folder in vnu
          and any(option in c for c in captured)),
