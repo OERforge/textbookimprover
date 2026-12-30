@@ -23171,8 +23171,8 @@ def check_contents_settled():
     """The contents a settings file gives, made what their readers walk
     (oerconfig.settle_contents): a number or a day for a title its text,
     and a group with nothing under items one with none; and refused where
-    contents or items are no list, a title is what YAML reads yes for, or
-    a list holds itself, saying where. Each had ended a run in a
+    contents or items are no list, a title is a list, or a list holds
+    itself, saying where. Each had ended a run in a
     traceback (measured, 2026-12-23). And a sample's title that YAML would
     read as something else, written in quotes."""
     import oerconfig
@@ -23191,26 +23191,24 @@ def check_contents_settled():
             return str(why).split("project.yaml", 1)[1]
     settled = {text: (read(text), read(text, part=True)) for text in (
         "[{title: 1984, items: [a]}]", "[{page: a, title: 2026-02-03}]", "[{title: G, items: }]",
-        "[{title: , items: [a]}]", "[a, {page: b, title: B}]")}
+        "[{title: , items: [a]}]", "[a, {page: b, title: B}, {page: c, title: yes}]")}
     refused = {text: read(text) for text in (
-        "5", "{page: a}", "[{title: G, items: {page: a}}]", "[{page: a, title: yes}]",
-        "[{title: G, items: [{title: [x], items: [a]}]}]", "&a [{title: G, items: *a}]")}
+        "5", "{page: a}", "[{title: G, items: {page: a}}]", "[{title: G, items: [{title: [x], items: [a]}]}]", "&a [{title: G, items: *a}]")}
     titles = ("1984", "Yes", "2026-02-03", "~", "1.10", "=", "null", "A title", "01-intro", "a: b")
     return [
         ("a title that's a number or a day is its text, and a group with nothing under items "
          "has none, in a part's contents too",
          lambda: [one for one, _ in settled.values()] == [
              [{"title": "1984", "items": ["a"]}], [{"page": "a", "title": "2026-02-03"}],
-             [{"title": "G", "items": []}], [{"items": ["a"]}], ["a", {"page": "b", "title": "B"}]]
+             [{"title": "G", "items": []}], [{"items": ["a"]}],
+             ["a", {"page": "b", "title": "B"}, {"page": "c", "title": "yes"}]]
          and all(one == of_part for one, of_part in settled.values()) or fail(repr(settled))),
-        ("contents or items that aren't a list, a title that's true, or a list, and a list that "
+        ("contents or items that aren't a list, a title that's a list, and a list that "
          "holds itself are refused, each saying what's wrong",
          lambda: refused["5"].startswith(": project.contents is 5. It should be a list of pages")
          and ": project.contents is {'page': 'a'}. It should be" in refused["{page: a}"]
          and ": a group's items in project.contents is {'page': 'a'}. It" in " ".join(
              refused.values())
-         and "has the title true, which isn't text: YAML reads yes, no, on, and off so. Put it "
-         "in quotes." in refused["[{page: a, title: yes}]"]
          and "a group's items in project.contents has the title ['x'], which isn't text. Put"
          in " ".join(refused.values())
          and "a block that holds itself (*a)" in refused["&a [{title: G, items: *a}]"]
@@ -23226,11 +23224,12 @@ def check_contents_settled():
 
 
 def check_names_as_written():
-    """A page's name in a settings file is the word that's written there
-    (oerconfig._names_as_written), in contents and in an entry of
-    licenses, whatever YAML takes it for: 0010 was page 8, or, with no
-    page: before it, no page (measured, 2026-12-30). Read so by each of
-    the loaders, and nothing else in the file is read otherwise."""
+    """A page's name in a settings file is the word that's written there,
+    and a title the words (oerconfig._words_as_written), in contents and
+    in an entry of licenses, whatever YAML takes them for: 0010 was page
+    8, or, with no page: before it, no page, and a chapter titled 1.10 was
+    1.1 (measured, 2026-12-30). Read so by each of the loaders, and
+    nothing else in the file is read otherwise."""
     import time
     import yaml
     import bookcontents
@@ -23238,6 +23237,8 @@ def check_names_as_written():
     import yamlsplice
     names = ["0010", "12", "1.10", "1_000", "0x1F", "2024-01-02", "no", "On", "1:30", ".5"]
     listed = "[" + ", ".join(names) + "]"
+    titled = "[" + ", ".join(f"{{page: p{n}, title: {name}}}"
+                             for n, name in enumerate(names)) + "]"
     text = f"""\
 project:
   title: 1984
@@ -23254,17 +23255,21 @@ project:
     - 1:30
     - page: .5
     - *version
-    - {{generate: toc, name: 007}}
+    - {{generate: toc, name: 007, title: 2.0}}
     - deck: 0012
     - null
+    - {{title: 3.10, items: {titled}}}
+    - {{page: q, title: null}}
   licenses:
     - pages: 0010
       title: 1.50
+      each_page: yes
     - pages: {listed}
+      title: no
   parts:
     2024:
       contents: {listed}
-      licenses: [{{pages: 0010}}]
+      licenses: {{pages: 0010, title: 0011}}
 defaults:
   widths: {listed}
 """
@@ -23280,13 +23285,19 @@ defaults:
         project = data["project"]
         part = next(iter(project["parts"].values()))
         problems = []
-        tree = bookcontents.walk_contents(project["contents"], set(names) | {"2.10", "8", "1.1"},
-                                          set(), problems)
-        return (list(bookcontents.flatten_pages(tree)), project["contents"][9]["deck"],
+        there = {*names, "2.10", "8", "1.1", "q", *(f"p{n}" for n in range(len(names)))}
+        tree = bookcontents.walk_contents(project["contents"], there, set(), problems)
+        last = project["contents"][-2]
+        return (list(bookcontents.flatten_pages(tree))[:12], project["contents"][9]["deck"],
                 [entry["pages"] for entry in project["licenses"]],
-                part["contents"], part["licenses"], problems)
-    expected = (names + ["2.10", "007"], "0012", ["0010", names], names, [{"pages": "0010"}],
-                ["contents entry is not a page or a group: None"])
+                part["contents"], part["licenses"], problems,
+                [entry["title"] for entry in (project["contents"][1], project["contents"][8],
+                                              *last["items"], last, *project["licenses"])],
+                project["contents"][-1].get("title"))
+    expected = (names + ["2.10", "007"], "0012", ["0010", names], names,
+                {"pages": "0010", "title": "0011"},
+                ["contents entry is not a page or a group: None"],
+                ["0011", "2.0", *names, "3.10", "1.50", "no"], None)
     # Written back with another setting changed, and with its contents.
     spliced = yamlsplice.edit(text, [(("project", "title"), "T")])
     listed_again = yamlsplice.edit(text, [(("project", "contents"), names)])
@@ -23300,18 +23311,18 @@ defaults:
         root = yaml.MappingNode("tag:yaml.org,2002:map", [
             (yaml.ScalarNode("tag:yaml.org,2002:str", key), root)])
     started = time.process_time()
-    oerconfig._names_as_written(root)
+    oerconfig._words_as_written(root)
     took = time.process_time() - started
     return [
-        ("a page's name YAML takes for a number, a day, or a yes or no is the word written, in "
-         "contents at any depth, a part's, and licenses, and null is nothing",
+        ("a page's name or a title that YAML takes for a number, a day, or a yes or no is as "
+         "written, in contents at any depth, a part's, and licenses, and null is nothing",
          lambda: held(lenient) == expected or fail(repr(held(lenient)))),
-        ("a run's own reading of the settings has the same names",
+        ("a run's own reading of the settings has the same names and titles",
          lambda: held(strict) == expected or fail(repr(held(strict)))),
         ("and nothing else in the file is read so, a number an alias lists as a page among them",
          lambda: lenient["defaults"] == plain["defaults"]
          and [lenient["project"][k] for k in ("title", "version", "numbering")]
-         == [1984, 2.1, True] and lenient["project"]["licenses"][0]["title"] == 1.5
+         == [1984, 2.1, True] and lenient["project"]["licenses"][0]["each_page"] is True
          or fail(repr(lenient))),
         ("a proposal that changes another setting leaves the names as they're written, and one "
          "that writes contents reads back as them",
@@ -43485,7 +43496,7 @@ GROUPS = [
     ("a settings file that isn't UTF-8, or holds half a character", check_unread_settings),
     ("a string written into a settings file", check_settings_written),
     ("contents of a shape nothing can walk, and titles that are numbers", check_contents_settled),
-    ("a page's name in the settings, as it's written", check_names_as_written),
+    ("a page's name and a title in the settings, as they're written", check_names_as_written),
     ("pages of one name told apart, and a name too long cut", check_names_told_apart),
     ("what the tools on their own say of a file they can't read", check_unread_by_tools),
     ("what the output check and the audit say of what they can't take", check_output_given),

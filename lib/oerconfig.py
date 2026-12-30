@@ -254,14 +254,15 @@ def _word(node):
     return node
 
 
-def _names_as_written(root):
+def _words_as_written(root):
     """A settings file, as composed, with each page it names by the name
-    that's written there: the entries of the project's contents, and of
-    each part's, at any depth, and the pages an entry of licenses covers.
-    A page called 0010 was eight to every reader, so the book lost it, or
-    page 8 took its license, and one called 12, with no page: before it,
-    was no page at all (measured, 2026-12-30). A block that aliases name
-    in many places is gone through once."""
+    that's written there, and each title in the words: those of the
+    project's contents, and of each part's, at any depth, and of an entry
+    of licenses. A page called 0010 was eight to every reader, so the book
+    lost it, or page 8 took its license; one called 12, with no page:
+    before it, was no page at all; and a chapter titled 1.10 was 1.1, and
+    one titled 1:30 was 90 (measured, 2026-12-30). A block that aliases
+    name in many places is gone through once."""
     seen = set()
 
     def once(nodes, kind):
@@ -289,21 +290,22 @@ def _names_as_written(root):
         for listed in once([lists.pop()], sequence):
             listed.value = [_word(entry) for entry in listed.value]
             for entry in once(listed.value, mapping):
-                spell(entry, "page", "name", "deck")
+                spell(entry, "page", "name", "deck", "title")
                 lists += given(entry, "items")
-    for block in blocks:
-        for licenses in once(given(block, "licenses"), sequence):
-            for entry in once(licenses.value, mapping):
-                spell(entry, "pages")
-                for pages in once(given(entry, "pages"), sequence):
-                    pages.value = [_word(page) for page in pages.value]
+    # A list of entries, or one by itself.
+    entries = [value for block in blocks for value in given(block, "licenses")]
+    entries += [entry for listed in once(entries, sequence) for entry in listed.value]
+    for entry in once(entries, mapping):
+        spell(entry, "pages", "title")
+        for pages in once(given(entry, "pages"), sequence):
+            pages.value = [_word(page) for page in pages.value]
     return root
 
 
 class SafeLoader(yaml.SafeLoader):
     """PyYAML's safe loader, a timestamp that isn't a real moment read as
-    its text (_timestamp), a page's name as the word it's written as
-    (_names_as_written), and a file nested deeper than MAX_NESTING, or one
+    its text (_timestamp), a page's name and a title as they're written
+    (_words_as_written), and a file nested deeper than MAX_NESTING, or one
     holding half a character (_text) or a block inside itself, refused as
     YAML that can't be read."""
 
@@ -335,7 +337,7 @@ class SafeLoader(yaml.SafeLoader):
 
     def get_single_node(self):
         # What yaml.load and yaml.compose both read a file with.
-        return _names_as_written(super().get_single_node())
+        return _words_as_written(super().get_single_node())
 
     def construct_object(self, node, deep=False):
         # A tag written out on a value it doesn't fit (!!int abc, !!bool
@@ -652,12 +654,11 @@ def _not_the_books(data, path):
 def settle_contents(data, path):
     """The contents a settings file gives the book, and each part, made
     what their readers walk: a list of entries, a group's items one too,
-    and every title text. A title YAML reads as a number or a day (a
-    chapter titled 1984) is its text again, and a group with nothing
-    under items has none. Raises ConfigError for contents or items that
-    are no list, and for a title YAML reads as true or false, a list, or a
-    mapping, each of which stopped a run in a traceback once something
-    walked it (measured, 2026-12-23)."""
+    and every title text, the words written (_words_as_written). A group
+    with nothing under items has none. Raises ConfigError for contents or
+    items that are no list, and for a title that's a list or a mapping,
+    each of which stopped a run in a traceback once something walked it
+    (measured, 2026-12-23)."""
     def settle(nodes, where):
         within = where if where.startswith("a group's") else f"a group's items in {where}"
         if not isinstance(nodes, list):
@@ -669,11 +670,9 @@ def settle_contents(data, path):
                 continue
             title = node.get("title")
             if isinstance(title, (bool, list, dict, bytes)):
-                said = str(title).lower() if isinstance(title, bool) else repr(title)[:80]
                 raise ConfigError(
-                    f"{path}: {where} has the title {projectpaths.shown(said)}, which isn't "
-                    "text" + (": YAML reads yes, no, on, and off so" if isinstance(title, bool)
-                              else "") + ". Put it in quotes.")
+                    f"{path}: {where} has the title {projectpaths.shown(repr(title)[:80])}, "
+                    "which isn't text. Put it in quotes.")
             if title is not None:
                 node["title"] = str(title)
             elif "title" in node:

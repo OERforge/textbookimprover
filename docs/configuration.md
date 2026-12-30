@@ -259,13 +259,15 @@ Two kinds of setting have a place of their own. One that has to differ between t
 
 Both bite in this configuration specifically, and both are now caught rather than silently accepted.
 
-**`language: no` is the boolean false.** YAML reads unquoted `no`, `yes`, `on`, and `off` as booleans, so Norwegian becomes `False`. There's no way to recover which word was written, so it's refused. Quote it.
+**`language: no` is the boolean false.** YAML reads unquoted `no`, `yes`, `on`, and `off` as booleans, so Norwegian becomes `False`. It's refused. Quote it.
 
 A setting with `on` or `off` among its values (`menu`, `title_page`, `merge`, and the rest) is the exception: there the word meant is plain, so `menu: on` is `"on"` and `merge: off` is `"off"`. Any other setting of fixed values refuses a boolean, as `language` does.
 
 A settings file whose mappings and lists nest more than 64 levels deep is refused as YAML that can't be read. The settings themselves nest a few levels deep, and `contents` takes two for each of its own levels, so some thirty levels of contents read; an unpacker writes 16 at most. So is a file that isn't UTF-8, a block that holds itself through an anchor (`&a [*a]`), and a text holding a NUL or half of a character (`"\ud800"`): the run stops with a line that says what's wrong and, where YAML can tell, on which line of the file.
 
-**`version: 1.10` is the number 1.1.** The trailing zero is gone before any program sees it. Quote it.
+**`version: 1.10` is the number 1.1,** its trailing zero gone. It's refused too. Quote it.
+
+In `contents`, and in an entry of `licenses`, a title and a page's name are read as they're written, so one that's a number, a day, or a yes or no needs no quotes ([Contents](#contents)). A title with a colon and a space in it still does.
 
 ### Contents
 
@@ -282,7 +284,7 @@ project:
         - 1-1-definitions-of-statistics-probability-and-key-terms
 ```
 
-A title is text. One that YAML reads as a number or a date (`title: 1984`) is that number or date as text, so quote one whose zeros matter ([above](#two-yaml-traps)); `title: yes`, or a list, is refused with what to do. A page's name is the word you write, in quotes or not, here and in an entry of `licenses`: `- 0010`, `- page: 1.10`, and `- no` name the pages `0010`, `1.10`, and `no`, though to YAML by itself they're 8, 1.1, and false. `null` and `~` are nothing, as elsewhere, so quote a page called `null`. `contents` and `items` are lists, and anything else in their place stops the run.
+A title is the words you write, and a page's name the word, in quotes or not, here and in an entry of `licenses`: `title: 1.10` is "1.10", `title: yes` is "yes", and `- 0010`, `- page: 1.10`, and `- no` name the pages `0010`, `1.10`, and `no`, though to YAML by itself they're 1.1, true, 8, 1.1, and false. `null` and `~` are nothing, as elsewhere, so quote a title or a page called `null`. A title that's a list, or a mapping, is refused with what to do. `contents` and `items` are lists, and anything else in their place stops the run.
 
 A page `contents` names that isn't among the part's pages is named in a warning and left out. Contents that name none of the part's pages stop the run before any target is built, since every target would hold no page of the book and its cartridge none; the message names the pages there are. A second book part with no `contents` of its own takes the project's ([Parts](layout.md#parts)), and so stops in the same way when its pages have other names.
 
