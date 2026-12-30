@@ -38,6 +38,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import html
 import posixpath
 import re
 import zipfile
@@ -240,31 +241,106 @@ def sniff(data):
     return filekinds.media_type(data[:filekinds.HEAD])
 
 
-REFERENCE = re.compile(
-    r"""(\b(?:src|href|poster|data|xlink:href)\s*=\s*)(["'])(.*?)\2""",
-    re.I | re.S)
+# A page's references: the attributes, of any prefix (xlink:href, data-src),
+# that name a file.
+REFERRING = ("src", "href", "poster", "data")
 EXTERNAL = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//|#)", re.I)
+# What begins a start tag, or what holds none though it can look as though
+# it does, with what ends each: a comment, a CDATA section, a processing
+# instruction, and a script's or a stylesheet's own text.
+OPENS = re.compile(r"<(?:!--|!\[CDATA\[|\?|([A-Za-z_][^\s/>]*))")
+ENDS = {"<!--": "-->", "<![CDATA[": "]]>", "<?": "?>"}
+RAW_TEXT = re.compile(r"</(script|style)\s*>", re.I)
+# In a start tag: its end, or the mark that opens an attribute's value,
+# which runs to the next such mark whatever is between.
+TAG_ENDS = re.compile(r"""=\s*(["'])|>""")
+# An attribute whose value is quoted: its name, tried from its first
+# character alone, what's between, and the value.
+ATTRIBUTE = re.compile(r"""(?<![^\s"'=<>/])([^\s"'=<>/]+)(\s*=\s*)(?:"([^"]*)"|'([^']*)')""")
+
+
+def start_tags(markup):
+    """(start, end) of each start tag in a page's markup, in order, each
+    read to its own ">" past any in a quoted value. What a comment, a
+    CDATA section, a script, or a stylesheet holds isn't a tag, nor is one
+    a page about HTML shows as its text (&lt;img src="..."&gt;). The
+    markup is read through once: a mark that opens a value and has no
+    fellow after it is looked for once, and the tag then ends at the
+    first ">"."""
+    at, alone = 0, set()
+    while True:
+        opened = OPENS.search(markup, at)
+        if not opened:
+            return
+        if opened.group(1) is None:
+            closed = markup.find(ENDS[opened.group(0)], opened.end())
+            if closed < 0:
+                return
+            at = closed + len(ENDS[opened.group(0)])
+            continue
+        inside = opened.end()
+        while True:
+            found = TAG_ENDS.search(markup, inside)
+            if not found:
+                return
+            mark = found.group(1)
+            if mark is None:
+                break
+            closed = -1 if mark in alone else markup.find(mark, found.end())
+            if closed < 0:
+                alone.add(mark)
+            inside = found.end() if closed < 0 else closed + 1
+        at = found.end()
+        yield opened.start(), at
+        name = opened.group(1).lower()
+        if name in ("script", "style") and markup[at - 2] != "/":
+            for closed in RAW_TEXT.finditer(markup, at):
+                if closed.group(1).lower() == name:
+                    at = closed.end()
+                    break
+            else:
+                return
+
+
+def each_reference(markup, change):
+    """markup with each reference in its start tags (REFERRING), as the
+    page writes it, made change(reference), and nothing else touched."""
+    pieces, last = [], 0
+
+    def one(match):
+        name = re.split("[:-]", match.group(1).lower())[-1]
+        if name not in REFERRING:
+            return match.group(0)
+        mark, value = ('"', match.group(3)) if match.group(3) is not None \
+            else ("'", match.group(4))
+        return f"{match.group(1)}{match.group(2)}{mark}{change(value)}{mark}"
+    for start, end in start_tags(markup):
+        tag = markup[start:end]
+        if "=" in tag:
+            pieces += [markup[last:start], ATTRIBUTE.sub(one, tag)]
+            last = end
+    return "".join(pieces) + markup[last:]
 
 
 def rewrite_references(markup, doc_path, page_names, root):
     """A content document's references, rewritten for where the page now
     sits: at the top of the unpacked directory, with the book's other
     files at their paths relative to the package document. A reference
-    to another content document becomes a reference to its page."""
+    to another content document becomes a reference to its page. One is
+    read as a reading system reads it, its character references first
+    (R&amp;D.png names R&D.png) and then the address's own escapes."""
     here = posixpath.dirname(doc_path)
 
-    def fix(match):
-        lead, mark, value = match.groups()
-        if not value or EXTERNAL.match(value):
-            return match.group(0)
-        target, fragment = urldefrag(value)
-        resolved = posixpath.normpath(posixpath.join(here, unquote(target))) \
-            if target else doc_path
+    def moved(value):
+        address = html.unescape(value).strip()
+        if not address or EXTERNAL.match(address):
+            return value
+        target, fragment = urldefrag(address)
+        resolved = posixpath.normpath(posixpath.join(
+            here, unquote(target))) if target else doc_path
         if resolved in page_names:
             new = page_names[resolved] + ".html" if target else ""
         else:
             new = quote(posixpath.relpath(resolved, root or "."))
-        if fragment:
-            new += "#" + fragment
-        return f"{lead}{mark}{new}{mark}"
-    return REFERENCE.sub(fix, markup)
+        return new + "#" + html.escape(fragment) if fragment else new
+    return each_reference(markup, moved)

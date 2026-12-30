@@ -255,6 +255,56 @@ def case_beside_package(work):
     ]
 
 
+def case_references(work):
+    """A page's references are led to where the files now are, each read as
+    a reading system reads it: one to a file whose name holds an ampersand,
+    which the page writes &amp;, and one in a tag whose title holds a ">".
+    What only looks like one is left as the publisher wrote it: in the
+    words of a page about HTML, in an image's description, in a comment,
+    and in a script."""
+    os.makedirs(work)
+    epub = os.path.join(work, "small.epub")
+    build_epub(epub, OPF.replace(
+        '<item id="css" href="style.css" media-type="text/css"/>',
+        '<item id="css" href="style.css" media-type="text/css"/>\n'
+        '<item id="ln" href="text/links.xhtml" media-type="application/xhtml+xml"/>\n'
+        '<item id="qa" href="text/Q&amp;A.xhtml" media-type="application/xhtml+xml"/>\n'
+        '<item id="rd" href="images/R&amp;D.png" media-type="image/png"/>').replace(
+            '<itemref idref="cr"/>', '<itemref idref="cr"/><itemref idref="ln"/>'
+            '<itemref idref="qa"/>'))
+    shown = ('<h1>Links</h1><p>Write <code>&lt;img src="../images/curve.png"/&gt;</code>.</p>'
+             '<!-- <a href="section-1-1.xhtml">gone</a> -->'
+             '<script>var page = "<a href=\'section-1-1.xhtml\'>x</a>";</script>')
+    with zipfile.ZipFile(epub, "a") as z:
+        z.writestr("OEBPS/text/links.xhtml", XHTML.format(title="Links", body=(
+            shown + "<p><img alt='src=\"../images/curve.png\" in a tag' "
+            "src='../images/R&amp;D.png'/></p>"
+            '<p><a title="1 > 0" href="Q&amp;A.xhtml#a&amp;b">Q and A</a></p>')))
+        z.writestr("OEBPS/text/Q&A.xhtml", XHTML.format(
+            title="Q and A", body='<h1>Q and A</h1><p id="a&amp;b">Here.</p>'))
+        z.writestr("OEBPS/images/R&D.png", ONE_PIXEL)
+    out = os.path.join(work, "small")
+    result = tool("unpack-epub.py", epub, "-o", out, "--part", "book")
+    page = read(P(out).source("links.html"))
+    checked = tool("convert.py", "-d", out, "--check-only", "--quick")
+    return [
+        ("a file whose name holds an ampersand is named by its address, and found there",
+         lambda: result.returncode == 0 and "src='images/R%26D.png'" in page
+         and os.path.exists(P(out).source("images", "R&D.png"))),
+        ("so is a page whose name does, past a > in the link's title, and a place in it",
+         lambda: '<a title="1 > 0" href="Q-A.html#a&amp;b">' in page
+         and os.path.exists(P(out).source("Q-A.html"))),
+        ("the tags a page shows as its words, a comment's, and a script's are as they were",
+         lambda: shown in page),
+        ("and so is a reference in an image's description",
+         lambda: "alt='src=\"../images/curve.png\" in a tag'" in page),
+        ("and a run finds every picture but the one that isn't a picture",
+         lambda: re.findall(r"UNRESOLVED: (.*?), and it is", checked.stderr)
+         == ["chapter-1.json shows images/file1.html as an image"]
+         and checked.stderr.count("UNRESOLVED") == 1),
+    ]
+
+
 def case_settings_names(work):
     """Names a program run in the part's folder may take for its own
     settings: an EPUB whose manifest names a .git/ folder's files, an
@@ -2473,6 +2523,7 @@ def case_from_address(work):
 CASES = [
     ("unpacking", case_unpack),
     ("a file the manifest names beside the package", case_beside_package),
+    ("a page's references", case_references),
     ("names a program may take for its own settings", case_settings_names),
     ("names an unpacker makes itself, and a folder of pages adopted", case_names_made_here),
     ("an EPUB's people, by their roles", case_people),
