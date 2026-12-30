@@ -231,3 +231,17 @@ def beside(folder, name):
     """A folder beside a book's, for a second book or a hand's own runs:
     a project can't hold another among its sources."""
     return folder.rstrip(os.sep) + "-" + name
+
+
+def cache_home(folder):
+    """folder, made, for XDG_CACHE_HOME: a cache of a case's own but for
+    the warm copy of luaotfload's caches (lib/texwarm.py), which is the
+    person's by a link, since the first run in an empty cache builds one,
+    some twenty seconds of LuaLaTeX that a case about another cache isn't
+    about."""
+    import texwarm
+    shared = texwarm.root()
+    os.makedirs(shared, exist_ok=True)
+    os.makedirs(os.path.join(folder, "textbookimprover"), exist_ok=True)
+    os.symlink(shared, os.path.join(folder, "textbookimprover", "tex"))
+    return folder

@@ -39,6 +39,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import ast
 import atexit
 import contextlib
 import hashlib
@@ -75,6 +76,7 @@ import bookcontents  # noqa: E402
 sys.path.insert(0, HERE)
 from checkprint import RAISED, print, why  # noqa: A004,E402
 import browserwhy  # noqa: E402
+import parallel  # noqa: E402
 import pdftext  # noqa: E402
 from pdftext import skip_pikepdf  # noqa: E402
 
@@ -35318,6 +35320,79 @@ def check_shared_workers():
     cases_lines = printed.getvalue().splitlines()
     cases_most = most_logged(cases_log)
 
+    # A suite whose cases are forks of it: each has the suite's own state
+    # as it was, whatever another did to it; one that raises past its
+    # suite's loop, ends itself, is killed, or leaves something for its
+    # end fails alone or does it; and the suite's own end comes once.
+    forking = os.path.join(work, "forking.py")
+    ends = os.path.join(work, "ends")
+    with open(forking, "w", encoding="utf-8") as fh:
+        fh.write("import atexit, os, signal, sys, time\n"
+                 f"sys.path.insert(0, {HERE!r})\n"
+                 "import parallel\n"
+                 "def end(name):\n"
+                 f"    open({ends!r}, 'a').write(name + '\\n')\n"
+                 "atexit.register(end, 'suite')\n"
+                 "seen = []\n"
+                 "def first(): seen.append(1); print('  ok    first', seen); return 0\n"
+                 "def second(): seen.append(2); print('  FAIL  second', seen); return 2\n"
+                 "def raises(): raise KeyError('lost')\n"
+                 "def leaves(): sys.exit('its own words')\n"
+                 "def killed(): os.kill(os.getpid(), signal.SIGKILL)\n"
+                 "def child():\n"
+                 "    atexit.register(end, 'case'); os.system('echo from a program')\n"
+                 "    print('  ok    child', os.read(0, 1), len(parallel._slots['files']))\n"
+                 "    return 0\n"
+                 "def slow(): time.sleep(20); return 0\n"
+                 "CASES = [(f.__name__, f) for f in (first, second, raises, leaves, killed, "
+                 "child)]\n"
+                 "if 'slow' in sys.argv:\n"
+                 "    CASES = [('a', slow), ('b', slow), ('c', first)]\n"
+                 "    sys.argv.remove('slow')\n"
+                 "failed, ran = parallel.suite(__file__, CASES,\n"
+                 "                             lambda some: sum(case() for _, case in some), "
+                 "'x')\n"
+                 "print(f'{failed} of {ran}')\n")
+    forked = [subprocess.run([sys.executable, forking, *options], capture_output=True, text=True,
+                             input="the suite's", env=dict(os.environ, OER_TEST_SLOTS=two))
+              for options in (["-j", "3"], ["-j", "3", "--case", "first", "--case", "second"],
+                              ["-j", "3", "--case", "none"])] if shared.FORKS else []
+    ended = open(ends, encoding="utf-8").read().split() if forked else []
+    # Checks by the batch, as the PDF suite does its own: five, two at a
+    # time, the fourth of them killing its process; and all here with -j 1.
+    batch = [subprocess.run([sys.executable, "-c", (
+        f"import os, signal, sys\nsys.path.insert(0, {HERE!r})\nimport parallel\n"
+        "def some(items):\n"
+        "    print(items, flush=True)\n"
+        "    if items == [3, 4]: os.kill(os.getpid(), signal.SIGKILL)\n"
+        "    return items.count(1)\n"
+        f"print(parallel.batches(some, [1, 2, 3, 4, 5], 2, {jobs}))\n")], capture_output=True,
+        text=True, stdin=subprocess.DEVNULL, env=dict(os.environ, OER_TEST_SLOTS=two)).stdout
+        for jobs in (3, 1)] if forked else []
+    # Each suite's list of the cases to start first, all of them its cases.
+    first_lists = {}
+    for name in sorted(name for name in os.listdir(HERE) if re.match(r"run-.*-tests\.py$", name)):
+        with open(os.path.join(HERE, name), encoding="utf-8") as fh:
+            text = fh.read()
+        found = re.search(r"^SLOW = ([{(].*?[})])$", text, re.M | re.S)
+        if found:
+            labels = ast.literal_eval(found[1])
+            first_lists[name] = [label for label in labels if f'("{label}",' not in text
+                                 and f'"{label}": build' not in text]
+    stopping, took = None, 99
+    if forked:
+        import signal
+        started = time.monotonic()
+        stopping = subprocess.Popen(
+            [sys.executable, script, forking, "slow", "-j", "2"], stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, stdin=subprocess.DEVNULL, start_new_session=True,
+            env=dict(os.environ, OER_TEST_SLOTS=two))
+        stopping.stdout.readline()
+        time.sleep(0.5)
+        os.killpg(stopping.pid, signal.SIGINT)
+        stopping_said, _ = stopping.communicate(timeout=30)
+        took = time.monotonic() - started
+
     # The PDF suite's books, with stand-ins for their builds.
     pdf_suite = load(os.path.join(HERE, "run-pdf-tests.py"), "pdf_suite")
     pdf_suite.parallel = shared
@@ -35402,6 +35477,35 @@ def check_shared_workers():
          and cases_lines[1:] == [f"  ok    case {number}" for number in range(6)]
          and "on the workers the run's suites share" in cases_lines[0]
          or fail(f"got: {cases_most} at once, {cases_failed} failed, {cases_lines}")),
+        ("a case run as a fork of its suite has the suite's state as it was, its lines and "
+         "its programs' in the list's order, no slot of its own and nothing to read, and "
+         "what it leaves for its end done, the suite's own once",
+         lambda: not shared.FORKS
+         or "  ok    first [1]\n  FAIL  second [2]\nTraceback" in forked[0].stdout
+         and "KeyError: 'lost'\nits own words\n" in forked[0].stdout
+         and "from a program\n  ok    child b'' 0\n5 of 6\n" in forked[0].stdout
+         and sorted(ended) == ["case", "suite", "suite", "suite"]
+         or fail(f"got: {forked[0].stdout + forked[0].stderr}, {ended}")),
+        ("one killed is said and counted with the rest, --case runs the cases it names, and a "
+         "name no case has stops the suite",
+         lambda: not shared.FORKS
+         or "  ERROR killed: stopped by signal 9\n" in forked[0].stdout
+         and "first [1]\n  FAIL  second [2]\n2 of 2\n" in forked[1].stdout
+         and forked[2].returncode == 1 and "no case is called 'none'" in forked[2].stderr
+         or fail(f"got: {[done.stdout + done.stderr for done in forked]}")),
+        ("checks done by the batch are done once each, their lines in order, and a batch "
+         "that's killed said by its place; and all in one with -j 1",
+         lambda: not shared.FORKS
+         or batch == ["[1, 2]\n[3, 4]\n  ERROR checks 3 to 4: stopped by signal 9\n[5]\n2\n",
+                      "[1, 2, 3, 4, 5]\n1\n"] or fail(repr(batch))),
+        ("each case a suite starts first is one of its cases",
+         lambda: len(first_lists) >= 9 and not any(first_lists.values())
+         or fail(repr(first_lists))),
+        ("Ctrl-C ends the forked cases that run, and none is started after it",
+         lambda: not shared.FORKS
+         or stopping.returncode not in (0, None) and took < 15
+         and "first [1]" not in stopping_said
+         or fail(f"got: {stopping.returncode} after {took:.1f} s, {stopping_said}")),
         ("the PDF suite's books are built no more than two at once, the longest first, each "
          "in its own folder, and one after another in their own order with -j 1",
          lambda: builds_most == 2
@@ -35735,10 +35839,9 @@ def check_filled_in_samples(folder=None):
 
 def check_run_all():
     """run-all.sh on stand-ins for the suites it lists, each saying when
-    it started and ended: side by side, the suites that do one thing at a
-    time in turn, in the list's order, beside the ones that take -j, on a
-    folder of slots one fewer than -j, the last added when the suites in
-    turn are done; each suite's lines under its own heading in the list's
+    it started and ended: side by side, every one from the start, on a
+    folder of -j slots, one of which a suite that does one thing at a time
+    holds to its end; each suite's lines under its own heading in the list's
     order, a letter a check, with a failed check's lines and one form of
     count under them, and every line with --verbose; -j handed to
     the suites that take it, every suite run though one fails, the
@@ -35770,7 +35873,6 @@ def check_run_all():
                 sharing.add(name)
     stand_in = ("import json, os, sys, time\n"
                 "name = os.path.basename(sys.argv[0])\n"
-                "start = time.monotonic()\n"
                 "def note(what):\n"
                 "    with open(os.environ['STAND_IN_LOG'], 'a') as fh:\n"
                 "        fh.write(json.dumps([name, what, time.time(), sys.argv[1:]]) + '\\n')\n"
@@ -35788,9 +35890,6 @@ def check_run_all():
                 "    print('another case')\n"
                 "    print('  ok    and went on')\n"
                 "print('\\n1 check(s) failed' if failing else '\\nall its checks passed')\n"
-                "if name == 'run-pdf-tests.py':\n"
-                "    while slots and len(os.listdir(slots)) < 3 and time.monotonic() < start + 20:\n"
-                "        time.sleep(0.05)\n"
                 "note('end %d' % len(os.listdir(slots)) if slots else 'end')\n"
                 "sys.exit(1 if failing else 0)\n")
     # The checks of what a utility writes, which run-all.sh runs from util/
@@ -35924,20 +36023,14 @@ def check_run_all():
          and sorted(name for name in names if name not in written) == here
          and [name for name in names if name in written] == list(written)
          and cases == sharing or fail(f"got: {names}, {sorted(cases)}, {sorted(sharing)}")),
-        ("side by side, every suite runs though one fails: the ones that do one thing at a "
-         "time in turn, in the list's order, beside the ones that take -j",
-         lambda: set(side_given) == set(names) and side_most["whole"] == 1
+        ("side by side, every suite runs though one fails, no more than -j at once of the "
+         "ones that do one thing at a time",
+         lambda: set(side_given) == set(names) and 1 < side_most["whole"] <= 3 < len(whole)
          and side_most["all"] > 1
-         and [name for name, what, _, _ in side_events
-              if what.startswith("start") and name not in cases] == whole
          and "Running the suites side by side, 3 thing(s) at a time" in side.stdout
          or fail(f"got: {sorted(set(names) ^ set(side_given))}, {side_most} at once")),
-        ("the suites that take -j share a folder of slots, one fewer than -j, and the last "
-         "is added when the suites in turn are done",
-         lambda: {what for name, what, _, _ in side_events
-                  if name in cases and what.startswith("start")} == {"start 2"}
-         and [what for name, what, _, _ in side_events if name == "run-pdf-tests.py"][-1]
-         == "end 3"
+        ("they share a folder of -j slots, and with -j 1 there's none",
+         lambda: {what for _, what, _, _ in side_events} == {"start 3", "end 3"}
          and not [what for name, what, _, _ in turn_events if what not in ("start", "end")]
          or fail(f"got: {[e[:2] for e in side_events if e[0] in cases]}")),
         ("under each suite's heading, in the list's order, are a letter for each check, a "
@@ -43070,11 +43163,16 @@ GROUPS = [
 ]
 
 
+# Started first, so that none is waited on alone at the end.
+SLOW = {"an unpacker, held to the processor time a program may use",
+        "no program or library reads a zip's member whole, only through bags.read_member"}
 
-def main():
+
+def run_cases(cases):
+    """The groups one after another, here: how many checks failed."""
     failed = 0
     streams = sys.stdout, sys.stderr
-    for label, group in GROUPS:
+    for label, group in cases:
         # A check that ran a program's main here left them its messages',
         # which take a line break in a line of this suite's for a name's.
         sys.stdout, sys.stderr = streams
@@ -43097,6 +43195,13 @@ def main():
             print(("  ok    " if passed else "  FAIL  ") + name)
             failed += not passed
     sys.stdout, sys.stderr = streams
+    return failed
+
+
+def main():
+    failed, _ = parallel.suite(__file__, GROUPS, run_cases,
+                               "Check the small functions, and what's written down twice.",
+                               first=SLOW)
     if failed:
         extra = undescribed()
         if extra:

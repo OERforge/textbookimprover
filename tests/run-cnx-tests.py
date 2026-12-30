@@ -76,6 +76,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
 from checkprint import RAISED, print, why  # noqa: A004,E402
 import laidout  # noqa: E402
+import parallel  # noqa: E402
 import sandboxsaid  # noqa: E402
 
 ONE_PIXEL = base64.b64decode(
@@ -1765,7 +1766,8 @@ url="#exercise/TEST_R2"/></para></problem></exercise></section>""")
         "token": "", "port": 0,
         "bank": dict({api + k: v for k, v in answers.items()},
                      **{picture: ONE_PIXEL.decode("latin-1")})}))
-    env = dict(os.environ, XDG_CACHE_HOME=os.path.join(work, "xdg"))
+    cache = laidout.cache_home(os.path.join(work, "xdg"))
+    env = dict(os.environ, XDG_CACHE_HOME=cache)
     env.pop("OPENSTAX_EXERCISES_TOKEN", None)
     sources = os.path.join(project, "src", "book")
 
@@ -5661,7 +5663,8 @@ def case_book_of_a_fetched_repository(work):
     commit = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
                             check=True).stdout.strip()
     server.repositories["/two.git"] = os.path.join(repo, ".git")
-    env = server.env(dict(os.environ, XDG_CACHE_HOME=os.path.join(work, "xdg")))
+    cache = laidout.cache_home(os.path.join(work, "xdg"))
+    env = server.env(dict(os.environ, XDG_CACHE_HOME=cache))
 
     def settings(folder, options):
         write(os.path.join(folder, "project.yaml"), f"""project:
@@ -5818,6 +5821,8 @@ def case_only_book(work):
 <para id="p1">A shop opens.</para>""", cls="introduction")
         return top
 
+    cache = laidout.cache_home(os.path.join(work, "xdg"))
+
     def run(top, options, *arguments):
         """A run with those options named: (its exit status, what it said),
         and what packing would warn of."""
@@ -5832,7 +5837,7 @@ def case_only_book(work):
         done = subprocess.run(
             ["python3", os.path.join(BIN, "convert.py"), "-d", top, "--no-sandbox",
              "--quick", "--quiet", *arguments], capture_output=True, text=True,
-            env=dict(os.environ, XDG_CACHE_HOME=os.path.join(work, "xdg")),
+            env=dict(os.environ, XDG_CACHE_HOME=cache),
             stdin=subprocess.DEVNULL)
         packed = [] if oerconfig.from_problems(source, "from") else archives.unpacked_warnings(
             os.path.realpath(top), {"parts": {"book": {"kind": "book", "from": source}}},
@@ -5946,16 +5951,17 @@ CASES = [
 ]
 
 
-def main():
-    try:
-        import lxml  # noqa: F401
-    except ImportError:
-        print("skip  unpack-cnx.py needs lxml")
-        return 0
+# Started first, so that none is waited on alone at the end.
+SLOW = {"one book of a repository of several, fetched by its address",
+        "a repository's only book, named or not"}
+
+
+def run_cases(cases):
+    """The cases one after another, here: how many checks failed."""
     work = tempfile.mkdtemp(prefix="cnx-tests-")
     failed = 0
     try:
-        for label, case in CASES:
+        for label, case in cases:
             print(f"\n{label}")
             try:
                 checks = case(os.path.join(work, label.replace(" ", "-")))
@@ -5972,6 +5978,18 @@ def main():
                 failed += not ok
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    return failed
+
+
+def main():
+    try:
+        import lxml  # noqa: F401
+    except ImportError:
+        print("skip  unpack-cnx.py needs lxml")
+        return 0
+    failed, _ = parallel.suite(__file__, CASES, run_cases,
+                               "Check unpack-cnx.py on books written in CNXML.",
+                               first=SLOW)
     print(f"\n{failed} check(s) failed" if failed
           else "\nall CNX checks passed")
     return 1 if failed else 0

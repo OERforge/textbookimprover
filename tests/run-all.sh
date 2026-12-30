@@ -19,13 +19,12 @@
 # because knowing everything that broke is more useful than knowing the
 # first thing that broke.
 #
-# -j is how many things run at once in the whole run. The suites that do
-# one thing at a time run in turn, in the order below, as one of the
-# run's workers. Beside them, from the start, run the suites whose cases
-# can run side by side (convert, EPUB, LaTeX, decks) and the PDF suite,
-# which builds its books so: a case or a book holds one of the other
-# workers while it runs (tests/parallel.py), and of them all once the
-# suites run in turn are done. Each suite's output is printed in the
+# -j is how many things run at once in the whole run. Every suite is
+# started at once, and what each does holds one of the run's workers
+# while it runs (tests/parallel.py): a case of a suite whose cases run
+# side by side (unit, unpack, slides, CNX, archive, convert, EPUB, LaTeX,
+# decks), a book the PDF suite builds, or the whole of any other suite,
+# which does one thing at a time. Each suite's output is printed in the
 # order below, the suite being waited for as it comes. With -j 1 every
 # suite runs in turn, each printing as it goes.
 #
@@ -232,8 +231,7 @@ trap 'exit 130' INT TERM
 # The suites, in the order their output is printed, and how each runs
 # side by side with the rest: "cases" for one that takes -j and has each
 # of its cases or builds hold one of the run's workers, "whole" for one
-# that does one thing at a time, which run in turn, in this order, as
-# one worker.
+# that does one thing at a time, and holds one from its start to its end.
 names=()
 kinds=()
 suite () { names+=("$1"); kinds+=("${2:-whole}"); }
@@ -251,14 +249,14 @@ suite man-pages.py
 suite run-spelling-tests.py
 suite run-config-tests.py
 suite run-roundtrip-test.py
-suite run-unit-tests.py
+suite run-unit-tests.py cases
 suite run-census-tests.py
 suite run-check-tests.py
 suite run-headers-tests.py
-suite run-unpack-tests.py
-suite run-slides-tests.py
+suite run-unpack-tests.py cases
+suite run-slides-tests.py cases
 suite run-site-tests.py
-suite run-cnx-tests.py
+suite run-cnx-tests.py cases
 suite run-mathjax-tests.py
 
 # These convert real documents, so they need Pandoc. Skipping is
@@ -275,7 +273,7 @@ elif [ "$(printf '%s\n3.9\n' \
 else
   suite run-filter-tests.py
   suite run-split-tests.py
-  suite run-archive-tests.py
+  suite run-archive-tests.py cases
   suite run-audit-tests.py
   suite run-convert-tests.py cases
   suite run-epub-tests.py cases
@@ -372,14 +370,12 @@ if [ "$jobs" -eq 1 ]; then
     account "${names[$i]}" "${PIPESTATUS[0]}" "$outs/output"
   done
 else
-  # Side by side, on one count of workers. The suites that take -j share
-  # a folder of files, one a worker, which each case or build holds a
-  # lock on while it runs (parallel.py): one fewer than -j, since the
-  # suites run in turn are a worker too, whose file is added when they're
-  # done.
+  # Side by side, on one count of workers. The suites share a folder of
+  # files, one a worker, which each case, each build, and each suite that
+  # does one thing at a time holds a lock on while it runs (parallel.py).
   mkdir "$outs/slots"
   i=1
-  while [ "$i" -lt "$jobs" ]; do
+  while [ "$i" -le "$jobs" ]; do
     : > "$outs/slots/$i"
     i=$((i + 1))
   done
@@ -390,34 +386,19 @@ else
   # though this script isn't waiting on it, writes to a file of its own,
   # and leaves its exit status beside it when it ends.
   start () {
-    command_of "${names[$1]}" "${kinds[$1]}" "$here/parallel.py"
+    if [ "${kinds[$1]}" = whole ]; then
+      command_of "${names[$1]}" whole "$here/parallel.py" --slot
+    else
+      command_of "${names[$1]}" cases "$here/parallel.py"
+    fi
     run_command "${names[$1]}" > "$outs/$1.output" 2>&1
     # Said to no one once the run is stopped and its folder gone.
     { echo "$?" > "$outs/$1.status"; } 2>/dev/null
   }
   running=()
   for i in "${!names[@]}"; do
-    if [ "${kinds[$i]}" = cases ]; then
-      start "$i" &
-      running[$i]="$!"
-    fi
-  done
-  (
-    for i in "${!names[@]}"; do
-      if [ "${kinds[$i]}" = whole ]; then
-        # Stopped: this script gone, and its folder with it, or the
-        # suite ended by Ctrl-C, which this loop doesn't take.
-        [ -d "$outs/slots" ] || exit
-        start "$i"
-        [ "$(cat "$outs/$i.status" 2>/dev/null)" != 130 ] || exit
-      fi
-    done
-    [ ! -d "$outs/slots" ] || : > "$outs/slots/0"
-  ) &
-  for i in "${!names[@]}"; do
-    if [ "${kinds[$i]}" = whole ]; then
-      running[$i]="$!"
-    fi
+    start "$i" &
+    running[$i]="$!"
   done
   # Printed in the list's order: what the suite being waited for has
   # written so far, as it comes, and the rest of it once it ends.

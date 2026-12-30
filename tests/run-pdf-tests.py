@@ -8633,6 +8633,23 @@ def build_books(work, jobs=1):
     return {suffix: one(suffix) for suffix in BUILDS}
 
 
+# How many of the checks one process does, where they're done side by side.
+TOGETHER = 20
+
+
+def run_checks(items):
+    """The checks one after another, here: how many failed."""
+    failed = 0
+    for name, predicate in items:
+        try:
+            passed = predicate()
+        except RAISED as exc:
+            passed, name = False, f"{name}  ({why(exc)})"
+        print(("  ok    " if passed else "  FAIL  ") + name)
+        failed += not passed
+    return failed
+
+
 def checks(work, built):
     reader, source, rows, log, placements = built[""]
     ua1_path, ua1_said, ua1_rows = built["-ua1"]
@@ -9735,21 +9752,15 @@ def main():
         except RAISED as exc:
             print(f"  ERROR building the book: {why(exc)}")
             return 1
-        # The checks read the PDFs here, in this process, about a minute
-        # of it: one of the run's workers too.
+        # The checks read the PDFs, over a minute of it, in processes
+        # forked from this one, a few checks to each, or here.
         with parallel.slot():
             try:
                 items = checks(work, built)
             except RAISED as exc:
                 print(f"  ERROR building the book: {why(exc)}")
                 return 1
-            for name, predicate in items:
-                try:
-                    passed = predicate()
-                except RAISED as exc:
-                    passed, name = False, f"{name}  ({why(exc)})"
-                print(("  ok    " if passed else "  FAIL  ") + name)
-                failed += not passed
+        failed = parallel.batches(run_checks, items, TOGETHER, arguments.jobs)
     finally:
         # Each book's folder (BOOK_FOLDERS).
         folders = [work + suffix for suffix in BOOK_FOLDERS]

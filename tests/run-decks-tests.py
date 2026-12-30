@@ -7042,7 +7042,7 @@ def main():
             repr(c) for c in chosen if c not in {label for label, _ in CASES}))
     if arguments.jobs > 1 and len(cases) > 1:
         failed = parallel.run(os.path.abspath(__file__), CASES, chosen,
-                              arguments.jobs, first=SLOW)
+                              arguments.jobs, first=SLOW, one=run_cases)
     else:
         failed = run_cases(cases)
     print(f"\n{failed} check(s) failed across {len(cases)} case(s)"

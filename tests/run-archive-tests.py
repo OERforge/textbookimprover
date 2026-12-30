@@ -58,6 +58,7 @@ import buildrecord  # noqa: E402
 import crate  # noqa: E402
 
 from checkprint import RAISED, print, why  # noqa: A004,E402
+import parallel  # noqa: E402
 
 EPOCH = "1764000000"          # 2025-11-24, a moment the suite's packing is dated by
 SKIPS = []
@@ -4940,11 +4941,20 @@ CASES = [
 ]
 
 
-def main():
+# Started first, so that none is waited on alone at the end.
+SLOW = {"a PDF's page replicated",
+        "replication's trust",
+        "replicate",
+        "import",
+        "outputs"}
+
+
+def run_cases(cases):
+    """The cases one after another, here: how many checks failed."""
     work = tempfile.mkdtemp(prefix="archive-tests-")
-    failed = skipped = 0
+    failed = 0
     try:
-        for label, case in CASES:
+        for label, case in cases:
             print(f"\n{label}")
             try:
                 checks = case(os.path.join(work, label.replace(" ", "-")))
@@ -4962,14 +4972,19 @@ def main():
                     ok, name = False, f"{name}  ({why(exc)})"
                 if ok is None and len(SKIPS) > before:
                     print(f"  skip  {SKIPS[-1]}")
-                    skipped += 1
                     continue
                 print(("  ok    " if ok else "  FAIL  ") + name)
                 failed += not ok
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    print(f"\n{failed} check(s) failed" if failed else "\nall archive checks passed"
-          + (f" ({skipped} skipped)" if skipped else ""))
+    return failed
+
+
+def main():
+    failed, _ = parallel.suite(__file__, CASES, run_cases,
+                               "Check a project's archives: packed, extracted, and built.",
+                               first=SLOW)
+    print(f"\n{failed} check(s) failed" if failed else "\nall archive checks passed")
     return 1 if failed else 0
 
 

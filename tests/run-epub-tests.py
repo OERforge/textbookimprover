@@ -1359,7 +1359,8 @@ def main():
         return min(run_cases([CASES[arguments.case_index]], arguments.keep), parallel.MOST)
     if arguments.jobs > 1:
         failed = parallel.run(os.path.abspath(__file__), CASES, (), arguments.jobs,
-                              extra=["--keep"] if arguments.keep else [])
+                              extra=["--keep"] if arguments.keep else [],
+                              one=lambda some: run_cases(some, arguments.keep))
     else:
         failed = run_cases(CASES, arguments.keep)
     print(f"\n{failed} check(s) failed across {len(CASES)} case(s)"

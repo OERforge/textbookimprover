@@ -85,6 +85,7 @@ sys.path.insert(0, HERE)
 import deckrun  # noqa: E402
 from checkprint import RAISED, print  # noqa: A004,E402
 import laidout  # noqa: E402
+import parallel  # noqa: E402
 import players  # noqa: E402
 import pptxcheck  # noqa: E402
 import pptxfonts  # noqa: E402
@@ -8648,14 +8649,20 @@ CASES = [("reading a deck", case_parse), ("the checks", case_check),
           case_deck_loops)]
 
 
-def main():
-    failures = total = 0
-    for label, case in CASES:
+# Started first, so that none is waited on alone at the end.
+SLOW = {"decks in other formats",
+        "a deck's thousands of shapes, copies, slides, pictures, and fonts",
+        "the round trip"}
+
+
+def run_cases(cases):
+    """The cases one after another, here: how many checks failed."""
+    failures = 0
+    for label, case in cases:
         print(label)
         work = tempfile.mkdtemp(prefix="slides-test-")
         try:
             for name, ok, detail in case(work):
-                total += 1
                 if ok:
                     print("  ok    %s" % name)
                 else:
@@ -8665,16 +8672,18 @@ def main():
                         print("          %s" % str(detail)[:400])
         except RAISED as exc:                 # a case that breaks is a failure, not a stop
             failures += 1
-            total += 1
             print("  ERROR %s: %s: %s" % (label, type(exc).__name__, exc))
         finally:
             shutil.rmtree(work, ignore_errors=True)
-    print("")
-    if failures:
-        print("%d of %d slides checks failed." % (failures, total), file=sys.stderr)
-        return 1
-    print("all %d slides checks passed" % total)
-    return 0
+    return failures
+
+
+def main():
+    failed, _ = parallel.suite(__file__, CASES, run_cases,
+                               "Check PowerPoint decks read, checked, remediated, and converted.",
+                               first=SLOW)
+    print(f"\n{failed} check(s) failed" if failed else "\nall slides checks passed")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

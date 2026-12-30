@@ -22116,7 +22116,10 @@ CASES = [
 
 
 # The longest cases, started first when they run side by side.
-SLOW = {"where the book is named", "an HTML source", "two files, one page",
+SLOW = {"a builder run by hand builds in the sandbox too",
+        "the PDF's contents after the title page and verso, as the template writes its own",
+        "a title page and a verso", "what the run builds that can run, refused or stripped",
+        "the colophon's review counts", "where the book is named", "an HTML source", "two files, one page",
         "a page's title heading, and the title page", "a Common Cartridge",
         "roles, numbering, and a contents page", "a run converts in a sandbox",
         "what a run shows inside its sandbox",
@@ -22184,7 +22187,7 @@ def main():
             repr(c) for c in chosen if c not in {label for label, _ in CASES}))
     if arguments.jobs > 1 and len(cases) > 1:
         failed = parallel.run(os.path.abspath(__file__), CASES, chosen,
-                              arguments.jobs, first=SLOW)
+                              arguments.jobs, first=SLOW, one=run_cases)
     else:
         failed = run_cases(cases)
     print(f"\n{failed} check(s) failed across {len(cases)} case(s)"

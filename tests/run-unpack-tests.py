@@ -52,6 +52,7 @@ BIN = os.path.join(ROOT, "bin")
 sys.path.insert(0, HERE)
 from checkprint import RAISED, print, why  # noqa: A004,E402
 import laidout  # noqa: E402
+import parallel  # noqa: E402
 import sandboxsaid  # noqa: E402
 
 # The project an unpacker made of a folder: where its pages, its report,
@@ -2492,11 +2493,17 @@ CASES = [
 ]
 
 
-def main():
+# Started first, so that none is waited on alone at the end.
+SLOW = {"an unpacker stopped halfway",
+        "a part's options or commit changed since it was unpacked"}
+
+
+def run_cases(cases):
+    """The cases one after another, here: how many checks failed."""
     work = tempfile.mkdtemp(prefix="unpack-tests-")
     failed = 0
     try:
-        for label, case in CASES:
+        for label, case in cases:
             print(f"\n{label}")
             try:
                 checks = case(os.path.join(work, label.replace(" ", "-")))
@@ -2513,6 +2520,13 @@ def main():
                 failed += not ok
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    return failed
+
+
+def main():
+    failed, _ = parallel.suite(__file__, CASES, run_cases,
+                               "Check the EPUB and Jekyll unpackers, and an unpacked book converted.",
+                               first=SLOW)
     print(f"\n{failed} check(s) failed" if failed
           else "\nall unpack checks passed")
     return 1 if failed else 0

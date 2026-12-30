@@ -12023,7 +12023,8 @@ def main():
     if arguments.jobs > 1 and len(cases) > 1:
         failed += parallel.run(os.path.abspath(__file__), CASES,
                                {label for label, _ in cases}, arguments.jobs,
-                               extra=["--keep"] if arguments.keep else [], first=SLOW)
+                               extra=["--keep"] if arguments.keep else [], first=SLOW,
+                               one=lambda some: run_cases(some, arguments.keep))
     else:
         failed += run_cases(cases, arguments.keep)
     print(f"\n{failed} check(s) failed across {len(cases)} case(s)"
