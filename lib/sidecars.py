@@ -34,6 +34,14 @@ import stat
 import unicodedata
 import projectpaths
 
+# The longest cell a CSV is read with: csv's own limit, 131,072 characters,
+# ended a run with an error at a page whose picture is in its own markup (a
+# data: address, 100 KB of a picture and up) and has no alt text, since a
+# picture's row is named by its address. A page is no larger than this
+# (limits.DEFAULT_DOCUMENT_SIZE), and a file's rows are read into memory all
+# the same.
+csv.field_size_limit(2 ** 28)
+
 # Accepted spellings of the decorative marker, matched case-insensitively
 # after trimming. figures-and-tables.lua's DECORATIVE_MARKERS is the same
 # list; tests/run-unit-tests.py holds the two together.

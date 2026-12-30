@@ -6673,6 +6673,9 @@ def media_gate(base, stems, media_rows, report_path, namings=((True, False),)):
                     problems.append(f"UNRESOLVED: {row.split(',')[0]} could "
                                     "not be identified.")
     if not problems:
+        # Nor does an earlier run's report of what's been put right since stay.
+        if os.path.exists(report_path):
+            os.remove(report_path)
         return
     say("")
     say("===================================================")

@@ -17979,6 +17979,84 @@ LONG_GENERATED = ("A picture containing text, outdoor, grass, sky, tree, buildin
                   "standing, road, street, sign, car, white Description automatically generated")
 
 
+def case_missing_picture(work):
+    """A picture that isn't there stops the run, and media-unresolved.csv
+    names it. The report stayed once the picture was put there, saying what
+    was no longer so."""
+    os.makedirs(work, exist_ok=True)
+    with open(place(work, "a.md"), "w", encoding="utf-8") as fh:
+        fh.write("# A\n\n![A blue square](blue.png)\n")
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: Pictures\n  identifier: org.example.pictures\n")
+
+    def run():
+        done = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
+                       cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return done.returncode, read(work, "media-unresolved.csv") \
+            if exists(work, "media-unresolved.csv") else "", exists(work, "html", "a.html")
+    without = run()
+    solid_png(place(work, "blue.png"))
+    return [
+        ("the run stops, with the picture named and no page written",
+         lambda: without[0] != 0 and "blue.png,a.json,,referenced but not on disk" in without[1]
+         and not without[2] or fail(repr(without))),
+        ("and once it's there, the page is written, and nothing says it isn't",
+         lambda: run() == (0, "", True)),
+    ]
+
+
+def case_picture_in_page(work):
+    """A picture of 90 KB held in a page's own markup (a data: address), with
+    no alt text. A report's row names a picture by its address, here as long
+    as the picture, and Python's csv reads no cell of more than 131,072
+    characters unless it's told to, so the run ended with an error at its own
+    report, and the page's one fault went unsaid."""
+    import zlib
+    os.makedirs(work, exist_ok=True)
+    picture = place(work, "noise.png")
+    solid_png(picture, 1, 1)
+    # The same picture, larger by a chunk of a kind no reader knows.
+    with open(picture, "rb") as fh:
+        data = fh.read()
+    os.remove(picture)
+    chunk = b"noSe" + bytes(range(256)) * 400
+    data = data[:33] + len(chunk[4:]).to_bytes(4, "big") + chunk \
+        + zlib.crc32(chunk).to_bytes(4, "big") + data[33:]
+    address = "data:image/png;base64," + base64.b64encode(data).decode()
+    with open(place(work, "a.html"), "w", encoding="utf-8") as fh:
+        fh.write('<!DOCTYPE html>\n<html lang="en"><head><title>A</title></head>\n'
+                 f'<body><h1>A</h1><p>Here: <img src="{address}"></p></body></html>\n')
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: Pictures\n  identifier: org.example.pictures\n")
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n  copy:\n    format: source\n")
+
+    def run():
+        return started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
+                       cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    first, rows = run(), []
+    if exists(work, "image-alt-missing.csv"):
+        limit = csv.field_size_limit(2 ** 24)
+        with open(place(work, "image-alt-missing.csv"), encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.reader(fh))
+        csv.field_size_limit(limit)
+        with open(place(work, "image-alt.csv"), "w", encoding="utf-8", newline="") as fh:
+            csv.writer(fh).writerows([rows[0], [address, "A gray dot", *rows[1][2:]]])
+    second = run()
+    return [
+        ("the run ends well, and its report has the picture's row, by its address",
+         lambda: first.returncode == 0 and len(address) > 131072
+         and [row[0] for row in rows] == ["Image", address] or fail(first.stderr[-600:])),
+        ("a message names it by the start of its address and how long that is",
+         lambda: f"... ({len(address)} characters)" in first.stdout + first.stderr
+         and max(map(len, (first.stdout + first.stderr).split("\n"))) < 2000),
+        ("and the description a person gives it is on the page and in the copy",
+         lambda: second.returncode == 0 and not exists(work, "image-alt-missing.csv")
+         and 'alt="A gray dot"' in read(work, "html", "a.html")
+         and 'alt="A gray dot"' in read(work, "copy", "a.html") or fail(second.stderr[-600:])),
+    ]
+
+
 def case_alt_text(work):
     """A book's alt text judged by the rules a deck's pictures are judged
     by (lib/alttext.py), images.alt_placeholders among them, each that
@@ -22337,6 +22415,8 @@ CASES = [
     ("a report's quotation cut between characters", case_cut_characters),
     ("highlighted code's colors in a page, an EPUB, and a Word file", case_highlighting),
     ("a report's and a sidecar's cells a spreadsheet would take for formulas", case_formula_cells),
+    ("a picture that isn't there, and then is", case_missing_picture),
+    ("a large picture in a page's own markup", case_picture_in_page),
     ("alt text that says nothing, in a book", case_alt_text),
     ("alt text that is a credit, or another image's, in a book", case_alt_shared),
     ("a hand-written page", case_hand_written),

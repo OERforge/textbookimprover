@@ -760,6 +760,14 @@ local function qualify_media(src)
   return src
 end
 
+-- A picture's address as a message names it: one the picture is in itself
+-- (a data: address) is as long as the picture, and its start says as much.
+local function named(src)
+  local length = char_len(src)
+  if length <= 200 then return src end
+  return ('%s... (%d characters)'):format(head_chars(src, 100), length)
+end
+
 -- First non-empty cell, so a row in the report identifies its table
 -- without the reader having to count tables on the page.
 local function table_excerpt(tbl)
@@ -1337,7 +1345,7 @@ function Image(img)
       local length = char_len(replacement)
       if length > ALT_MAX_CHARS then
         warn(('alt text from %s is %d characters (limit %d): %s')
-          :format(ALT_NAME, length, ALT_MAX_CHARS, img.src))
+          :format(ALT_NAME, length, ALT_MAX_CHARS, named(img.src)))
       end
     end
     -- Decided, so not judged again, but still alt text another image's
@@ -1371,7 +1379,7 @@ function Image(img)
     alt = unspell(alt)
     img.caption = pandoc.Inlines({ pandoc.Str(alt) })
     warn('equation image -- alt text was MathSpeak, letters rejoined: '
-      .. img.src)
+      .. named(img.src))
     -- Whatever the source: a Word equation, TeX math in LaTeX or
     -- Markdown, and MathML in an HTML page all become MathML.
     warn('  consider re-authoring this as a real equation in the source (a '
@@ -1380,7 +1388,7 @@ function Image(img)
 
   if alt == '' then
     record_alt(img.src, 'missing', '')
-    warn_unreported('image has no alt text: ' .. img.src)
+    warn_unreported('image has no alt text: ' .. named(img.src))
   else
     append_row(ALT_SEEN_FILE, { qualify_media(img.src), source_stem(), alt, img.src })
     local length = char_len(alt)
@@ -1389,7 +1397,7 @@ function Image(img)
       if is_equation then reason = reason .. '; equation image' end
       record_alt(img.src, reason, alt)
       warn_unreported(('alt text is %d characters (limit %d): %s')
-        :format(length, ALT_MAX_CHARS, img.src))
+        :format(length, ALT_MAX_CHARS, named(img.src)))
     end
   end
 
