@@ -15350,6 +15350,46 @@ def case_turned_pictures(work):
     ]
 
 
+def case_html_table_spans(work):
+    """A table cell's span in an HTML page is read as a browser shows it:
+    one cell of a million columns, and a row of forty cells of a thousand
+    each, took a run minutes and now take what any page takes, the run
+    saying how many spans it read so, and the page it writes has the
+    spans a browser would have shown."""
+    import importlib.util
+    if not (importlib.util.find_spec("html5lib") or importlib.util.find_spec("lxml")):
+        return [("skip: HTML sources need html5lib or lxml", lambda: True)]
+    os.makedirs(work)
+    with open(place(work, "a.html"), "w", encoding="utf-8") as fh:
+        fh.write('<html lang="en"><head><title>A</title></head><body><h1>A</h1><table><tr>'
+                 '<td colspan="1000000">wide</td></tr><tr><td>one</td><td colspan="2">two</td>'
+                 '</tr></table><table><tr>' + '<td colspan="0x3E8">w</td>' * 40
+                 + '</tr></table></body></html>')
+    with open(place(work, "conversion.yaml"), "w") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+    with open(place(work, "project.yaml"), "w") as fh:
+        fh.write("project:\n  identifier: org.example.spans\n  title: Spans\n")
+    began = time.time()
+    done = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
+                   cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    took = time.time() - began
+    page = read(work, "html", "a.html") if exists(work, "html", "a.html") else ""
+    spans = sorted(int(span) for span in re.findall(r'colspan="(\d+)"', page))
+    return [
+        ("the run ends well, in a time a page takes, and says how many spans it read as a "
+         "browser shows them, with the bounds",
+         lambda: done.returncode == 0 and took < 120
+         and "NOTE: a.html: 41 span(s) of a table's cells are read as a browser shows them, "
+         "1000 columns and 65534 rows at most for a cell and 1000 columns for a row's cells "
+         "together" in done.stderr or fail(f"{took:.0f} s: " + done.stderr[-600:])),
+        ("the page has the wide cell across its table's three columns, the span of two as it "
+         "was, and all forty cells of the second table, the columns nothing stands in dropped "
+         "as any table's are",
+         lambda: spans == [2, 3] and "wide" in page and len(re.findall(r">\s*w\s*<", page)) == 40
+         or fail(repr((spans[-6:], len(re.findall(r">\s*w\s*<", page)))))),
+    ]
+
+
 def case_html_images(work):
     """An HTML source's decorative images stay decorative: an empty alt,
     or Canvas's role="presentation" with none. An image with no alt is
@@ -22255,6 +22295,7 @@ CASES = [
     ("a variant's language", case_variant_languages),
     ("lists in quotations through Word", case_quoted_lists),
     ("ids with spaces in HTML sources", case_html_ids),
+    ("a table cell's spans in an HTML page, as a browser shows them", case_html_table_spans),
     ("decorative images and frame sizes in HTML sources", case_html_images),
     ("a picture an HTML source frames in an SVG", case_html_svg_pictures),
     ("attributes in a namespace", case_namespaces),

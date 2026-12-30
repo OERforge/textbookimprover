@@ -5644,6 +5644,17 @@ def display_style_said(targets):
             "their pages set them, which Pandoc's reader drops" + by + ".")
 
 
+def spans_said(name, held):
+    """Say that a page's table cells had spans a browser wouldn't show,
+    which the copy that's read holds (htmlrepair.spans_held): held is
+    what the repair gave, how many it wrote again."""
+    if held and held[0]:
+        say(f"NOTE: {name}: {held[0]} span(s) of a table's cells are read as a browser shows "
+            f"them, {htmlrepair.MOST_COLSPAN} columns and {htmlrepair.MOST_ROWSPAN} rows at "
+            f"most for a cell and {htmlrepair.MOST_ROW} columns for a row's cells together, "
+            "and not as they're written. The page itself isn't changed.")
+
+
 # The ids the book's HTML pages link to, one page's or another's, which an
 # element the reader drops keeps (htmlrepair.repaired); and, by a page's
 # name, those of its ids that other pages link to, which its notes keep.
@@ -5677,8 +5688,10 @@ def read_html_to_json(base, docs, env, work):
         # keeps them; see lib/htmlrepair.py -- run from the book's
         # directory, so the paths the page names are still the files'.
         repaired = os.path.join(repaired_dir, name)
+        held = []
         moved = htmlrepair.repaired_copy(P(base).source(name), repaired, HTML_LINKED,
-                                         HTML_LINKED_PAGES.get(name, ()))
+                                         HTML_LINKED_PAGES.get(name, ()), held)
+        spans_said(name, held)
         if moved and TRACE:
             say(f"# {name}: {moved} id(s) moved onto anchors the reader "
                 "keeps")
@@ -6060,8 +6073,10 @@ def read_variant(base, stem, path, work, env):
         portable_media_paths(out, base, name)
     elif name.endswith(".html"):
         repaired = os.path.join(out_dir, name)
+        held = []
         htmlrepair.repaired_copy(path, repaired, HTML_LINKED,
-                                 HTML_LINKED_PAGES.get(stem + ".html", ()))
+                                 HTML_LINKED_PAGES.get(stem + ".html", ()), held)
+        spans_said(name, held)
         DISPLAY_STYLE_VARIANTS[path] = display_style_marked(repaired)
         run([*pandocrun.PANDOC, "-f", "html+raw_html+epub_html_exts", "-t", "json",
              repaired, "-o", out, "--lua-filter=" + HTML_RAW_FILTER,

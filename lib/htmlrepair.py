@@ -204,13 +204,18 @@ def alphabets_said(markup):
     return (b"".join(pieces) + data[last:]).decode("utf-8")
 
 
-def repaired(markup, linked=(), elsewhere=()):
+def repaired(markup, linked=(), elsewhere=(), held=None):
     """(markup, count): the page with every id the reader would lose moved
     onto an empty span (or, for a list, a div before it). linked: the ids
     the book's other pages link to, for an element whose own goes unless a
     link names it (DROPPED_BLOCKS, DROPPED_INLINES); elsewhere: those of
-    them that are this page's (linked_pages), for a note's."""
+    them that are this page's (linked_pages), for a note's. A table
+    cell's spans are held to what a browser shows first (spans_held), and
+    held, a list, is given how many were written again."""
     count = 0
+    markup, spans = spans_held(markup)
+    if held is not None:
+        held.append(spans)
     markup = alphabets_said(markup)
     markup, keep = epubtypes.kept(markup, elsewhere)
     named = linked_ids(markup).union(linked)
@@ -590,10 +595,218 @@ def empty_headers_back(markup):
     return _EMPTY_HEADER.sub(cell, markup), count
 
 
-def repaired_copy(source, destination, linked=(), elsewhere=()):
-    """Write the repaired page to destination; returns how many ids moved."""
+# The most columns and rows a cell spans, as a browser reads colspan and
+# rowspan (HTML clamps them so), and the most columns the cells of one
+# row span together. Pandoc reads a span as the number written: one cell
+# with colspan="1000000", in a page of 300 bytes, is a table of a
+# million columns, and a run on it took over two minutes (measured,
+# 2026-12-30). It reads more than a browser does, too: 0x10 is sixteen
+# to it, (13) thirteen, and a number past 2^64 what's left of it.
+MOST_COLSPAN = 1000
+MOST_ROWSPAN = 65534
+MOST_ROW = 1000
+
+_SPACE = "\t\n\f\r "
+_SPAN_SAID = re.compile(r"(?<!data-)(?:col|row)span", re.I)
+_CELL_AT = re.compile(r"<(?:td|th)(?=[\t\n\f\r />]|\Z)", re.I)
+# One attribute of a start tag, or the tag's end, as HTML's tokenizer
+# reads them: a name runs to white space, "/", ">", or "=", and a value
+# with no quotes to white space or ">", a quotation mark in either being
+# one more character of it.
+_ATTRIBUTE_AT = re.compile(
+    r"[\t\n\f\r /]*(?:(?P<end>>)|(?P<name>[^\t\n\f\r />][^\t\n\f\r />=]*)[\t\n\f\r ]*"
+    r"(?:=[\t\n\f\r ]*(?:\"(?P<double>[^\"]*)(?:\"|\Z)|'(?P<single>[^']*)(?:'|\Z)"
+    r"|(?P<bare>[^\t\n\f\r >]*)))?)")
+_AS_WRITTEN = re.compile(r"[\t\n\f\r ]*([0-9]+)[\t\n\f\r ]*\Z")
+_AS_BROWSER = re.compile(r"[\t\n\f\r ]*\+?([0-9]+)")
+# What a strict reading of a page is made of, for where a row begins: a
+# comment as HTML ends one, a CDATA section, a declaration or a
+# processing instruction, and a tag's name.
+_PIECE = re.compile(r"<!--(?:-?>|.*?(?:--!?>|\Z))|<!\[CDATA\[.*?(?:\]\]>|\Z)|<[!?][^>]*(?:>|\Z)"
+                    r"|<(/?)([A-Za-z][^\t\n\f\r />]*)", re.S)
+# Elements Pandoc reads to their end tag as one thing, so that a <tr>
+# inside one begins no row of the table around it (tried with each
+# element's name, 2026-12-30), and those whose contents aren't markup.
+_HOLDS_ROWS = frozenset(("aside", "blockquote", "body", "div", "figure", "head", "header",
+                         "html", "pre", "script", "section", "ol", "ul", "style", "textarea",
+                         "math"))
+_NOT_MARKUP = {name: re.compile(r"</%s(?=[\t\n\f\r />]|\Z)" % name, re.I)
+               for name in ("script", "style", "textarea")}
+
+
+class _Tangled(Exception):
+    """A page whose "<td"s stand inside one another's tags, so that reading
+    each as a cell would read the page many times over (_spans_once)."""
+
+
+def _attributes(markup, at):
+    """The attributes of the start tag whose name ends at at, each (name,
+    where its value begins, where it ends, the value), a value with no
+    "=" being None; and where the tag ends."""
+    found = []
+    while True:
+        one = _ATTRIBUTE_AT.match(markup, at)
+        if not one or one.end() == at:
+            return found, at
+        at = one.end()
+        if one.group("end"):
+            return found, at
+        for kind in ("double", "single", "bare"):
+            if one.group(kind) is not None:
+                found.append((one.group("name"), one.start(kind), one.end(kind),
+                              one.group(kind)))
+                break
+        else:
+            found.append((one.group("name"), at, at, None))
+
+
+def _span_read(value, most, least):
+    """A span as a browser reads it, from least to most: the digits a
+    value begins with, after white space and a plus sign, and 1 where
+    there are none. None for a value with no digit in it, which no
+    reader takes for a number, and which is left as it is."""
+    meant = html.unescape(value)
+    if not re.search("[0-9]", value + meant):
+        return None
+    digits = _AS_BROWSER.match(meant)
+    if not digits:
+        return 1
+    number = digits.group(1).lstrip("0")
+    return max(least, most if len(number) > 6 else min(most, int(number or "0")))
+
+
+def _row_starts(markup):
+    """Where each row of a table certainly begins, for spans_held: the
+    <tr> tags that stand in no comment, CDATA section, declaration, or
+    other tag, and in no element opened since their table's own tag that
+    Pandoc reads to its end as one thing (_HOLDS_ROWS), an end tag
+    closing only what its own name opened. Each is (where, how deep its
+    table is), with (where, None) where a table ends. A <tr> this passes
+    over costs a row nothing but room in the count of the row before."""
+    starts, tables, opened, at = [], [], {}, 0
+    while True:
+        piece = _PIECE.search(markup, at)
+        if not piece:
+            return starts
+        at = piece.end()
+        if piece.group(2) is None:
+            continue
+        closing, name = piece.group(1), piece.group(2).lower()
+        at = _attributes(markup, at)[1]
+        if closing:
+            if opened.get(name):
+                opened[name] -= 1
+            elif name == "table" and tables:
+                opened = tables.pop()
+                starts.append((piece.start(), None))
+        elif name == "table":
+            tables.append(opened)
+            opened = {}
+            starts.append((piece.start(), len(tables)))
+        elif name == "tr":
+            if tables and not any(opened.values()):
+                starts.append((piece.start(), len(tables)))
+        elif name in _HOLDS_ROWS:
+            opened[name] = opened.get(name, 0) + 1
+            if name in _NOT_MARKUP:
+                ends = _NOT_MARKUP[name].search(markup, at)
+                if not ends:
+                    return starts
+                at = ends.start()
+
+
+def spans_held(markup):
+    """(markup, count): the page with each table cell's spans held
+    (_spans_once), read again until nothing more is written. Writing a
+    value again can change what follows it for a reader: a quoted value
+    is replaced to its closing mark, and a "<td" that stood in one, read
+    here as a cell of its own, may have had a value that ran on past
+    that mark, over a <tr>. A page that's still changing after eight
+    readings, or whose "<td"s stand inside one another's tags so that
+    reading each would read the page many times over, which only a page
+    made for it is, has every span taken out of it by name, so that
+    every cell spans one."""
+    count = 0
+    try:
+        for _ in range(8):
+            held, written = _spans_once(markup)
+            if held == markup:
+                return markup, count
+            markup, count = held, count + written
+    except _Tangled:
+        pass
+    return _SPAN_SAID.sub(lambda said: "data-" + said.group(0), markup), count + 1
+
+
+def _spans_once(markup):
+    """(markup, count): the page with each table cell's colspan and
+    rowspan written as a browser reads them, a number from 1 to
+    MOST_COLSPAN columns and from 0 to MOST_ROWSPAN rows, and with the
+    cells of one row spanning MOST_ROW columns together at most, a cell
+    past that spanning one; count is how many spans were written again.
+    A span of digits within those bounds is left as it's written.
+
+    Every "<td" and "<th" in the page is read as a cell, in a comment or
+    a script too, and its attributes as HTML's tokenizer reads them, so
+    that no cell Pandoc reads is missed where the two read a page
+    otherwise; a row begins only where it certainly does (_row_starts),
+    so what's missed there is a row's beginning, and the row before is
+    held the sooner. A value that's written again is replaced whole, a
+    quoted one to its closing mark, which is where every reader ends
+    it."""
+    if not _SPAN_SAID.search(markup):
+        return markup, 0
+    cells, total, read_most = [], 0, 4 * len(markup) + 100000
+    for cell in _CELL_AT.finditer(markup):
+        spans = []
+        attributes, ends_at = _attributes(markup, cell.end())
+        read_most -= ends_at - cell.start()
+        if read_most < 0:
+            raise _Tangled
+        for name, begins, ends, value in attributes:
+            kind = name.lower()
+            if value is None or kind not in ("colspan", "rowspan"):
+                continue
+            most, least = (MOST_COLSPAN, 1) if kind == "colspan" else (MOST_ROWSPAN, 0)
+            read = _span_read(value, most, least)
+            if read is not None:
+                spans.append((kind, begins, ends, value, read))
+        across = max([read for kind, _, _, _, read in spans if kind == "colspan"], default=1)
+        total += across
+        cells.append((cell.start(), spans, across))
+    rows = _row_starts(markup) if total > MOST_ROW else []
+    changes, row, widths, width = [], 0, [], 0
+    for where, spans, across in cells:
+        while row < len(rows) and rows[row][0] < where:
+            table = rows[row][1]
+            if table is None:               # a table's end: the row around it goes on
+                width = max(width, widths.pop()) if widths else width
+            elif table > len(widths):       # a table's beginning: its cells are the
+                widths.append(width)        # row's own where Pandoc can't read it as
+            else:                           # a table, until a row of its own begins
+                width = 0
+            row += 1
+        room = max(1, MOST_ROW - width) if rows else MOST_COLSPAN
+        width += min(across, room)
+        for kind, begins, ends, value, read in spans:
+            if kind == "colspan":
+                read = min(read, room)
+            written = _AS_WRITTEN.match(value) if "&" not in value else None
+            if not (written and len(written.group(1)) < 7 and int(written.group(1)) == read):
+                changes.append((begins, ends, str(read)))
+    out, done, count = [], 0, 0
+    for begins, ends, read in sorted(changes):
+        if begins >= done:                  # not inside a value that's written again
+            out.append(markup[done:begins] + read)
+            done, count = ends, count + 1
+    return "".join(out) + markup[done:], count
+
+
+def repaired_copy(source, destination, linked=(), elsewhere=(), held=None):
+    """Write the repaired page to destination; returns how many ids moved.
+    held, a list, is given how many spans were written again."""
     with open(source, encoding="utf-8", errors="replace") as fh:
-        markup, count = repaired(fh.read(), linked, elsewhere)
+        markup, count = repaired(fh.read(), linked, elsewhere, held)
     with open(destination, "w", encoding="utf-8") as fh:
         fh.write(markup)
     return count

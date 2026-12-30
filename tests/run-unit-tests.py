@@ -1241,6 +1241,161 @@ def check_dropped_ids():
     return checks
 
 
+def check_table_spans_held():
+    """A table cell's colspan and rowspan written as a browser reads them
+    in the copy of a page that Pandoc reads (htmlrepair.spans_held):
+    1,000 columns and 65,534 rows at most, which is HTML's own bound,
+    and 1,000 columns for the cells of one row together. Pandoc reads a
+    span as the number written, and reads 0x10, (13), and a number past
+    2^64 as numbers too: one cell with colspan="1000000", in a page of
+    300 bytes, took a run over two minutes, and a row of a thousand
+    cells of a thousand columns as long (measured, 2026-12-30). A span
+    within the bounds is left as it's written, and where Pandoc is here
+    it reads no row past them."""
+    import htmlrepair
+    held = htmlrepair.spans_held
+    forms = {
+        '<td colspan="1000000">': '<td colspan="1000">', "<td colspan=0x10>": "<td colspan=1>",
+        '<td colspan="(13)">': '<td colspan="1">', "<td colspan='&#49;5'>": "<td colspan='15'>",
+        "<td colspan=99999999999999999999>": "<td colspan=1000>",
+        "<td colspan=18446744073709552816>": "<td colspan=1000>",
+        '<td q=x"y colspan=7000>': '<td q=x"y colspan=1000>',
+        "<TD COLSPAN=5000 colspan=3>": "<TD COLSPAN=1000 colspan=3>",
+        '<th rowspan=70000 colspan="2">': '<th rowspan=65534 colspan="2">',
+        '<td colspan="+14">': '<td colspan="14">', '<td colspan="16abc">': '<td colspan="16">',
+        '<td colspan="-3">': '<td colspan="1">', "<td colspan=0>": "<td colspan=1>",
+        "<td/colspan=5000>": "<td/colspan=1000>",
+        "<td\ncolspan = 5000\n>": "<td\ncolspan = 1000\n>",
+        '<td title=">" colspan=5000>': '<td title=">" colspan=1000>',
+        "<td colspan=5000": "<td colspan=1000", '<td colspan="\u00a024">': '<td colspan="1">',
+        '<td colspan="2>text</td><td class="x">': '<td colspan="2"x">',
+        "<!--<td colspan=5000>-->": "<!--<td colspan=1000>-->",
+        '<td colspan="5000<td colspan=7000>">': '<td colspan="1000">',
+        '<td colspan=7000"z>': "<td colspan=1000>",
+        '<a title="<td colspan=5000>">': '<a title="<td colspan=1000>">',
+    }
+    left = ('<td colspan="2">', "<td colspan=' 12 '>", "<td colspan=1000 rowspan=65534>",
+            "<td rowspan=0>", "<td colspan>", '<td colspan="">', '<td colspan="two">',
+            "<tdx colspan=5000>", "<col span=5000>", "<p>colspan=5000</p>",
+            "&lt;td colspan=5000&gt;")
+    row = "<tr>" + "<td colspan=400>x</td>" * 5 + "</tr>"
+    rows = {
+        "<table>" + row * 2 + "</table>":
+            [400, 400, 200, 1, 1, 400, 400, 200, 1, 1],
+        "<table><tr><td colspan=600>a<table><td colspan=600>i<tr><td colspan=900>j</table>"
+        "<td colspan=600>b</table>": [600, 400, 900, 100],
+        "<table><tr><td colspan=600>a<div><tr></div><td colspan=600>b<!--<tr>--><td colspan=9>c"
+        "<a title='<tr>'>d</a><td colspan=9>e<script><tr></script><td colspan=9>f</table>":
+            [600, 400, 1, 1, 1],
+        "<table><tr><td colspan=600>a</header><section><tr><td colspan=600>b</table>": [600, 400],
+        "<table><tr><td colspan=600>a<section></header><tr><td colspan=600>b</table>": [600, 400],
+        "<table><tr><td colspan=600>a<!-- > <tr>--><td colspan=600>b<!--><tr><td colspan=9>c"
+        "</table>": [600, 400, 9],
+        "<table><tr><td colspan=600>a<tr><td colspan=600>b<TR class='k'><td colspan=999>c</table>":
+            [600, 600, 999],
+    }
+
+    def spans(markup):
+        return [int(span) for span in re.findall(r"colspan=(\d+)", held(markup)[0])]
+
+    # A "<td" in another's value, with a value of its own that runs on over a
+    # <tr>: one reading leaves the last cell 900 columns in a row of 900.
+    twice = ("<table><tr><td colspan='900<td colspan='900<td colspan='900<a title=\""
+             "<td colspan='900<td colspan=900>'<tr><td colspan=900></table>")
+    gantt = "<table>" + ("<tr><td colspan=120></td><td colspan=30>Task</td>"
+                         "<td colspan=215></td></tr>") * 200 + "</table>"
+    plain = "<p>No table here.</p>" * 10
+
+    def ordinary():
+        counted = []
+        page = '<table><tr><td colspan="5000">x</td><td id="a">y</td></tr></table>'
+        again = htmlrepair.repaired(page, held=counted)[0]
+        return held(gantt) == (gantt, 0) and held(plain)[0] is plain \
+            and all(held(one) == (one, 0) for one in left) \
+            and 'colspan="1000"' in again and counted == [1] \
+            and held(held(page)[0]) == (held(page)[0], 0) \
+            and held(twice)[0] == ("<table><tr><td colspan='900'100'1'1'<tr><td colspan=100>"
+                                   "</table>") \
+            or fail(repr([held(one) for one in left if held(one) != (one, 0)] + [counted]))
+
+    def read_by_pandoc():
+        tangles = ["<table><tr>" + '<td colspan="1000000">x</td>' + "</tr></table>",
+                   "<table><tr>" + "<td colspan=1000>x</td>" * 40 + "</tr></table>",
+                   "<table><tr><td colspan=0x3E8>a<div><tr></div><td colspan=(1000)>b"
+                   "<!--<tr>--><td colspan=1000>c<table><td colspan=1000>d</table></table>",
+                   "<table><tr><td colspan=700>a<td colspan=(700)>b<!--<tr>--><td colspan=0x2BC>c"
+                   "<a title='<tr>'>l</a><td colspan=700>d<script><tr></script><td colspan=700>e"
+                   "</table>",
+                   "<table><tr><td colspan=700>a<ul><tr></ul><td colspan=700>b<blockquote><tr>"
+                   "</blockquote><td colspan=700>c<style><tr></style><td colspan=700>d</table>",
+                   twice]
+        widest = []
+
+        def rows_of(node):
+            """Each row of each table Pandoc read, as its cells' column spans."""
+            if isinstance(node, dict):
+                if node.get("t") == "Row":
+                    yield [cell[3] for cell in node["c"][1]]
+                for value in node.values():
+                    yield from rows_of(value)
+            elif isinstance(node, list):
+                if len(node) == 2 and isinstance(node[1], list) and node[1] and all(
+                        isinstance(cell, list) and len(cell) == 5 and isinstance(cell[3], int)
+                        for cell in node[1]):
+                    yield [cell[3] for cell in node[1]]
+                for value in node:
+                    yield from rows_of(value)
+
+        for page in tangles:
+            done = subprocess.run(["pandoc", "-f", "html", "-t", "json"], capture_output=True,
+                                  input=held(page)[0].encode("utf-8"), timeout=120)
+            if done.returncode:
+                return fail(done.stderr.decode("utf-8", "replace")[:300])
+            rows = list(rows_of(json.loads(done.stdout))) or [[0]]
+            widest.append((max(sum(row) for row in rows), max(sum(row) - len(row) for row in rows)))
+        return len(widest) == 6 and all(
+            total >= htmlrepair.MOST_ROW >= past for total, past in widest) or fail(repr(widest))
+
+    def in_time():
+        started = time.process_time()
+        tangled = [held(piece * 40000) for piece in (
+            "<td colspan=5 ", '<td colspan="', "<td/colspan=1", "<!--<td colspan=9>",
+            "<tr><td colspan=400>", "<table><tr><td colspan=999>",
+            "<td colspan='1250<td colspan=\"",
+            "<td colspan=1250<td x='", "<div><table><tr><td colspan=600></div>",
+            "<td colspan=&#49;&#48;")]
+        took = time.process_time() - started
+        if took >= 60:
+            print(f"  took {took:.1f} s")
+        return took < 60 and all(
+            int(span) <= htmlrepair.MOST_COLSPAN for page, _ in tangled
+            for span in re.findall(r"(?<!data-)colspan=[\"']?(\d+)", page)) \
+            and tangled[0][0].startswith("<td data-colspan=5 <td data-colspan=5 ") \
+            and tangled[3] == ("<!--<td colspan=9>" * 40000, 0)
+
+    return [
+        ("a span is written as a browser reads it where that isn't what's written, however "
+         "it's written, in a comment or another tag's value too",
+         lambda: all(held(written) == (meant, 1) for written, meant in forms.items())
+         or fail(repr([(one, held(one)) for one in forms if held(one) != (forms[one], 1)]))),
+        ("the cells of one row span 1,000 columns together at most, a cell past that spanning "
+         "one; a row begins at a <tr> and nowhere Pandoc wouldn't begin one, and a table in a "
+         "cell is its row's until a row of its own begins",
+         lambda: all(spans(page) == meant for page, meant in rows.items())
+         or fail(repr([spans(page) for page in rows]))),
+        ("a span within the bounds is left as it's written, a chart of 200 rows of wide spans "
+         "among them, and a page that names no span is the page given; the repair gives how "
+         "many it wrote again, a second reading writes none, and a page that wants two "
+         "readings gets them", ordinary),
+        ("Pandoc reads a row of 1,000 columns or more, and none past the bound, in each of "
+         "six pages made to pass it"
+         if shutil.which("pandoc") else "(Pandoc isn't here: its reading skipped)",
+         read_by_pandoc if shutil.which("pandoc") else lambda: True),
+        ("ten pages of 40,000 repeated pieces are read in time, and one whose cells stand "
+         "inside one another's tags has every span taken out by name", in_time),
+    ]
+
+
 def check_brace_names():
     """A template's tag left in a page (<p {{#if x}}>), which a browser
     reads as attributes named "{{#if" and "x}}": the first begins as the
@@ -43766,6 +43921,7 @@ GROUPS = [
     ("a cell and an anchor closed as they open, in an HTML copy", check_closed_tags_in_copy),
     ("an SVG that draws one picture", check_svg_pictures),
     ("the ids of elements Pandoc's reader drops", check_dropped_ids),
+    ("a table cell's spans held to what a browser shows", check_table_spans_held),
     ("a template's tag left in a page, in its active content", check_brace_names),
     ("what an EPUB's types have Pandoc's reader do", check_epub_types),
     ("a page's name in the contents an unpacker writes", check_page_names),
