@@ -687,6 +687,13 @@ def strip_active_target(target, folder):
         found[what][1].append(where + (f" ({member})" if member else ""))
     gone = {what: entry for what, entry in found.items()
             if what not in activecontent.NOTICES}
+    if gone and target.copied:
+        by_member = {}
+        for where, member, what, count, _example in taken:
+            if what in gone:
+                by_member.setdefault((where, member), []).append(f"{what} ({count})")
+        copy_changed(target, folder, [(*place, "active-content-taken-out", "; ".join(said))
+                                      for place, said in by_member.items()])
     if gone:
         say(f"{ACTIVE_OPTION['strip']}: taken out of "
             f"{len({row[0] for row in taken if row[2] in gone})} of "
@@ -735,6 +742,11 @@ def strip_target(target, folder):
         writer = sidecars.csv_writer(fh)
         writer.writerow(["Target", "File", "Inside", "Level", "Taken out"])
         writer.writerows(STRIPPED)
+    if target.copied and level != "report":
+        gone = [(where, member, [what for what in removed if not isinstance(what, metastrip.Left)])
+                for where, member, removed in rows]
+        copy_changed(target, folder, [(where, member, "metadata-taken-out", "; ".join(what))
+                                      for where, member, what in gone if what])
     taken, left = metastrip.sort_rows(rows)
     shown = os.path.relpath(report, target.base)
     if taken:
@@ -816,6 +828,9 @@ class Target:
         self.stamp_path = None
         self.swapped = False
         self.current = False         # up to date, and not built this run
+        # The EPUB a source target gives back, by its name in the folder,
+        # and its report's rows (give_back_epub).
+        self.copied = None
 
     def put_in_place(self, written=()):
         """The target's folder as this run built it, its pictures' metadata
@@ -8127,6 +8142,38 @@ def epub_upstream(base):
     return None
 
 
+def write_copy_report(target):
+    """epub-copy.csv, in the part's reports: each thing changed in the EPUB
+    a source target gives back, added to it, or left (target.copied).
+    Returns its path."""
+    _name, rows = target.copied
+    report = P(target.base).report("epub-copy.csv")
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    with open(report, "w", encoding=sidecars.CSV_ENCODING, newline="") as fh:
+        writer = sidecars.csv_writer(fh)
+        writer.writerow(["Where", "What", "Detail"])
+        writer.writerows(rows)
+    return report
+
+
+def copy_changed(target, folder, changes):
+    """What's done to the files of an EPUB a source target gives back once
+    it's written, as to any target's folder, in its report as well:
+    changes are each (a file's path from the folder, the member in it,
+    what, a detail). One that was the publisher's own file until now has
+    the publisher's date, and perhaps a signature, and is given its own
+    (epubremediate.redated)."""
+    import epubremediate
+    name, rows = target.copied
+    changes = [(member, what, detail) for where, member, what, detail in changes
+               if where == name and member]
+    if changes:
+        if not any(detail.startswith("dcterms:modified: ") for _where, _what, detail in rows):
+            rows += epubremediate.redated(os.path.join(folder, name))
+        rows += changes
+        write_copy_report(target)
+
+
 def give_back_epub(target, base, upstream, written, language, doubted=()):
     """An EPUB part's pages, remediated in the target's folder, put into a
     copy of the EPUB they came from (lib/epubremediate.py), under its own
@@ -8152,12 +8199,8 @@ def give_back_epub(target, base, upstream, written, language, doubted=()):
             os.remove(path)
         else:
             beside.append(path)
-    report = P(base).report("epub-copy.csv")
-    os.makedirs(os.path.dirname(report), exist_ok=True)
-    with open(report, "w", encoding=sidecars.CSV_ENCODING, newline="") as fh:
-        writer = sidecars.csv_writer(fh)
-        writer.writerow(["Where", "What", "Detail"])
-        writer.writerows(rows)
+    target.copied = (name, rows)
+    report = write_copy_report(target)
     count = Counter(what for _, what, _ in rows)
     say(f"{target.name}: {name} given back, {count['page-changed']} page(s) changed"
         + (f", {count['file-replaced'] + count['file-added']} other file(s) replaced or added"

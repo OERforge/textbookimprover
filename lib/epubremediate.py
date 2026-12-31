@@ -521,14 +521,14 @@ class PackageDocument:
         self.edits.append((start, end, new.encode("utf-8")))
 
     def written(self):
-        """The document with its edits, or as it was where they'd leave it
-        no XML."""
+        """The document with its edits, or None where they'd leave it no
+        XML."""
         pieces, last = [], 0
         for start, end, new in sorted(self.edits, key=lambda edit: edit[:2]):
             pieces += [self.data[last:start], new]
             last = end
         made = b"".join(pieces) + self.data[last:]
-        return self.data if xmltext.ill_formed(made) else made
+        return None if xmltext.ill_formed(made) else made
 
 
 def claims(facts, package, moving, listed, overlaid):
@@ -638,10 +638,12 @@ def describe(document, version, said, words, language, lacking=False):
 
 
 def dated(document, moment):
-    """When the copy was made, in an EPUB 3's package document."""
+    """When the copy was made, in an EPUB 3's package document: (the
+    property, what it says), for the report."""
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", moment)
     if not document.replace("dcterms:modified", now):
         document.add("metadata", f'<meta property="dcterms:modified">{now}</meta>')
+    return "dcterms:modified", now
 
 
 # --------------------------------------------------------------------------
@@ -918,19 +920,21 @@ class Copy:
         said = describe(document, self.version,
                         claims(facts, self.package, moving, listed, overlaid),
                         summary(facts), language, lacking=facts.undescribed)
-        for name, value in said:
-            self.say(path, "metadata", f"{name}: {value}")
-        if not said and not self.changed:
+        if not said and not self.changed and not self.outside:
             return
         if self.version != "2":
-            dated(document, moment)
+            said.append(dated(document, moment))
         new = document.written()
-        if new != document.data:
-            self.changed[path] = new
-        elif self.added:
+        if new is None:
+            self.say(path, "package-left-as-it-was", "with what's said of the copy in it, it "
+                     "wouldn't be well-formed XML, so its metadata isn't written")
             for added in self.added:
                 self.changed.pop(added, None)
                 self.say(added, "names-no-file", "the package document couldn't be given it")
+        elif new != document.data:
+            self.changed[path] = new
+            for name, value in said:
+                self.say(path, "metadata", f"{name}: {value}")
 
     def save(self, destination, moment):
         """Write the copy: each member where it was, as it was packed, its
@@ -942,6 +946,10 @@ class Copy:
         when = max(moment[:6], (1980, 1, 1, 0, 0, 0))
         last = {info.filename: info for info in archive.infolist()}
         members = [info for info in archive.infolist() if last[info.filename] is info]
+        for name in sorted({info.filename for info in archive.infolist()
+                            if last[info.filename] is not info} - self.outside):
+            self.say(name[:200], "file-left-out", "the EPUB holds another of its name after it, "
+                     "which is the one a reader reads")
         members.sort(key=lambda info: info.filename != "mimetype")
         signed = SIGNATURES in last
         if signed:
@@ -976,6 +984,28 @@ class Copy:
             raise
         projectpaths.as_written(temporary)
         shutil.move(temporary, destination)
+
+
+def redated(path):
+    """An EPUB given back as it was, at path, a file of which is changed
+    after all, as pictures' metadata is taken out of every output: dated
+    as the copy it is now, and without the publisher's signature, if it
+    has one, which is of other files. Returns the report's rows."""
+    copy, moment = Copy(path), _moment()
+    place = copy.package.opf_path
+    if copy.version != "2":
+        try:
+            document = PackageDocument(copy.package.read(place))
+        except ValueError:
+            document = None             # one that couldn't be edited, which was said
+        name, now = dated(document, moment) if document else ("", "")
+        new = document.written() if document else None
+        if new and new != document.data:
+            copy.changed[place] = new
+            copy.say(place, "metadata", f"{name}: {now}")
+    if copy.changed or SIGNATURES in copy.held:
+        copy.save(path, moment)
+    return copy.rows
 
 
 def remediated(upstream, folder, copies, destination, language=None, strip=False, doubted=()):

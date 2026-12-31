@@ -94,7 +94,7 @@ A run that reads a part writes only the reports that have something in them, and
 | `reading-order-new.csv` | Checking each drafted `Order` and appending the rows to `reading-order.csv`: a PowerPoint deck's slides read in another order than they're laid out ([Slides](slides.md#the-reports-and-the-sidecars)). |
 | `drawn-lists-new.csv` | Checking each drafted list and appending the rows to `drawn-lists.csv`: a PowerPoint deck's lists drawn with a shape or a number for each item, not PowerPoint's bullets ([Slides](slides.md#the-reports-and-the-sidecars)). |
 | `slides-check.csv` | Fixing what it names, in the deck or through the sidecars: every finding in a folder of PowerPoint decks, written whenever a slides run reads the part ([Slides](slides.md#whats-checked)). |
-| `epub-copy.csv` | Nothing, unless a row ends in `left-as-it-was` or is `names-no-file`: it records what a `source` target changed in the publisher's EPUB, page by page, and what it wrote in its metadata ([The publisher's EPUB, remediated](epub-input.md#the-publishers-epub-remediated)). |
+| `epub-copy.csv` | Nothing, unless a row ends in `left-as-it-was` or is `names-no-file`: it records what a `source` target changed in the publisher's EPUB, file by file, and each statement it wrote in its metadata ([The publisher's EPUB, remediated](epub-input.md#the-publishers-epub-remediated)). |
 | `languages-new.csv` | Checking each drafted `language` and appending the rows to `languages.csv`: a page in another language than the book's, as its own file says, that the sidecar has no row for ([A page's language](#a-pages-language)). |
 
 ### Who drafted a value, and whether it's been reviewed

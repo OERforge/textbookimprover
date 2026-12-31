@@ -46,7 +46,7 @@ When a job is done, Calibre says what changed, what a check found in the book be
 - **Decide what's left…** opens a window with the book's pictures, tables, and links that need a person. When you're done, the book is remediated again with your answers.
 - **Yes** puts the remediated EPUB in the library in place of the one there.
 - **No** leaves the library as it is. What you've answered is kept all the same.
-- **View log** lists every page changed, every statement written in the metadata, and what the check found.
+- **View log** lists every file changed, every statement written in the metadata, and what the check found.
 
 In the window, choose an entry in the list and answer beside it. **Ctrl+Enter** goes to the next one with no answer. You don't have to do them all: what you leave is left as it is in the book, and asked about the next time.
 
@@ -103,7 +103,7 @@ The request is the front end's own. `sandbox` and `active_content` decide how fa
 | `ready` | The program is there, and its `version` |
 | `setup` | For `hello`: what's installed, and what's missing (`problems`) |
 | `step`, `said` | What it's doing now, and each line a program of TextbookImprover's prints |
-| `changed` | Each page and statement a copy changed, as `epub-copy.csv` has them |
+| `changed` | Each file and statement changed in a copy, as `epub-copy.csv` has them |
 | `checked` | What the output check found in the EPUB `before` and `after`, which is `null` where the check didn't finish |
 | `asked` | What's left to decide, with what it takes to decide it: a picture's file and the words around it, and its `kind`, since a `video` and an `audio` need a description too; a table's first rows, the guess at its headers and why. A picture that can't be shown from the EPUB you sent has `drawn`, in base64: an SVG's as a PNG, drawn in a sandbox, and one the EPUB holds in a page itself, or under another name, as it is |
 | `book`, `data` | The remediated EPUB's size and digest, and then the file, in base64 |

@@ -60,6 +60,7 @@ import sys
 import tempfile
 import threading
 import time
+import warnings
 import zipfile
 import zlib
 
@@ -104,16 +105,18 @@ def fail(said):
 # an EPUB, written here
 # --------------------------------------------------------------------------
 
-def png(shade):
-    """A picture of one pixel, of a shade of gray."""
+def png(shade, made_with=None):
+    """A picture of one pixel, of a shade of gray, which says what it was
+    made with where it's given that."""
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(
             ">I", zlib.crc32(kind + data))
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+            + (chunk(b"tEXt", b"Software\0" + made_with) if made_with else b"")
             + chunk(b"IDAT", zlib.compress(bytes([0, shade]))) + chunk(b"IEND", b""))
 
 
-GRAY, BLACK, WHITE = png(128), png(0), png(255)
+GRAY, BLACK, WHITE, NOTED = png(128), png(0), png(255), png(64, b"Paint 3.1")
 CONTAINER = ('<?xml version="1.0"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:'
              'opendocument:xmlns:container"><rootfiles><rootfile full-path="OPS/book.opf" '
              'media-type="application/oebps-package+xml"/></rootfiles></container>\n')
@@ -249,6 +252,12 @@ class Given:
         return sorted(name for name in {*self.was, *self.now}
                       if self.was.get(name) != self.now.get(name))
 
+    def said_to_change(self):
+        """The files the copy's report says are changed, added, or left out."""
+        return sorted({where for where, what, _detail in self.rows if what in (
+            "page-changed", "metadata", "metadata-taken-out", "active-content-taken-out",
+            "file-replaced", "file-added", "file-left-out", "signature-left-out")})
+
     def findings(self):
         return [row[:2] for row in rows_of(self.project.report("output-check.csv", "book"))]
 
@@ -339,11 +348,14 @@ def case_copy(work):
     yield ("and the other pages are byte for byte what they were, one no program here would "
            "write among them", lambda: given.changed() == ["OPS/book.opf", "OPS/one.xhtml"]
            and given.now["OPS/odd one.xhtml"] == ODD.encode())
-    yield ("and the report says which pages changed, and what was written in the metadata",
+    yield ("and the report says which pages changed, and what was written in the metadata, the "
+           "copy's date with it",
            lambda: ["OPS/one.xhtml", "page-changed", "what was decided in it, its language, its "
                     "title"] in given.rows
            and ["OPS/book.opf", "metadata", "schema:accessibilityFeature: alternativeText"]
-           in given.rows or fail(repr(given.rows)))
+           in given.rows and [row[2] for row in given.rows if "modified" in row[2]]
+           == ["dcterms:modified: " + given.metadata()["dcterms:modified"][0]]
+           or fail(repr(given.rows)))
     yield ("and the output check finds nothing left in it, the author's alt=\"\" among it",
            lambda: not [row for row in given.findings() if "epubcheck" not in row[1]]
            or fail(repr(given.findings())))
@@ -501,6 +513,49 @@ def case_doubted(work):
            or fail(repr(unread)))
 
 
+def case_report(work):
+    """The report has a row for each file of the EPUB that's changed, and
+    for what each output has taken out of its pictures, which comes after
+    the copy is written; and where that's all, the date and the signature
+    of the publisher's own file aren't kept for one that isn't."""
+    claims = "".join(f'    <meta property="schema:{name}">{said}</meta>\n' for name, said in (
+        ("accessMode", "textual"), ("accessMode", "visual"), ("accessModeSufficient", "textual"),
+        ("accessibilityFeature", "tableOfContents"), ("accessibilityHazard", "none"),
+        ("accessibilityFeature", "structuralNavigation"),
+        ("accessibilityFeature", "alternativeText"), ("accessibilitySummary", "Fine.")))
+    given = Given(work, pages={"a.xhtml": page('<h1>A</h1><p><img src="a.png" alt="A dot"/></p>')},
+                  files={"a.png": NOTED, "b.png": GRAY}, metadata=claims,
+                  extra={"META-INF/signatures.xml": b"<signatures/>"})
+    given.run()
+    date = given.metadata()["dcterms:modified"]
+    yield ("a picture's metadata is the only thing taken out of a book that says everything "
+           "already: it has a row, and so has the date, which is the copy's, and the publisher's "
+           "signature, which is left out",
+           lambda: given.rows == [
+               ["OPS/book.opf", "metadata", f"dcterms:modified: {date[0]}"],
+               ["META-INF/signatures.xml", "signature-left-out", "it signs the files as they were"],
+               ["OPS/a.png", "metadata-taken-out", "PNG text Software"]]
+           and len(date) == 1 and date[0] > "2025" and b"Paint" not in given.now["OPS/a.png"]
+           and given.said_to_change() == given.changed()
+           and [info.filename for info in zipfile.ZipFile(given.made).infolist()][0] == "mimetype"
+           or fail(repr((given.rows, given.changed()))))
+    path = epub(os.path.join(work, "led.epub"), {"a.xhtml": page("<h1>A</h1>")}, metadata=claims,
+                extra={"../out.txt": b"x"})
+    rows, _inside = epubremediate.remediated(path, work, work, path + ".made")
+    yield ("so does a file that's left out, where that's all",
+           lambda: [row[1] for row in rows] == ["file-left-out", "metadata"]
+           and rows[1][2].startswith("dcterms:modified: ") or fail(repr(rows)))
+    with open(given.project.project_file(), encoding="utf-8") as fh:
+        text = fh.read()
+    with open(given.project.project_file(), "w", encoding="utf-8") as fh:
+        fh.write(text.replace("project:\n", "project:\n  strip_metadata: report\n", 1))
+    given.run()
+    yield ("and where the project's settings leave it, the copy is the publisher's file, byte for "
+           "byte, and the report has nothing to say",
+           lambda: open(given.made, "rb").read() == open(given.upstream, "rb").read()
+           and given.rows == [] or fail(repr(given.rows) + given.said))
+
+
 def case_cover(work):
     """The cover, as a picture and as Calibre frames one, called by the
     book's title where nothing names it."""
@@ -609,6 +664,16 @@ def case_left_alone(work):
             yield (f"a package document {said} is left as it was, and said",
                    lambda new=new, opf=opf, rows=rows: new == opf
                    and any(row[1] == "package-left-as-it-was" for row in rows) or fail(repr(rows)))
+    dated = epubremediate.dated
+    epubremediate.dated = lambda document, _moment: document.add("metadata", "<meta>") or ("", "")
+    try:
+        rows, _inside = epubremediate.remediated(upstream, folder, copies, made)
+    finally:
+        epubremediate.dated = dated
+    yield ("one that what's written in it would leave no XML is as it was too, and nothing's said "
+           "to be written in it", lambda: members(made)["OPS/book.opf"] == was["OPS/book.opf"]
+           and [row[1] for row in rows if row[0] == "OPS/book.opf"] == ["package-left-as-it-was"]
+           or fail(repr(rows)))
 
 
 def case_strangers(work):
@@ -627,6 +692,18 @@ def case_strangers(work):
            lambda: not [name for name in now if ".." in name or name[0] == "/" or ":" in name]
            and "OPS/fine" in now and sum(row[1] == "file-left-out" for row in rows) == 4
            or fail(repr((list(now), rows))))
+    path = epub(os.path.join(work, "twice.epub"), {"a.xhtml": page("<h1>A</h1>")}, extra={
+        "OPS/fine": b"the first"})
+    with warnings.catch_warnings(), zipfile.ZipFile(path, "a") as archive:
+        warnings.simplefilter("ignore")         # that it's there twice, which is the point
+        archive.writestr("OPS/fine", b"the last")
+    rows, _inside = epubremediate.remediated(path, folder, folder, made)
+    with zipfile.ZipFile(made) as archive:
+        names = archive.namelist()
+    yield ("one that holds a name twice is given the last, which a reader reads, and that's said",
+           lambda: names.count("OPS/fine") == 1 and members(made)["OPS/fine"] == b"the last"
+           and [row[0] for row in rows if row[1] == "file-left-out"] == ["OPS/fine"]
+           or fail(repr((names, rows))))
     _path, rows, now = remediated(extra={"META-INF/signatures.xml": b"<signatures/>"})
     yield ("the publisher's signature of files that aren't these is left out, and said",
            lambda: "META-INF/signatures.xml" not in now
@@ -725,6 +802,8 @@ def case_active(work):
     given = Given(work, pages={"a.xhtml": page(
         '<h1>A</h1><p onclick="go()">Words.</p><script>go()</script>'), "b.xhtml": page(
         '<h1>B</h1>')}, properties={"a.xhtml": "scripted x-own:\\1&amp;"},
+        files={"a.png": NOTED, "draw.svg": b'<svg xmlns="http://www.w3.org/2000/svg" onload="go()">'
+                                           b"<script>go()</script></svg>"},
         extra={"OPS/left.XHTML": left, "notes/left.htm": left, "../left.xhtml": left})
     given.run()
     kept = given.text("a.xhtml")
@@ -743,8 +822,13 @@ def case_active(work):
            "but one that's left out of the copy: one left as it was stopped the run",
            lambda: given.now["OPS/left.XHTML"] == given.now["notes/left.htm"]
            == left.encode().replace(b' onclick="go()"', b"").replace(b"<script>go()</script>", b"")
-           and sum(row[1] == "active-content-taken-out" for row in given.rows) == 3
+           and sum(row[1] == "active-content-taken-out" for row in given.rows) == 4
            and "../left.xhtml" not in given.now or fail(given.said[-600:]))
+    yield ("each file that isn't as it was has a row in the report, a drawing with a script and a "
+           "picture that said what it was made with among them, and no other has",
+           lambda: given.said_to_change() == given.changed()
+           and {"OPS/draw.svg", "OPS/a.png"} < set(given.changed())
+           or fail(repr((given.said_to_change(), given.changed()))))
 
 
 def case_active_members(work):
@@ -834,9 +918,9 @@ def case_own_files(work):
            and 'href="../top.png" media-type="image/png"' in given.text("book.opf")
            and '<img src="../top.png" alt="One more"/>' in given.text("a.xhtml")
            and beside in given.text("a.xhtml") or fail(given.text("a.xhtml")))
-    yield ("and the rest is as it was", lambda: given.changed()
+    yield ("and the rest is as it was, by the report as well", lambda: given.changed()
            == ["OPS/a.png", "OPS/a.xhtml", "OPS/book.opf", "OPS/new.png", "art/side.png", "top.png"]
-           or fail(repr(given.changed())))
+           == given.said_to_change() or fail(repr((given.changed(), given.said_to_change()))))
 
 
 # --------------------------------------------------------------------------
@@ -1472,6 +1556,7 @@ CASES = [
     ("an EPUB given back with everything there is to decide in it decided", case_copy),
     ("what the package document says of the copy", case_claims),
     ("a picture whose text may not describe it", case_doubted),
+    ("the copy's report", case_report),
     ("the cover's name", case_cover),
     ("an EPUB 2", case_epub2),
     ("what the copy can't change", case_left_alone),
