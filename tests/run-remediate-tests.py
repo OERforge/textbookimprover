@@ -75,6 +75,7 @@ BIN = os.path.join(ROOT, "bin")
 PLUGIN = os.path.join(ROOT, "plugins", "calibre")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
+import bags  # noqa: E402
 import decisions  # noqa: E402
 import epubremediate  # noqa: E402
 import epubsource  # noqa: E402
@@ -907,6 +908,41 @@ def case_active_members(work):
            and not paged.now or fail(paged.said[-900:]))
 
 
+def case_packed_further(work):
+    """A copy that the strip leaves packed further than an unpacker takes
+    of a stranger's EPUB is read again and dated as the copy it is."""
+    claims = "".join(f'    <meta property="schema:{name}">{said}</meta>\n' for name, said in (
+        ("accessMode", "textual"), ("accessMode", "visual"), ("accessModeSufficient", "textual"),
+        ("accessibilityFeature", "tableOfContents"), ("accessibilityHazard", "none"),
+        ("accessibilityFeature", "structuralNavigation"),
+        ("accessibilityFeature", "alternativeText"), ("accessibilitySummary", "Fine.")))
+    # Letters that pack little, in a script, after spaces that pack a
+    # thousand times: under the unpacker's limit with it, and over without.
+    noise = "".join(f"{n * 2654435761 % 2 ** 32:08x}" for n in range(300))
+    drawn = ('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><desc>'
+             + " " * (6 << 20) + f"</desc><script>go() // {noise}</script>"
+             '<rect width="1" height="1"/></svg>')
+    given = Given(work, pages={"a.xhtml": page('<h1>A</h1><p><img src="d.svg" alt="A dot"/></p>')},
+                  files={"d.svg": drawn.encode()}, metadata=claims)
+
+    def packed(path):
+        with zipfile.ZipFile(path) as archive:
+            info = archive.getinfo("OPS/d.svg")
+            return info.file_size / info.compress_size
+
+    before = packed(given.upstream)
+    given.run("--active-content", "strip")
+    date = given.metadata().get("dcterms:modified") or [""]
+    yield ("a drawing that's spaces but for its script packs further, with the script out, than "
+           "an unpacker takes of a stranger's EPUB, and the copy is read again and dated all the "
+           "same, with a row for the date and one for the drawing",
+           lambda: before < bags.MOST_RATIO < packed(given.made)
+           and given.rows == [["OPS/book.opf", "metadata", f"dcterms:modified: {date[0]}"],
+                              ["OPS/d.svg", "active-content-taken-out", "scripts (1)"]]
+           and date[0] > "2025" and b"go()" not in given.now["OPS/d.svg"]
+           or fail(repr((before, given.rows)) + given.said[-600:]))
+
+
 def case_own_files(work):
     """What a person changes in the part's own folder goes back too, to where
     it came from, beside the package document's folder or in it."""
@@ -1599,6 +1635,8 @@ CASES = [
     ("an EPUB made to do harm, or that isn't one", case_strangers),
     ("what can run taken out", case_active),
     ("what can run in a member by another name, taken out", case_active_members),
+    ("a copy packed further than an unpacker takes, once what can run is out",
+     case_packed_further),
     ("files a person has changed in the part's own folder", case_own_files),
     ("what a run leaves to decide", case_asked),
     ("a page of thousands of things to decide", case_asked_of_many),

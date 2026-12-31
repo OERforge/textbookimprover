@@ -663,13 +663,17 @@ def dated(document, moment):
 
 class Copy:
     """An EPUB being given back: what changes in it, and what's said of
-    it. rows are the report's, (where, what, detail)."""
+    it. rows are the report's, (where, what, detail). own: it's a copy the
+    run wrote, read again (redated), and not a stranger's file, so it isn't
+    asked the unpacker's limits a second time: the publisher's was within
+    them, and a member with something taken out of it since can pack
+    further than they allow."""
 
-    def __init__(self, upstream, doubted=()):
+    def __init__(self, upstream, doubted=(), own=False):
         self.upstream, self.rows, self.changed, self.added = upstream, [], {}, {}
         self.doubted = doubted
         self.unscripted = set()
-        problem = unpacking.zip_problem(upstream)
+        problem = None if own else unpacking.zip_problem(upstream)
         if problem:
             raise Refused(problem + ", more than an unpacker takes")
         try:
@@ -1001,8 +1005,12 @@ def redated(path):
     """An EPUB given back as it was, at path, a file of which is changed
     after all, as pictures' metadata is taken out of every output: dated
     as the copy it is now, and without the publisher's signature, if it
-    has one, which is of other files. Returns the report's rows."""
-    copy, moment = Copy(path), _moment()
+    has one, which is of other files. Returns the report's rows. It's
+    opened as the run's own (Copy's own): a drawing that's 4 MB of spaces
+    and a script packs 755 times, and 1,005 times with the script out, past
+    the 1,000 an unpacker takes of a stranger's zip, and the copy read as
+    one was refused (measured, 2026-12-31, dummy bytes)."""
+    copy, moment = Copy(path, own=True), _moment()
     place = copy.package.opf_path
     if copy.version != "2":
         try:
