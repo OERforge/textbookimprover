@@ -431,6 +431,16 @@ def case_claims(work):
            lambda: "alternativeText" in moving.metadata()["schema:accessibilityFeature"]
            and moving.metadata()["schema:accessModeSufficient"] == ["textual"]
            or fail(repr(moving.metadata())))
+    drawn = ('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"{}>{}'
+             '<rect width="1" height="1"/></svg>')
+    facts = epubremediate.Facts()
+    facts.count(epubremediate.parsed(page(
+        '<h1>A</h1><p id="n">A square.</p>' + drawn.format(' aria-labelledby="n"', "")
+        + drawn.format("", "<title>A square</title>") + drawn.format("", "")).encode()))
+    yield ("a drawing is described where something else on its page names it, or a title of "
+           "its own does, and isn't where nothing does",
+           lambda: (facts.images, facts.undescribed) == (3, 1)
+           or fail(repr((facts.images, facts.undescribed))))
 
 
 def case_doubted(work):
@@ -555,6 +565,18 @@ def case_report(work):
            "byte, and the report has nothing to say",
            lambda: open(given.made, "rb").read() == open(given.upstream, "rb").read()
            and given.rows == [] or fail(repr(given.rows) + given.said))
+    older = Given(os.path.join(work, "older"), version="2.0", metadata=re.sub(
+        r'<meta property="([^"]+)">([^<]*)</meta>', r'<meta name="\1" content="\2"/>', claims),
+        pages={"a.xhtml": page('<h1>A</h1><p><img src="a.png" alt="A dot"/></p>')},
+        files={"a.png": NOTED}, extra={"META-INF/signatures.xml": b"<signatures/>"})
+    older.run()
+    yield ("an EPUB 2, which has no date to write, loses the signature all the same, and nothing "
+           "else of it differs but the picture",
+           lambda: older.rows == [
+               ["META-INF/signatures.xml", "signature-left-out", "it signs the files as they were"],
+               ["OPS/a.png", "metadata-taken-out", "PNG text Software"]]
+           and older.changed() == ["META-INF/signatures.xml", "OPS/a.png"]
+           or fail(repr((older.rows, older.changed()))))
 
 
 def case_cover(work):
