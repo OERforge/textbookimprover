@@ -157,7 +157,9 @@ def language_said(markup, original, language, version):
     new = tag
     for name, value in (("lang", plain), ("xml:lang", qualified)):
         if value is not None and (value != said or name == "lang" and version == "2"):
-            new = re.sub(rf"""\s{name}\s*=\s*(?:"[^"]*"|'[^']*')""", "", new, count=1)
+            new = htmlrepair.without_attributes(new, (name,))
+            if new is None:         # a tag that isn't read to its end is left alone
+                return markup
             value = None
         if value is None and not (name == "lang" and version == "2"):
             new = _with_attributes(new, [(name, said)])
@@ -203,8 +205,10 @@ def cover_said(markup, name, cover, title):
         return bool(named and named[0]) and epubsource.followed(here, named[0]) == cover
     pieces, last = [], 0
     for one in htmlrepair.svg_pictures(markup):
-        if not one.name and not one.hidden and is_cover(html.unescape(one.src)):
-            pieces += [markup[last:one.start], htmlremediate.svg_said(markup, one, title)]
+        said = htmlremediate.svg_said(markup, one, title) if not one.name and not one.hidden \
+            and is_cover(html.unescape(one.src)) else None
+        if said is not None:
+            pieces += [markup[last:one.start], said]
             last = one.end
     markup = "".join(pieces) + markup[last:]
     pieces, last = [], 0

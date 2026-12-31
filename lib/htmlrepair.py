@@ -660,6 +660,32 @@ def _attributes(markup, at):
             found.append((one.group("name"), at, at, None))
 
 
+_TAG_BEGINS = re.compile(r"<[^\t\n\f\r />]*")
+
+
+def without_attributes(tag, names):
+    """A start tag without its attributes of those names, given in lower
+    case, each read as a browser reads the tag (_ATTRIBUTE_AT), so that
+    a word inside another attribute's value is that value's, and stays.
+    None for a tag that isn't read to its last character, one that a ">"
+    inside a value ended early, which is then best left alone. A pattern
+    that looked for " alt=" anywhere in the tag took one out of a title
+    that held the words, and the mark that ended the title with it: what
+    followed the title was then read as attributes, an event handler
+    among them where the page had none."""
+    at, pieces, last = _TAG_BEGINS.match(tag).end(), [], 0
+    while True:
+        one = _ATTRIBUTE_AT.match(tag, at)
+        if not one or one.end() == at:
+            return None
+        if one.group("end"):
+            return "".join(pieces) + tag[last:] if one.end() == len(tag) else None
+        if one.group("name").lower() in names:
+            pieces.append(tag[last:one.start()])
+            last = one.end()
+        at = one.end()
+
+
 def _span_read(value, most, least):
     """A span as a browser reads it, from least to most: the digits a
     value begins with, after white space and a plus sign, and 1 where

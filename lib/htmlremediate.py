@@ -296,15 +296,19 @@ def image_key(src, base=None):
 
 
 # What an SVG's start tag says of it to a reader who can't see it.
-SVG_NAMING = re.compile(r"""(?<!\s)\s+(?:role|aria-(?:label|labelledby|hidden))\s*=\s*"""
-                        r"""(?:"[^"]*"|'[^']*')""", re.I)
+SVG_NAMING = ("role", "aria-label", "aria-labelledby", "aria-hidden")
 
 
 def svg_said(page, one, alt):
     """An SVG that draws one picture (htmlrepair.SvgPicture), given the
     alternative text alt as its name and its title, or, alt None, hidden
-    from a reader who can't see it."""
-    attributes = SVG_NAMING.sub("", " " + one.attributes.strip()).rstrip()
+    from a reader who can't see it. None for one whose start tag can't be
+    read to its end (htmlrepair.without_attributes), which is left as it
+    is."""
+    tag = htmlrepair.without_attributes(f"<svg {one.attributes.strip()}>", SVG_NAMING)
+    if tag is None:
+        return None
+    attributes = tag[len("<svg"):-1].rstrip()
     after = page[one.opened:one.end]
     if alt is None:
         said = ' aria-hidden="true"'
@@ -376,7 +380,9 @@ def remediate_images(page, alts, base=None, stem=None):
         if key is None:
             return tag
         alt = alts[key]
-        tag = re.sub(r'\salt\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)', "", tag, flags=re.I)
+        tag = htmlrepair.without_attributes(tag, ("alt",))
+        if tag is None:
+            return m.group(0)
         end = -2 if tag.endswith("/>") else -1
         counts["decorative" if alt is None else "described"] += 1
         return tag[:end].rstrip() + ' alt="%s"' % htmllib.escape(alt or "", quote=True) \
@@ -387,7 +393,9 @@ def remediate_images(page, alts, base=None, stem=None):
         key = key_of(address)
         if key is None or alts[key] is None:
             continue
-        tag = re.sub(r'\saria-label\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)', "", m.group(0), flags=re.I)
+        tag = htmlrepair.without_attributes(m.group(0), ("aria-label",))
+        if tag is None:
+            continue
         end = -2 if tag.endswith("/>") else -1
         pieces += [page[last:m.start()], tag[:end].rstrip(),
                    ' aria-label="%s"' % htmllib.escape(alts[key], quote=True), tag[end:]]
@@ -398,7 +406,10 @@ def remediate_images(page, alts, base=None, stem=None):
         key = key_of(htmllib.unescape(picture.src))
         if key is None:
             continue
-        pieces += [page[last:picture.start], svg_said(page, picture, alts[key])]
+        said = svg_said(page, picture, alts[key])
+        if said is None:
+            continue
+        pieces += [page[last:picture.start], said]
         last = picture.end
         counts["decorative" if alts[key] is None else "described"] += 1
     return "".join(pieces) + page[last:], counts

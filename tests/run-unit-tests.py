@@ -1277,6 +1277,99 @@ def check_dropped_ids():
     return checks
 
 
+def check_copy_attributes():
+    """A tag's own attribute taken out of it, where a copy writes a
+    picture's alt text, a video's or a sound's description, a framed
+    picture's name, or an EPUB page's language (htmlrepair
+    .without_attributes): read as a browser reads the tag, so that the
+    same words inside another attribute's value stay there. A pattern that
+    found them anywhere took the mark that ended that value with them, and
+    what followed was read as attributes: an event handler in a copy whose
+    page had none."""
+    import activecontent
+    import epubremediate
+    import htmlremediate
+    import htmlrepair
+    without = htmlrepair.without_attributes
+    forms = [('<img alt="old" src="p.png">', '<img src="p.png">'),
+             ('<img src="p.png" ALT=old />', '<img src="p.png" />'),
+             ("<img src=p alt>", "<img src=p>"),
+             ('<img/alt="x"/src="p"/>', '<img/src="p"/>'),
+             ("<img alt='a' alt=\"b\" data-alt=\"c\" alt = d src=\"p\">",
+              '<img data-alt="c" src="p">'),
+             ('<img title="set alt=x" src="p.png">', '<img title="set alt=x" src="p.png">'),
+             ("<img title='a alt=\"b' src=\"p.png\">", "<img title='a alt=\"b' src=\"p.png\">"),
+             ('<img title="a >', None), ("<img alt='a", None), ("<img alt=a", None),
+             ('<img alt="x"> more', None)]
+
+    def runs(text, html=True):
+        return [row[1] for row in activecontent.markup_bytes(text.encode("utf-8"), html,
+                                                              written=True)]
+    alts = {"p": "A picture", "v": "A video"}
+    held = 'data-k="z onerror=void(0) w"'
+    picture = f'<p><img title="a alt=b" {held} src="p.png"></p>'
+    video = f'<p><video title="a aria-label=b" {held} src="v.mp4"></video></p>'
+    framed = ("<div><svg xmlns=\"http://www.w3.org/2000/svg\" title='a role=\"b' "
+              "data-k=\"c' onload='void(0)' data-j='\" viewBox=\"0 0 1 1\" role=\"img\">"
+              '<image href="p.png" width="1" height="1"/></svg><p>it\'s ></p></div>')
+    cut = ('<p><img src="p.png" title="a > b"><video src="v.mp4" title="a > b"></video></p>'
+           "<div><svg xmlns=\"http://www.w3.org/2000/svg\" a=b' c='d>"
+           '<image href="p.png" width="1" height="1"/></svg></div>')
+    written = {name: htmlremediate.remediate_images(page, alts)
+               for name, page in (("picture", picture), ("video", video), ("framed", framed),
+                                  ("cut", cut))}
+    tag = ("<html xmlns=\"http://www.w3.org/1999/xhtml\" data-x=' lang=\"a' "
+           "data-y=\"b' onload='void(0)' data-w='\" lang=\"en\" xml:lang=\"fr\">")
+    page = ('<?xml version="1.0"?>\n' + tag + "' ><head><title>T</title></head>"
+            "<body><p>Words.</p></body></html>")
+    said = epubremediate.language_said(page, page, "en", "3")
+    open_tag = page.replace(tag, '<html xmlns="http://www.w3.org/1999/xhtml" lang="en" '
+                                 'xml:lang="fr" title="a>')
+    cover = cut[cut.index("<div>"):]
+    started = time.process_time()
+    long = "<img " + 'title="a alt=b" ' * 200000 + 'alt="x" src="p.png">'
+    whole = without(long, ("alt",))
+    for opened in ('<img src="p.png" alt="', "<img src='p.png' alt=a ", '<img src="p.png" "'):
+        htmlremediate.remediate_images(opened * 20000, alts)
+    took = time.process_time() - started
+    return [
+        ("an attribute is taken out by its name, in either case, with a value in either kind "
+         "of marks, bare, or none, and each of them where it's given twice; the same words in "
+         "another's value stay; and a tag that isn't read to its end is none",
+         lambda: [without(tag, ("alt",)) for tag, _ in forms] == [new for _, new in forms]
+         or fail([without(tag, ("alt",)) for tag, _ in forms])),
+        ("a picture's alt text and a video's description are written after a title that holds "
+         "the attribute's name, the title and what follows it as they were, and nothing in the "
+         "copy can run that couldn't in the page",
+         lambda: written["picture"] == (picture.replace(' src="p.png">',
+                                                        ' src="p.png" alt="A picture">'),
+                                        {"described": 1, "decorative": 0})
+         and written["video"][0] == video.replace(' src="v.mp4">',
+                                                  ' src="v.mp4" aria-label="A video">')
+         and not runs(picture) + runs(video) + runs(written["picture"][0])
+         + runs(written["video"][0]) or fail(written)),
+        ("a framed picture's name too, its own role in place of the one it had, and one in a "
+         "title's words left there",
+         lambda: written["framed"][0] == framed.replace(
+             ' role="img">', ' role="img" aria-label="A picture"><title>A picture</title>')
+         and not runs(framed) + runs(written["framed"][0]) or fail(written["framed"][0])),
+        ("a tag that a mark in a value ended early, or that a browser reads on past its end, "
+         "is left as it was and isn't counted: a picture's, a video's, a framed picture's, a "
+         "cover's, and a page's own",
+         lambda: written["cut"] == (cut, {"described": 0, "decorative": 0})
+         and epubremediate.cover_said(cover, "OPS/c.xhtml", "OPS/p.png", "A Book") == cover
+         and epubremediate.language_said(open_tag, open_tag, "en", "3") == open_tag
+         or fail(written["cut"])),
+        ("an EPUB page's language is taken from its own attribute, not from the words in "
+         "another's value, and nothing in the copy can run that couldn't in the page",
+         lambda: said == page.replace(' lang="en" xml:lang="fr">', ' xml:lang="fr" lang="fr">')
+         and not runs(page, False) + runs(said, False) or fail(said[:300])),
+        ("two hundred thousand attributes in a tag, and twenty thousand tags begun and not "
+         "ended, are read in time",
+         lambda: whole == long.replace(' alt="x"', "") and took < 10 or fail(f"{took:.1f} s")),
+    ]
+
+
 def check_table_spans_held():
     """A table cell's colspan and rowspan written as a browser reads them
     in the copy of a page that Pandoc reads (htmlrepair.spans_held):
@@ -44124,6 +44217,7 @@ GROUPS = [
     ("an empty header cell a data cell", check_header_cells),
     ("a cell and an anchor closed as they open, in an HTML copy", check_closed_tags_in_copy),
     ("a video's or a sound's description, in an HTML copy", check_media_in_copy),
+    ("a tag's own attribute taken out, in a copy", check_copy_attributes),
     ("an SVG that draws one picture", check_svg_pictures),
     ("the ids of elements Pandoc's reader drops", check_dropped_ids),
     ("a table cell's spans held to what a browser shows", check_table_spans_held),
