@@ -48,6 +48,7 @@ from urllib.parse import quote, unquote
 
 import bags
 import filekinds
+import projectpaths
 import xmltext
 from addresses import urldefrag
 from names import cut_stem, safe_stem, told_apart
@@ -362,8 +363,8 @@ def page_text(data):
         codec = sitesource.page_codec(label)
         if codec is None:
             text = data.decode("utf-8", errors="replace")
-            why = ("encoding-not-known", f"it says it's in {label}, which isn't an encoding a "
-                   "browser reads; read as UTF-8")
+            why = ("encoding-not-known", f"it says it's in {projectpaths.shown(label[:40])}, "
+                   "which isn't an encoding a browser reads; read as UTF-8")
     if codec is not None:
         text = data.decode(codec, errors="replace").lstrip("\ufeff")
         why = ("encoding-changed", f"it was in {label}; written in UTF-8")

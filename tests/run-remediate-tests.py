@@ -642,6 +642,25 @@ def case_left_alone(work):
            "was decided", lambda: b'lang="en" xml:lang="en"' in now["OPS/d.xhtml"]
            and b"<p>added</p>" in now["OPS/b.xhtml"]
            and inside == {"a", "b", "c", "d"} or fail(repr((now["OPS/d.xhtml"], inside))))
+    drawn = '<svg xmlns="http://www.w3.org/2000/svg"><title>{}</title></svg>'
+    titled = [epubremediate.title_said(page(drawn.format(name), title=head), "OPS/fig.xhtml", "T")
+              for name, head in (("A line", None), ("fig", None), ("fig", "Kept"), ("A", "fig"))]
+    commented = "<html><head><!-- </head><body> --><title>Kept</title></head><body/></html>"
+    yield ("a page with no title of its own is given one, though a drawing in it has one, which "
+           "stays as it is", lambda: titled == [
+               page(drawn.format(name), title=head) for name, head in (
+                   ("A line", "T"), ("fig", "T"), ("fig", "Kept"), ("A", "T"))]
+           and epubremediate.title_said(commented, "a.xhtml", "T") == commented
+           or fail(repr(titled)))
+    item = ("<package xmlns='http://www.idpf.org/2007/opf'><metadata></metadata><manifest><item "
+            "href=\"a properties='scripted'\" id='a'  properties = 'nav scripted' /></manifest>"
+            "</package>")
+    document = epubremediate.PackageDocument(item.encode())
+    document.without_property("a properties='scripted'", "scripted")
+    yield ("a manifest's word that a page has a script is taken out of the item's own properties, "
+           "not out of a name that reads like them", lambda: document.written().decode()
+           == item.replace("  properties = 'nav scripted'", ' properties="nav"')
+           or fail(document.written().decode()))
     odd = {"in UTF-16": lambda text: text.replace("utf-8", "utf-16").encode("utf-16"),
            "with an entity of its own": lambda text: text.replace(
                "?>\n", '?>\n<!DOCTYPE package [<!ENTITY who "me">]>\n', 1).encode(),

@@ -807,6 +807,7 @@ def case_older_epubs(work):
     summer = [n for n in os.listdir(P(out).sources()) if n.endswith(".html")
               and "<title>Summer</title>" in read(P(out).source(n))]
     sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import epubsource
     import outputcheck
     missing = [f.detail for f in outputcheck.check_epub(epub)
                if f.check in ("manifest-item-missing", "file-not-in-manifest")]
@@ -825,6 +826,8 @@ def case_older_epubs(work):
         folder = os.path.join(work, name)
         done = tool("unpack-epub.py", book, "-o", folder, "--part", "book")
         return done.returncode, done.stderr, os.path.exists(folder) and listing(folder) != []
+    odd = epubsource.page_text((f'<?xml version="1.0" encoding="x\x1b[31m{"n" * 50}"?><p>\u00e9'
+                                "</p>").encode("latin-1"))[1]
     drm = locked("drm", "http://www.w3.org/2001/04/xmlenc#aes128-cbc",
                  "OEBPS/text/chapter%201.xhtml")
     font = locked("font", "http://www.idpf.org/2008/embedding", "OEBPS/serif.otf")
@@ -836,6 +839,9 @@ def case_older_epubs(work):
                  "western": "encoding-changed", "wide": "encoding-changed",
                  "meta": "encoding-changed", "utf8": None, "lost": "encoding-not-known"}
          or print(result.stderr, report)),
+        ("a name that's no encoding's is given cut, and its control characters as escapes",
+         lambda: odd[0] == "encoding-not-known" and odd[1].startswith(
+             "it says it's in x\\x1b[31m" + "n" * 34 + ", which isn't") or print(odd)),
         ("the page made of it says it's in UTF-8",
          lambda: all('encoding="UTF-8"' in pages[n] for n in ("western", "wide", "utf8", "lost"))
          and "charset=UTF-8" in pages["meta"]),

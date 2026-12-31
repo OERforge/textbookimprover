@@ -178,21 +178,29 @@ def _is_file_name(title, path):
 
 def title_said(markup, name, title):
     """A page with title in its <title> where that's empty, missing, or
-    only its file's name (name, a path)."""
+    only its file's name (name, a path). It's the one in the page's
+    <head>: a drawing in its body has one of its own."""
     if not title:
         return markup
     written = f"<title>{html.escape(title, quote=False)}</title>"
-    found = _TITLE.search(markup)
+    head, begins, ends = None, 0, len(markup)
+    for start, end, found in epubsource.tags(markup):
+        said = found.lstrip("/").rsplit(":", 1)[-1]
+        if said == "body" or said == "head" and found.startswith("/"):
+            ends = start
+            break
+        if said == "head" and not head:
+            head, begins = markup[start:end], end
+    found = _TITLE.search(markup, begins, ends)
     if found:
         said = " ".join(html.unescape(found.group(1) or "").split())
         if said and not _is_file_name(said, name):
             return markup
         return markup[:found.start()] + written + markup[found.end():]
-    head = _first_tag(markup, "head")
-    if not head or markup[head[0]:head[1]].endswith("/>") \
-            or re.search(r"<(?:\w+:)?title\b", markup[head[1]:], re.I):
+    if not head or head.endswith("/>") \
+            or re.compile(r"<(?:\w+:)?title\b", re.I).search(markup, begins, ends):
         return markup
-    return markup[:head[1]] + written + markup[head[1]:]
+    return markup[:begins] + written + markup[begins:]
 
 
 def cover_said(markup, name, cover, title):
@@ -514,11 +522,14 @@ class PackageDocument:
         """An item's properties without one of them."""
         start, end = self.items[href]
         tag = self.data[start:end].decode("utf-8")
-        value = _attribute(tag, "properties") or ""
-        rest = html.escape(" ".join(one for one in value.split() if one != name), quote=True)
-        new = re.sub(r"""(?<!\s)\s+properties\s*=\s*(?:"[^"]*"|'[^']*')""",
-                     lambda _match: f' properties="{rest}"' if rest else "", tag, count=1)
-        self.edits.append((start, end, new.encode("utf-8")))
+        for found in epubsource.ATTRIBUTE.finditer(tag):
+            if found.group(1) == "properties":
+                rest = html.escape(" ".join(one for one in _attribute(
+                    found.group(0), "properties").split() if one != name), quote=True)
+                new = tag[:found.start()].rstrip() + (f' properties="{rest}"' if rest else "") \
+                    + tag[found.end():]
+                self.edits.append((start, end, new.encode("utf-8")))
+                return
 
     def written(self):
         """The document with its edits, or None where they'd leave it no

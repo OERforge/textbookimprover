@@ -1372,6 +1372,10 @@ def case_prefixes(work):
          and '<p title=\' ssml:ph="no" x:y="z" \' id="p">'
              '<i epub:type="se:name.person" ssml:ph="\u00e6 &gt; b">W</i><b>V</b></p>' in text
          and sorted(left) == ["my:q", "my:r", "x:y"] or print(text, left)),
+        ("what's left out is named, a long one cut and no more than six of them",
+         lambda: epub.undeclared_said({"x:y": 2, "my:" + "q" * 100000: 1})
+         == "my:" + "q" * 56 + "\u2026, x:y"
+         and epub.undeclared_said(dict.fromkeys("abcdefg", 1)) == "a, b, c, d, e, f, ..."),
         ("the first of them alone, where a chapter uses one",
          lambda: spoken == ((root[:-1] + ' xmlns:ssml="http://www.w3.org/2001/10/synthesis">'
                              + body % '<p ssml:ph="a">x</p>'), [])),

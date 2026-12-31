@@ -1191,6 +1191,8 @@ def check_svg_pictures():
          == '<img id="s" src="map.png" alt="A &quot;map&quot;" />'
          and shown(named)[0] == '<img id="s" src="map.png" alt="" />'
          and shown(hidden)[0] == '<img src="rule.png" alt="" />'),
+        ("an address with a mark in it is written between marks of the other kind",
+         lambda: shown("<svg><image href='a\"b.png'/></svg>") == ("<img src='a\"b.png' />", 1)),
         ("a drawing that shows a picture among others isn't one", lambda: shown(drawing)
          == (drawing, 0)),
         ("a person's text is its name and its title in the copy, and one marked decorative is "
@@ -2002,6 +2004,33 @@ def check_brace_names():
              row[0] for row in rows('<p onclick="go()">More.</p>')]
          and activecontent._name_of("{http://www.w3.org/1999/xlink}href") == "href"
          and activecontent._name_of("{{#if") == "{{#if" or fail(repr(rows(run)))),
+        ("a name with a brace in it that ends as a handler's does isn't one, to a browser or here",
+         lambda: activecontent.NO_BROWSER_PARSER in activecontent.browser_findings("<p>")
+         or rows('<p a}onclick="go()">Words.</p>') == []
+         or fail(repr(rows('<p a}onclick="go()">Words.</p>')))),
+    ]
+
+
+def check_sound_alphabets():
+    """The alphabet a word's sounds are written in, which a page most often
+    names once, on its <html>, said on the word (htmlrepair.alphabets_said),
+    since the reader keeps none of <html>'s attributes. A page that declares
+    entities of its own is never given to a parser that would expand them."""
+    import htmlrepair
+    said = htmlrepair.alphabets_said
+    page = ('<html xmlns:ssml="http://www.w3.org/2001/10/synthesis" ssml:alphabet="x-sampa"><p>'
+            '<b ssml:ph="b&amp;s">bass</b> <i ssml:alphabet="ipa"><b ssml:ph="a">a</b></i></p></html>')
+    entity = '<!DOCTYPE html [<!ENTITY a "lol">]>' + page.replace("bass", "&a;")
+    return [
+        ("a word has the alphabet of the nearest element that names one",
+         lambda: said(page) == page.replace('<b ssml:ph="b', '<b ssml:alphabet="x-sampa" ssml:ph="b')
+         .replace('<b ssml:ph="a"', '<b ssml:alphabet="ipa" ssml:ph="a"') or fail(said(page))),
+        ("a page that names no such words is as it was", lambda: said("<p>a</p>") == "<p>a</p>"),
+        ("one that isn't XML, and one that declares entities, which stay as they're written, lose "
+         "their sounds and the alphabets",
+         lambda: "ssml:ph" not in said(page + "<br>") and "ssml:alphabet" not in said(page + "<br>")
+         and "ssml:ph" not in said(entity) and "ssml:alphabet" not in said(entity)
+         and "&a;" in said(entity) or fail(said(entity))),
     ]
 
 
@@ -44706,6 +44735,7 @@ GROUPS = [
      check_epub_members_read),
     ("an SVG that draws one picture", check_svg_pictures),
     ("the ids of elements Pandoc's reader drops", check_dropped_ids),
+    ("the alphabet of a word's sounds", check_sound_alphabets),
     ("a table cell's spans held to what a browser shows", check_table_spans_held),
     ("a template's tag left in a page, in its active content", check_brace_names),
     ("what an EPUB's types have Pandoc's reader do", check_epub_types),

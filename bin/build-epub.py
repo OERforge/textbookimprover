@@ -1437,6 +1437,13 @@ def declare_prefixes(path):
     return left
 
 
+def undeclared_said(left):
+    """The names declare_prefixes left out, six at most and each cut, since
+    a page may give one of any length."""
+    return ", ".join(one if len(one) <= 60 else one[:59] + "\u2026"
+                     for one in sorted(left)[:6]) + (", ..." if len(left) > 6 else "")
+
+
 SECTION_ID = re.compile(r'<section id="([^"]+)"')
 
 
@@ -1866,8 +1873,7 @@ def build(paths, name, resolved, keep, intermediates=None):
         if undeclared:
             print(f"NOTE: {sum(undeclared.values())} attribute(s) and epub:type value(s) with a "
                   "prefix the page they came from declared, and TextbookImprover doesn't know, "
-                  "are left out of the EPUB: " + ", ".join(sorted(undeclared)[:6])
-                  + (", ..." if len(undeclared) > 6 else "") + ".", file=sys.stderr)
+                  f"are left out of the EPUB: {undeclared_said(undeclared)}.", file=sys.stderr)
         pictures, renamed, left = unique_svg_ids(out_path)
         if pictures:
             print(f"{pictures} SVG picture(s) held an id more than once; the "
