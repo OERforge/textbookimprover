@@ -1370,6 +1370,459 @@ def check_copy_attributes():
     ]
 
 
+def check_active_xml_read():
+    """lib/activecontent.py's reading of markup as an XML parser reads it
+    (_xml_reading), for what one reads: an EPUB's page, whatever its name,
+    a drawing, and a file served as XML. A browser reading a page takes
+    the content of a <style>, a <title>, a <textarea>, an <xmp>, a
+    <noembed>, a <noframes>, or a <plaintext> for text, and so does the
+    parser the check's first reading uses; an XML parser has no such
+    element, so a script there ran in an EPUB's reader from a page the
+    check passed. Each is found, as far as the file is XML by that
+    parser's reading and past where it stops; what's text to an XML
+    parser isn't; a document type that gives an attribute a value is a
+    finding, but where the value is a namespace's name, as an old drawing
+    program's files have it, and one declaring an entity isn't handed to
+    the parser; the strip takes each out, the rest as it was; a style
+    sheet's instruction is CSS's by its own type alone; and a formula's
+    MathML in a PDF is read so too."""
+    import activecontent
+    import xmltext
+    try:
+        import html5lib  # noqa: F401
+    except ImportError:
+        return [("markup read as an XML parser reads it",
+                 lambda: print("  skip  no html5lib") or True)]
+    xhtml = 'xmlns="http://www.w3.org/1999/xhtml"'
+    script = "<script>void 0</script>"
+    plain = '<?xml version="1.0" encoding="utf-8"?>\n'
+    named = ('<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML '
+             '1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">\n')
+
+    def doc(body, head=plain):
+        return f"{head}<html {xhtml}>{body}</html>".encode("utf-8")
+
+    def kinds(data, html=False, xml=None):
+        return sorted(row[1] for row in activecontent.markup_bytes(data, html, xml=xml))
+
+    def in_page(data, name="OPS/p.html"):
+        return sorted(row[0] for row in activecontent._page_findings(name, data, xml=True))
+
+    def parsed(data):
+        """Whether an XML parser itself reads what can run in data."""
+        seen = []
+        xmltext.elements(data, lambda name, attributes: seen.append(
+            name in ("script", "form") or any(n.startswith("on") for n in attributes[::2])))
+        return any(seen)
+    held = {name: doc(f"<head><title>T {script}</title></head><body><p>x</p></body>")
+            if name == "title" else
+            doc(f"<head><title>T</title></head><body><{name}>a {script} b</{name}></body>")
+            for name in ("title", "textarea", "style", "xmp", "noembed", "noframes",
+                         "plaintext")}
+    handled = doc('<head><title>T</title><style>p > a { } <img src="x.png" onerror="void 0"/>'
+                  '</style></head><body><textarea><form action="https://example.org/">'
+                  '<input name="a"/></form></textarea></body>')
+    rules = doc("<head><title>T</title><style>p > a { color: red }</style></head>"
+                "<body><p>x</p></body>")
+    inert = [doc(f"<body><p><![CDATA[{script}]]></p></body>"),
+             doc("<body><p>&lt;script&gt;void 0&lt;/script&gt;</p></body>"),
+             doc(f"<body><!-- {script} --><p>x</p></body>"), rules]
+    after = f"<head><title>T</title></head><body><p>&nbsp;</p><textarea>{script}</textarea></body>"
+    stops, goes_on = doc(after), doc(after, named)
+    wide = doc(f"<body><xmp>{script}</xmp></body>", '<?xml version="1.0"?>\n') \
+        .decode("utf-8").encode("utf-16")
+    other = doc(f"<body><xmp>{script}</xmp></body>",
+                '<?xml version="1.0" encoding="Shift_JIS"?>\n')
+    subset = '<?xml version="1.0"?>\n<!DOCTYPE html [%s]>\n'
+    quiet = "<head><title>T</title></head><body><p>x</p></body>"
+    defaulted = doc(quiet, subset % '<!ATTLIST body onload CDATA "void 0">')
+    only_named = doc(quiet, subset % "<!ATTLIST body class CDATA #IMPLIED>")
+    declared = doc(quiet, subset % '<!ENTITY a "x">')
+    spaced = doc(quiet, subset % ('<!ATTLIST html xmlns:xlink CDATA #FIXED '
+                                  '"http://www.w3.org/1999/xlink">'))
+    sheeted = doc(quiet, subset % ('<!ATTLIST html xmlns:x CDATA '
+                                   '"http://www.w3.org/1999/XSL/Transform">'))
+    both_typed = doc(quiet, subset % '<!ENTITY a "x"><!ATTLIST html xmlns:q CDATA "urn:q">')
+    unjudged = doc(quiet, subset % '<!ATTLIST html xmlns:q CDATA "urn:q"> <')
+    drawn = (b'<?xml version="1.0" standalone="no"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG '
+             b'20010904//EN"\n"http://www.w3.org/TR/2001/REC-SVG-20010904/DTD/svg10.dtd"\n[\n '
+             b'<!ATTLIST svg\n  xmlns:xlink CDATA #FIXED "http://www.w3.org/1999/xlink">\n]>\n'
+             b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"'
+             b' width="1" height="1"><rect width="1" height="1"/></svg>\n')
+    handed, real = [], xmltext.elements
+
+    def recorded(data, *args, **kwargs):
+        handed.append(bytes(data))
+        return real(data, *args, **kwargs)
+    xmltext.elements = recorded
+    try:
+        typed = [kinds(data) for data in (defaulted, only_named, declared, spaced, sheeted,
+                                          both_typed, unjudged, drawn)]
+    finally:
+        xmltext.elements = real
+    left_alone = activecontent._strip_bytes("hand.svg", drawn, "markup")
+    own, given = [], []
+    xmltext.elements(doc("<body><p id='a'>x</p><p>y</p></body>",
+                         subset % '<!ATTLIST p class CDATA "c" lang CDATA #IMPLIED>'),
+                     lambda name, attributes: own.append((name, attributes)),
+                     declared=lambda *one: given.append(one))
+    both = activecontent.markup_bytes(doc(f"<body>{script}<p onclick='void 0'>x</p></body>"))
+    took_out = {name: activecontent.strip_page_bytes("OPS/p.html", data, xml=True)
+                for name, data in held.items()}
+    as_file = {name: activecontent._strip_bytes("notes.xml", data, "markup")
+               for name, data in held.items()}
+    less = activecontent.strip_page_bytes("OPS/p.xhtml", handled, xml=True)
+    kept = activecontent.strip_page_bytes("OPS/p.html", rules, xml=True)
+    stays = activecontent.strip_page_bytes("OPS/p.html", defaulted, xml=True)
+    instruction = '<?xml version="1.0"?><?xml-stylesheet %s?><notes><note>dummy</note></notes>'
+    sheets = [kinds((instruction % said).encode("utf-8")) for said in (
+        'type="text/css" href="a.css"', "href='a.css' type='text/css'",
+        'type="TEXT/CSS" href="a.css" title="t"',
+        'type="text/xsl" href="a.xsl"', 'href="a.xsl"',
+        """alternate="type='text/css'" type="text/xsl" href="a.xsl\"""",
+        """title="a type='text/css' b" href="a.xsl" type="application/xslt+xml\"""",
+        'type="text/xsl" type="text/css" href="a.xsl"', 'TYPE="text/css" href="a.xsl"',
+        'type="text/css" href="a.xsl" x', 'type="text/css; charset=utf-8" href="a.css"')]
+    try:
+        import pikepdf
+        holder = pikepdf.new()          # kept, so its streams can be read
+        math = b'<math xmlns="http://www.w3.org/1998/Math/MathML">%s</math>'
+        formulas = [activecontent._Files().ask(activecontent._is_mathml, holder.make_stream(
+            math % body)) for body in (
+                b"<mi>x</mi>", b'<mtext><title xmlns="http://www.w3.org/1999/xhtml">'
+                               b"<script>void 0</script></title></mtext>")]
+    except ImportError:
+        formulas = None
+    started = time.process_time()
+    many = kinds(doc("<body>" + "<p/>" * 400000 + f"<xmp>{script}</xmp></body>"))
+    deep = kinds(doc("<body>" + "<i>" * 20000 + f"<xmp>{script}</xmp>" + "</i>" * 20000
+                     + "</body>"))
+    took = time.process_time() - started
+    return [
+        ("a script in the content of each element a browser reads as text is one an XML "
+         "parser reads, and is found in a file served as XML and in an EPUB's page, whatever "
+         "the page's name; a browser's own reading of a <style> finds none",
+         lambda: all(parsed(data) for data in held.values())
+         and all(kinds(data) == ["scripts"] for data in held.values())
+         and all(in_page(data) == in_page(data, "OPS/p.xhtml") == ["scripts"]
+                 for data in held.values())
+         and kinds(held["style"], html=True) == []
+         or fail(repr({name: (parsed(data), kinds(data), in_page(data))
+                       for name, data in held.items()}))),
+        ("a handler and a form there are found too, each once where both readings see it",
+         lambda: parsed(handled) and kinds(handled) == ["event handlers", "forms"]
+         and both == [("", "scripts", 1, "written inline"),
+                      ("", "event handlers", 1, "onclick on <p>")]
+         or fail(repr((kinds(handled), both)))),
+        ("what an XML parser reads as text or passes over isn't found: a CDATA section's, an "
+         "entity's, a comment's, and a style sheet's rules",
+         lambda: not any(parsed(data) or kinds(data) or in_page(data, "OPS/p.xhtml")
+                         for data in inert)
+         or fail(repr([(parsed(data), kinds(data), in_page(data, "OPS/p.xhtml"))
+                       for data in inert]))),
+        ("a page that stops being XML before the script is read on past where a parser stops; "
+         "one whose document type names a file for its entities is XML to its end; and one in "
+         "UTF-16, or naming an encoding the parser doesn't read, is read all the same",
+         lambda: (parsed(stops), parsed(goes_on)) == (False, True)
+         and kinds(stops) == kinds(goes_on) == kinds(wide) == kinds(other) == ["scripts"]
+         or fail(repr((parsed(stops), parsed(goes_on), kinds(stops), kinds(goes_on),
+                       kinds(wide), kinds(other))))),
+        ("a document type that gives an attribute a value is a finding, as one that declares "
+         "an entity is; one that only names an attribute isn't, nor one whose value is a "
+         "namespace's name, as an old drawing program's files give xmlns:xlink, unless it's "
+         "XSLT's; one that declares an entity isn't handed to the parser, and a value is a "
+         "finding unjudged where the parser reads no element",
+         lambda: typed == [
+             [activecontent.DEFAULTED], [],
+             ["declared entities, which can hold markup no tag shows"], [],
+             [activecontent.XSLT],
+             sorted([activecontent.DEFAULTED,
+                     "declared entities, which can hold markup no tag shows"]),
+             [activecontent.DEFAULTED], []]
+         and handed == [defaulted, only_named, spaced, sheeted, unjudged, drawn]
+         and left_alone[0] == drawn and left_alone[2] is None
+         or fail(repr((typed, [data[:80] for data in handed], left_alone[1:])))),
+        ("the parser hands over each element's own attributes and each declared value once, "
+         "so a value declared for an element isn't counted with every element of that name",
+         lambda: [one for one in own if one[0] == "p"] == [("p", ["id", "a"]), ("p", [])]
+         and given == [("p", "class", "c")] or fail(repr((own, given)))),
+        ("the strip takes each out of a page an EPUB holds and of a file served as XML, the "
+         "rest as it was, character for character, and what's left is XML that holds none",
+         lambda: all(taken == (held[name].replace(script.encode(), b""),
+                               [("scripts", 1, "written inline")], None)
+                     and xmltext.ill_formed(taken[0]) is None and not parsed(taken[0])
+                     and not in_page(taken[0]) and as_file[name] == taken
+                     for name, taken in took_out.items())
+         or fail(repr({name: (taken, as_file[name]) for name, taken in took_out.items()}))),
+        ("a handler goes from its tag and a form's tags from around its fields; a style "
+         "sheet's rules are left alone; and a page whose document type gives an attribute a "
+         "value is left as it was, with why",
+         lambda: less[0] == handled.replace(b' onerror="void 0"', b"").replace(
+             b'<form action="https://example.org/">', b"").replace(b"</form>", b"")
+         and sorted(row[0] for row in less[1]) == ["event handlers", "forms"] and not less[2]
+         and kept == (rules, [], None) and stays[0] == defaulted and bool(stays[2])
+         or fail(repr((less, kept, stays)))),
+        ("a style sheet's instruction is CSS's where its own type says so, once, with nothing "
+         "else in it; one that names CSS inside another value, twice, in another case, with "
+         "more after it, or not at all is XSLT's",
+         lambda: sheets == [[]] * 3 + [[activecontent.XSLT]] * 8 or fail(repr(sheets))),
+        ("a formula's MathML in a PDF isn't kept with a script in a <title>, which is text "
+         "to a browser reading a page",
+         lambda: skip_pikepdf("a formula's MathML read as XML") if formulas is None
+         else formulas == [True, False] or fail(repr(formulas))),
+        ("four hundred thousand elements, and twenty thousand one in another, are read in "
+         "time, a script after them found",
+         lambda: many == deep == ["scripts"] and took < 60 or fail(repr((many, deep, took)))),
+    ]
+
+
+def check_epub_members_read():
+    """lib/activecontent.py's reading of an EPUB's members by what each
+    is (epub_readings), for an EPUB a target gives back or copies: a
+    member is what the manifest's media type calls it, whatever its name,
+    and one the manifest doesn't list is what its name says or, under a
+    name nothing knows, what its first bytes do. A drawing listed as an
+    SVG under the name figure.xml, and a file of XML the manifest didn't
+    list, were given back with their scripts by a run asked to take such
+    things out. Each way a member is read; what's found and taken out
+    by it, the rest of the archive as it was; nothing found in a long
+    package document, an NCX, or a media overlay; a package document that
+    declares an entity or gives an attribute a value not handed to the
+    parser; a member listed a great many ways held as three; no file
+    opened by a member's name; a member that can't be read, and one too
+    big, said; and an EPUB's page read as XML whatever its name."""
+    import gzip
+    import activecontent
+    import bags
+    import xmltext
+    try:
+        import html5lib  # noqa: F401
+    except ImportError:
+        return [("an EPUB's members read by what each is",
+                 lambda: print("  skip  no html5lib") or True)]
+    work = scratch("epub-members-")
+    script = b"<script>void 0</script>"
+    page = (b'<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml">'
+            b"<head><title>T</title></head><body><p>Words.</p>%s</body></html>")
+    live, clean = page % script, page % b""
+    drawing = (b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">' + script
+               + b'<rect width="1" height="1"/></svg>')
+    handled = b"<html><body><p onclick='void 0'>x</p></body></html>"
+    container = (b'<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:'
+                 b'opendocument:xmlns:container"><rootfiles><rootfile full-path="OPS/book.opf" '
+                 b'media-type="application/oebps-package+xml"/></rootfiles></container>')
+    ncx = ('<?xml version="1.0"?>\n<!DOCTYPE ncx PUBLIC "-//NISO//DTD ncx 2005-1//EN" '
+           '"http://www.daisy.org/z3986/2005/ncx-2005-1.dtd">\n<ncx xmlns="http://www.daisy.org/'
+           'z3986/2005/ncx/" version="2005-1"><navMap>' + "".join(
+               f'<navPoint id="n{n}"><navLabel><text>x</text></navLabel><content src="one.xhtml"/>'
+               "</navPoint>" for n in range(3000)) + "</navMap></ncx>").encode()
+    smil = (b'<?xml version="1.0"?><smil xmlns="http://www.w3.org/ns/SMIL" version="3.0"><body>'
+            b'<par><text src="one.xhtml#a"/><audio src="a.mp3"/></par></body></smil>')
+
+    def package(items, declared=""):
+        rows = "".join(f'<item id="i{n}" href="{href}"'
+                       + (f' media-type="{kind}"/>' if kind else "/>")
+                       for n, (href, kind) in enumerate(items))
+        return (f'<?xml version="1.0" encoding="utf-8"?>\n{declared}<package xmlns="http://www.'
+                'idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http'
+                '://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:uuid:1</dc:identifier>'
+                '</metadata><manifest><item id="one" href="one.xhtml" media-type="application/'
+                f'xhtml+xml"/>{rows}</manifest><spine><itemref idref="one"/></spine></package>'
+                ).encode()
+
+    def epub(name, items=(), members=(), declared="", stored=()):
+        folder = os.path.join(work, name)
+        os.makedirs(folder)
+        path = os.path.join(folder, "book.epub")
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(zipfile.ZipInfo("mimetype"), b"application/epub+zip")
+            archive.writestr("META-INF/container.xml", container)
+            archive.writestr("OPS/book.opf", package(items, declared))
+            archive.writestr("OPS/one.xhtml", clean)
+            for member, data in members:
+                archive.writestr(member, data, zipfile.ZIP_STORED if member in stored else None)
+        return folder, path
+
+    def readings(path):
+        with zipfile.ZipFile(path) as archive:
+            return activecontent.epub_readings(archive, archive.infolist())
+
+    def found(folder):
+        return {(member, what) for _, member, what, _, _ in activecontent.check_folder(folder)}
+
+    def contents(path):
+        with zipfile.ZipFile(path) as archive:
+            return [(info.filename, info.compress_type, bags.read_member(archive, info))
+                    for info in archive.infolist()]
+    xml, as_page, pdf = ("markup", False), ("markup", True), ("pdf", None)
+    items = [("draw.xml", "image/svg+xml"), ("data.xml", "application/xml"),
+             ("pic.png", "application/xhtml+xml"), ("page.dat", "text/html; charset=utf-8"),
+             ("SUB/My%20Page.DAT?v=1#top", "application/xhtml+xml"),
+             ("../top.bin", "application/xhtml+xml"), ("two.xhtml", "text/html"),
+             ("two.xhtml", "application/xhtml+xml"), ("three.html", "application/xhtml+xml"),
+             ("both.dat", "application/xhtml+xml"), ("both.dat", "TEXT/HTML"),
+             ("toc.ncx", "application/x-dtbncx+xml"), ("plain.css", "text/css"),
+             ("https://example.org/far.dat", "application/xhtml+xml")]
+    members = [("OPS/draw.xml", drawing), ("OPS/data.xml", live), ("OPS/pic.png", live),
+               ("OPS/page.dat", handled), ("OPS/sub/My Page.dat", live), ("top.bin", live),
+               ("OPS/two.xhtml", clean), ("OPS/three.html", clean), ("OPS/both.dat", live),
+               ("OPS/toc.ncx", ncx), ("OPS/plain.css", b"p { color: red }\n"),
+               ("OPS/https:/example.org/far.dat", b"plain words\n"),
+               ("OPS/left.xml", live), ("OPS/left", live),
+               ("OPS/page", b"<html><body>" + script + b"</body></html>"),
+               ("OPS/words", b"plain words < and >\n"), ("OPS/shot.png", live),
+               ("OPS/code.js", b"void 0\n")]
+    read_as = {"META-INF/container.xml": [xml], "OPS/book.opf": [xml], "OPS/draw.xml": [xml],
+               "OPS/data.xml": [xml], "OPS/pic.png": [xml], "OPS/page.dat": [as_page],
+               "OPS/sub/My Page.dat": [xml], "top.bin": [xml], "OPS/two.xhtml": [as_page],
+               "OPS/both.dat": [xml, as_page], "OPS/toc.ncx": [xml], "OPS/left.xml": [xml],
+               "OPS/left": [xml, as_page], "OPS/page": [as_page]}
+    holds = {(name, "event handlers" if name == "OPS/page.dat" else "scripts")
+             for name in read_as if name not in (
+                 "META-INF/container.xml", "OPS/book.opf", "OPS/two.xhtml", "OPS/toc.ncx")}
+    folder, path = epub("kinds", items, members)
+    said, before = readings(path), contents(path)
+    first = found(folder)
+    taken, left = activecontent.strip_file(path)
+    now = contents(path)
+    changed = {name: data for (name, _, data), (_, _, was) in zip(now, before) if data != was}
+    odd, odd_path = epub("odd", [("doc.bin", "application/pdf")], [
+        ("OPS/doc.bin", b"not a PDF at all"),
+        ("OPS/saved.mht", b"MIME-Version: 1.0\nContent-Type: multipart/related\n\n")])
+    odd_said, odd_found = readings(odd_path), activecontent.check_folder(odd)
+    odd_left = activecontent.strip_file(odd_path)
+    quiet, quiet_path = epub(
+        "quiet", [(f"p{n}.png", "image/png") for n in range(2000)]
+        + [("toc.ncx", "application/x-dtbncx+xml"), ("o.smil", "application/smil+xml")],
+        [("OPS/toc.ncx", ncx), ("OPS/o.smil", smil)])
+    with open(quiet_path, "rb") as fh:
+        quiet_was = fh.read()
+    quiet_said = (activecontent.check_folder(quiet), activecontent.strip_file(quiet_path))
+    with open(quiet_path, "rb") as fh:
+        quiet_now = fh.read()
+    typed = {"entity": '<!DOCTYPE package [<!ENTITY a "x">]>\n',
+             "value": '<!DOCTYPE package [<!ATTLIST item media-type CDATA "application/xhtml+xml" '
+                      'media-type CDATA "image/png">]>\n',
+             "space": '<!DOCTYPE package [<!ATTLIST package xmlns:x CDATA #FIXED "urn:x">]>\n',
+             "named": '<!DOCTYPE package PUBLIC "+//ISBN 0-9673008-1-9//DTD OEB 1.2 Package//EN" '
+                      '"http://openebook.org/dtds/oeb-1.2/oebpkg12.dtd">\n'}
+    handed, real = [], xmltext.elements
+
+    def recorded(data, *args, **kwargs):
+        handed.append(bytes(data))
+        return real(data, *args, **kwargs)
+    xmltext.elements = recorded
+    try:
+        declared = {name: found(epub(name, [("pic.png", "" if name == "value"
+                                             else "application/xhtml+xml")],
+                                     [("OPS/pic.png", live)], doctype)[0])
+                    for name, doctype in typed.items()}
+    finally:
+        xmltext.elements = real
+    ways = [("one.dat", kind) for kind in (
+        "application/xhtml+xml", "text/html", "application/pdf", "application/xml",
+        "image/svg+xml")] + [("one.dat", f"x/y{n}") for n in range(30000)]
+    _, many_path = epub("ways", ways, [("OPS/one.dat", b"plain words\n")])
+    started = time.process_time()
+    many = readings(many_path).get("OPS/one.dat")
+    took = time.process_time() - started
+    trap = os.path.join(work, "held")
+    with open(trap, "wb") as fh:
+        fh.write(gzip.compress(drawing))
+    _, trap_path = epub("trap", (), [(trap, gzip.compress(b"plain words\n"))])
+    trapped = (activecontent.markup_kind(trap), trap in readings(trap_path),
+               trap.lstrip("/") in readings(trap_path))
+    spoiled, spoiled_path = epub("spoiled", (), [("OPS/left", live)], stored=("OPS/left",))
+    with open(spoiled_path, "rb") as fh:
+        raw = fh.read()
+    with open(spoiled_path, "wb") as fh:
+        fh.write(raw.replace(b"<p>Words.</p>" + script, b"<p>Wordz.</p>" + script))
+    unread = (activecontent.check_folder(spoiled), activecontent.strip_file(spoiled_path))
+    big, big_path = epub("big", (), [("OPS/big.xml", live + b" " * 5000)])
+    opened, limit, read_member = [], activecontent.READ_LIMIT, bags.read_member
+
+    def noted(archive, info):
+        opened.append(info.filename if hasattr(info, "filename") else info)
+        return read_member(archive, info)
+    activecontent.READ_LIMIT, bags.read_member = 4096, noted
+    try:
+        too_big = (activecontent.check_folder(big), activecontent.strip_file(big_path))
+    finally:
+        activecontent.READ_LIMIT, bags.read_member = limit, read_member
+    styled = (page % b"").replace(b"</head>", b"<style>" + script + b"</style></head>")
+    pages, _ = epub("pages", [("three.html", "application/xhtml+xml")],
+                    [("OPS/three.html", styled), ("OPS/four.xhtml", styled)])
+    with open(os.path.join(pages, "three.html"), "wb") as fh:
+        fh.write(styled)
+    in_pages = sorted(row[:3] for row in activecontent.check_pages(pages))
+    return [
+        ("a member is read as the manifest's media type calls it, whatever its name, by an "
+         "address with escapes, in another case, with a query and a fragment, or above its "
+         "folder, and "
+         "each way where it's listed twice; one that isn't listed by its name, or by its "
+         "first bytes under a name nothing knows; a picture's name, plain words, a style "
+         "sheet, and an address elsewhere are no reading",
+         lambda: said == read_as or fail(repr(said))),
+        ("what can run is found in each by that reading, and in no other member",
+         lambda: first == holds or fail(repr(sorted(first ^ holds)))),
+        ("the strip takes it out of each, the member otherwise as it was, every other member "
+         "the same bytes in the same order, the mimetype first and stored, and nothing found "
+         "after",
+         lambda: {(member, what) for member, what, _, _ in taken} == holds and left == []
+         and [(name, kind) for name, kind, _ in now] == [(name, kind) for name, kind, _ in before]
+         and now[0][:2] == ("mimetype", zipfile.ZIP_STORED)
+         and changed == {name: dict(members)[name].replace(script, b"").replace(
+             b" onclick='void 0'", b"") for name, _ in holds}
+         and found(folder) == set() or fail(repr((taken, left, sorted(changed))))),
+        ("a member listed as a PDF that isn't one, and a web archive, are findings, and the "
+         "strip leaves the archive as it was, saying why",
+         lambda: odd_said.get("OPS/doc.bin") == [pdf]
+         and odd_said.get("OPS/saved.mht") == [("unread", None)]
+         and {row[1] for row in odd_found} == {"OPS/doc.bin", "OPS/saved.mht"}
+         and ("OPS/saved.mht", activecontent.WEB_ARCHIVE) in {row[1:3] for row in odd_found}
+         and odd_left[0] == [] and {member for member, _ in odd_left[1]}
+         == {"OPS/doc.bin", "OPS/saved.mht"} or fail(repr((odd_said, odd_found, odd_left)))),
+        ("nothing is found in a package document of two thousand items, an NCX of three "
+         "thousand entries with its document type, or a media overlay, and the strip leaves "
+         "the archive's bytes as they were",
+         lambda: quiet_said == ([], ([], [])) and quiet_now == quiet_was
+         or fail(repr(quiet_said))),
+        ("a package document that declares an entity is a finding itself and isn't handed to "
+         "the parser, its manifest unread; one that gives an item's media type a value is a "
+         "finding too, and the value, the first declared, is read for an item that has none; "
+         "one that gives a namespace's name, or whose document type only names a file, is "
+         "read as it is, and what it lists as a page is read as one",
+         lambda: declared == {
+             "entity": {("OPS/book.opf", "declared entities, which can hold markup no tag shows")},
+             "value": {("OPS/book.opf", activecontent.DEFAULTED), ("OPS/pic.png", "scripts")},
+             "space": {("OPS/pic.png", "scripts")},
+             "named": {("OPS/pic.png", "scripts")}}
+         and not any(b"<!ENTITY" in data for data in handed)
+         and any(b"oebpkg12" in data for data in handed)
+         or fail(repr((declared, [data[:60] for data in handed])))),
+        ("a member the manifest lists thirty thousand ways is held as the three it can be read "
+         "by, in time",
+         lambda: many == [xml, as_page, pdf] and took < 30 or fail(repr((many, took)))),
+        ("no file is opened by a member's name: a member named as a file on the disk that's a "
+         "compressed drawing, and itself compressed words, is no reading",
+         lambda: trapped == ("gzip", False, False) or fail(repr(trapped))),
+        ("an archive with a member that can't be read, where its first bytes are wanted, is "
+         "said to be one, and the strip leaves it, saying so",
+         lambda: unread == ([("book.epub", "", "not read (BadZipFile)", 1, "")],
+                            ([], [("", "not read (BadZipFile)")])) or fail(repr(unread))),
+        ("a member too big to check is said to be, and the strip leaves it without reading it",
+         lambda: {row[1:3] for row in too_big[0]} == {("OPS/big.xml", activecontent.TOO_BIG)}
+         and too_big[1] == ([], [("OPS/big.xml", activecontent.TOO_BIG)])
+         and "OPS/big.xml" not in opened or fail(repr((too_big, opened)))),
+        ("an EPUB's page is read as an XML parser reads it, whatever its name: a script in a "
+         "<style> is found in one named .html and in one named .xhtml, and not in the same "
+         "page as a file a browser reads",
+         lambda: in_pages == [("book.epub", "OPS/four.xhtml", "scripts"),
+                              ("book.epub", "OPS/three.html", "scripts")]
+         or fail(repr(in_pages))),
+    ]
+
+
 def check_table_spans_held():
     """A table cell's colspan and rowspan written as a browser reads them
     in the copy of a page that Pandoc reads (htmlrepair.spans_held):
@@ -37904,11 +38357,14 @@ def check_active_browser():
          "are left as they are",
          lambda: [activecontent.clean_html(k) for k in kept] == [(k, []) for k in kept]
          or fail(repr([activecontent.clean_html(k) for k in kept]))),
-        ("a file served as a page is read as a browser reads it, one served as XML isn't",
+        ("a file served as a page is read as a browser reads it; one served as XML isn't, "
+         "and is read as an XML parser reads it, for which a <style> holds markup anywhere",
          lambda: activecontent.markup_bytes(page, html=True)
          == [("", "event handlers", 1, "onerror on <img>")]
-         and activecontent.markup_bytes(page, html=False) == []
-         or fail(repr(activecontent.markup_bytes(page, html=True)))),
+         and activecontent.markup_bytes(page, html=False, xml=False) == []
+         and activecontent.markup_bytes(page, html=False)
+         == [("", "event handlers", 1, "onerror on <img>")]
+         or fail(repr(activecontent.markup_bytes(page, html=False)))),
         ("a page's name, .shtml, and a name nothing knows are read as pages, an SVG's, "
          "XHTML's, and XML's not",
          lambda: names == [True, True, True, True, False, False, False, False]
@@ -44218,6 +44674,10 @@ GROUPS = [
     ("a cell and an anchor closed as they open, in an HTML copy", check_closed_tags_in_copy),
     ("a video's or a sound's description, in an HTML copy", check_media_in_copy),
     ("a tag's own attribute taken out, in a copy", check_copy_attributes),
+    ("markup read as an XML parser reads it, by the active-content check",
+     check_active_xml_read),
+    ("an EPUB's members read by what each is, by the active-content check",
+     check_epub_members_read),
     ("an SVG that draws one picture", check_svg_pictures),
     ("the ids of elements Pandoc's reader drops", check_dropped_ids),
     ("a table cell's spans held to what a browser shows", check_table_spans_held),

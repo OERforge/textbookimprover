@@ -560,9 +560,19 @@ def built_pages(target, folder):
     return activecontent.check_pages(folder)
 
 
+GIVEN_BACK = ("A source target's files are the book's own, given back as they are: take it out "
+              "of each in the book, or run with --active-content strip, which takes out what it "
+              "can.")
+
+
 def stop_for_pages(target, rows, option):
     """The run stopped for what can run in a target's pages (built_pages),
-    recorded (note_active), the target not put in place."""
+    recorded (note_active), the target not put in place. What to do is
+    said by where the pages are from: a source target's are the book's
+    own; another's were written from pages already checked, but an
+    EPUB's reader reads a page as XML, for which the content of a
+    <style>, a <title>, or a <textarea> is markup, where the check of
+    the page's source read it as a browser does, as text."""
     for where, member, what, count, example in rows:
         note_active(f"{target.name}: {where}" + (f", {member}" if member else ""),
                     [(what, count, example)], stopped=True)
@@ -571,20 +581,29 @@ def stop_for_pages(target, rows, option):
     for _, _, what, _, _ in rows:
         if what not in kinds:
             kinds.append(what)
+    if target.format == "source":
+        how = GIVEN_BACK
+    else:
+        how = ("Each page was checked before the target was written from it, so this was put "
+               "there after that check, by a step of TextbookImprover's: report it, with the "
+               "page's source.")
+        if any(member for _where, member, *_ in rows):
+            how = ("An EPUB's reader reads a page as XML, for which what a <style>, a <title>, "
+                   "a <textarea>, or an <xmp> holds is markup; a browser reads it as text, and "
+                   "so did the check of the page's source. Where the source's raw HTML puts "
+                   "markup in one, take it out. Otherwise: " + how[0].lower() + how[1:])
     die(f"{option}: {len(named)} of {target.name}'s pages hold what can run as a browser "
-        "reads them (" + ", ".join(kinds[:4]) + "): " + ", ".join(named[:6])
-        + (", ..." if len(named) > 6 else "") + ". Each page was checked before the target "
-        "was written from it, so this was put there after that check, by a step of "
-        f"TextbookImprover's: report it, with the page's source. {target.name} wasn't put "
-        "in place.")
+        "or an EPUB's reader reads them (" + ", ".join(kinds[:4]) + "): " + ", ".join(named[:6])
+        + (", ..." if len(named) > 6 else "") + f". {how} {target.name} wasn't put in place.")
 
 
 def refuse_active_target(target, folder):
     """Under --active-content refuse, the SVGs and PDFs in a target's folder
     as this run built it, as files and inside its EPUBs and Word and
-    PowerPoint files (lib/activecontent.py's check_folder), and those Word
-    and PowerPoint files themselves (check_office), checked before it's
-    put in place: the run's own PDFs, where a page's raw LaTeX, or a
+    PowerPoint files, with whatever else an EPUB holds that's markup or a
+    PDF (lib/activecontent.py's check_folder), and those Word and
+    PowerPoint files themselves (check_office), checked before it's put
+    in place: the run's own PDFs, where a page's raw LaTeX, or a
     link to a run: or file: address, which LaTeX writes as an action, can
     put what the pages' check doesn't see; and its pages (built_pages).
     What can run in any stops the run, recorded (note_active), the folder
@@ -616,17 +635,20 @@ def refuse_active_target(target, folder):
             kinds.append(what)
     die(f"{ACTIVE_OPTION['refuse']}: {len(named)} of {target.name}'s files hold what can run "
         "as they're read, or can't be read to tell (" + ", ".join(kinds[:4]) + "): " + ", ".join(named[:6])
-        + (", ..." if len(named) > 6 else "") + ". A page's raw LaTeX can put it in a PDF the "
-        "run makes, and so can a link to a run: or file: address, which LaTeX writes as an "
-        "action, and a page's raw Office markup in a Word or PowerPoint file: take it out of "
-        f"the page's source. {target.name} wasn't put in place."
+        + (", ..." if len(named) > 6 else "") + ". "
+        + (GIVEN_BACK if target.format == "source" else
+           "A page's raw LaTeX can put it in a PDF the run makes, and so can a link to a run: or "
+           "file: address, which LaTeX writes as an action, and a page's raw Office markup in a "
+           "Word or PowerPoint file: take it out of the page's source.")
+        + f" {target.name} wasn't put in place."
         + pikepdf_wanted(activecontent.NO_PIKEPDF in kinds))
 
 
 def strip_active_target(target, folder):
     """Under --active-content strip, what can run taken out of the SVGs
     and PDFs in a target's folder as this run built it, as files and
-    inside its EPUBs and Word and PowerPoint files (lib/activecontent.py's
+    inside its EPUBs and Word and PowerPoint files, and of whatever else
+    an EPUB holds that's markup or a PDF (lib/activecontent.py's
     strip_folder): an author's copies, the SVGs Pandoc puts in a Word or
     PowerPoint file, and the run's own PDFs, which a page's raw LaTeX can
     give a script; and a source target's pages, copies of the book's own

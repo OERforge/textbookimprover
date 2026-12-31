@@ -120,7 +120,8 @@ CONTAINER = ('<?xml version="1.0"?>\n<container version="1.0" xmlns="urn:oasis:n
 TYPES = {".xhtml": "application/xhtml+xml", ".png": "image/png", ".css": "text/css",
          ".gif": "image/gif", ".otf": "font/otf", ".js": "text/javascript",
          ".ncx": "application/x-dtbncx+xml", ".svg": "image/svg+xml", ".jpg": "image/jpeg",
-         ".mp4": "video/mp4", ".mp3": "audio/mpeg"}
+         ".mp4": "video/mp4", ".mp3": "audio/mpeg", ".xml": "application/xml",
+         ".drawn": "image/svg+xml", ".html": "application/xhtml+xml"}
 
 
 def page(body, title="A Book", tag=' lang="en" xml:lang="en"', head="",
@@ -663,6 +664,63 @@ def case_active(work):
            == left.encode().replace(b' onclick="go()"', b"").replace(b"<script>go()</script>", b"")
            and sum(row[1] == "active-content-taken-out" for row in given.rows) == 3
            and "../left.xhtml" not in given.now or fail(given.said[-600:]))
+
+
+def case_active_members(work):
+    """--active-content strip takes what can run out of whatever the
+    archive holds that's markup, by what the manifest calls it or, where
+    it isn't listed, by its name or its first bytes, and out of a page as
+    an EPUB's reader reads it; --active-content refuse stops for each,
+    and says what suits a book's own files."""
+    script = "<script>go()</script>"
+    notes = f'<?xml version="1.0"?>\n<notes xmlns="urn:example">{script}<note>Words.</note></notes>'
+    drawn = (f'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">{script}'
+             '<rect width="1" height="1"/></svg>')
+    titled = page("<h1>T</h1><p>Words.</p>", title=f"A Book {script}",
+                  head=f"<style>h1 {{ color: red }} {script}</style>")
+    held = {"OPS/data.xml": notes, "OPS/figure.drawn": drawn, "OPS/left.xml": notes,
+            "notes/left": notes}
+    given = Given(work, pages={"a.xhtml": page("<h1>A</h1><p>Words.</p>"), "t.html": titled},
+                  files={"data.xml": notes.encode(), "figure.drawn": drawn.encode()},
+                  extra={"OPS/left.xml": notes, "notes/left": notes})
+    given.run()
+    yield ("kept as the publisher has them where nothing's asked",
+           lambda: all(given.now[name] == data.encode() for name, data in held.items())
+           and given.text("t.html").count(script) == 2 or fail(given.said[-600:]))
+    given.run("--active-content", "strip")
+    yield ("a script is out of a file the manifest lists as XML, a drawing it lists under "
+           "another name, and files it doesn't list, named .xml or by nothing, each otherwise "
+           "as it was",
+           lambda: all(given.now[name] == data.replace(script, "").encode()
+                       for name, data in held.items()) or fail(given.said[-900:]))
+    yield ("and out of a page's <title> and <style>, which an EPUB's reader reads as markup "
+           "and a browser as text, in a page named .html as publishers name them, the style "
+           "sheet's rules kept; nothing else changed",
+           lambda: given.text("t.html") == given.was["OPS/t.html"].decode().replace(script, "")
+           and "h1 { color: red }" in given.text("t.html")
+           and sorted(given.changed()) == sorted([*held, "OPS/book.opf", "OPS/t.html"])
+           or fail(repr(given.changed()) + given.text("t.html")))
+    given.run("--active-content", "refuse", code=1)
+    yield ("refuse stops at the part's own files for those the manifest lists",
+           lambda: "src/book/data.xml" in given.said and "src/book/figure.drawn" in given.said
+           or fail(given.said[-900:]))
+    unlisted = Given(os.path.join(work, "unlisted"),
+                     pages={"a.xhtml": page("<h1>A</h1><p>Words.</p>")},
+                     extra={"OPS/left.xml": notes, "notes/left": notes})
+    unlisted.run("--active-content", "refuse", code=1)
+    yield ("and at the copy for those it doesn't, which no part holds: each is named, the "
+           "files are said to be the book's own, with what to do, and nothing of LaTeX",
+           lambda: "book.epub (OPS/left.xml)" in unlisted.said
+           and "book.epub (notes/left)" in unlisted.said and "the book's own" in unlisted.said
+           and "--active-content strip" in unlisted.said and "LaTeX" not in unlisted.said
+           and not unlisted.now or fail(unlisted.said[-900:]))
+    paged = Given(os.path.join(work, "paged"), pages={"t.html": titled})
+    paged.run("--active-content", "refuse", code=1)
+    yield ("and for a page with a script only an EPUB's reader reads, said the same way, "
+           "with no report asked for",
+           lambda: "book.epub (OPS/t.html)" in paged.said and "the book's own" in paged.said
+           and "--active-content strip" in paged.said and "report it" not in paged.said
+           and not paged.now or fail(paged.said[-900:]))
 
 
 def case_own_files(work):
@@ -1337,6 +1395,7 @@ CASES = [
     ("what the copy can't change", case_left_alone),
     ("an EPUB made to do harm, or that isn't one", case_strangers),
     ("what can run taken out", case_active),
+    ("what can run in a member by another name, taken out", case_active_members),
     ("files a person has changed in the part's own folder", case_own_files),
     ("what a run leaves to decide", case_asked),
     ("a page of thousands of things to decide", case_asked_of_many),

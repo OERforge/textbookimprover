@@ -13655,6 +13655,37 @@ FRAME_GRANTS_H5P = ('<!DOCTYPE html>\n<html lang="en"><head><title>Two</title></
                     'encrypted-media *" title="An activity"></iframe></body></html>\n')
 
 
+def case_active_content_epub_as_xml(work):
+    """A page's raw HTML with markup inside a <style>, which a browser
+    reading a page takes for text and an EPUB's reader, an XML parser,
+    for markup: the check of the page's source and of the html target's
+    page pass it, as a browser would, and the EPUB's page is read as its
+    reader reads it, so under --active-content refuse and under
+    --active-content strip the html target is put in place and the EPUB
+    stops the run, which says why and what to take out."""
+    said = []
+    for option in ("refuse", "strip"):
+        folder = beside(work, option)
+        os.makedirs(folder)
+        with open(place(folder, "one.md"), "w", encoding="utf-8") as fh:
+            fh.write('# One\n\nWords.\n\n<style><img src="x.png" onerror="void(0)"/></style>\n\n'
+                     "The end.\n")
+        done = convert(folder, "targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n",
+                       arguments=("--active-content", option), fixtures=())
+        said.append((done.returncode, done.stderr, exists(folder, "html", "one.html"),
+                     exists(folder, "epub")))
+    return [
+        (f"under --active-content {option} the EPUB stops the run for the handler its reader "
+         "would read, named by its page, with why and what to do; the html target is in "
+         "place and the EPUB isn't",
+         lambda option=option, code=code, stderr=stderr, html=html, epub=epub: code != 0
+         and f"--active-content {option}: 1 of epub's pages hold what can run" in stderr
+         and "(event handlers)" in stderr and "An EPUB's reader reads a page as XML" in stderr
+         and "take it out" in stderr and "epub wasn't put in place." in stderr
+         and html and not epub or fail(stderr[-900:]))
+        for option, (code, stderr, html, epub) in zip(("refuse", "strip"), said)]
+
+
 def case_frame_grants(work):
     """What a page gives another site, under --active-content strip and
     --active-content refuse and by default: an HTML page's player as H5P's
@@ -22206,6 +22237,8 @@ CASES = [
      "and <summary>", case_raw_tags_as_checked),
     ("a target's pages read again before it's put in place, a source copy's stripped and an "
      "embedded player kept", case_active_content_pages_built),
+    ("--active-content: an EPUB's page read as its reader reads it, an XML parser",
+     case_active_content_epub_as_xml),
     ("a player's grants beyond a player's, a link's ping, and a referrer policy that sends the "
      "whole address, under each option and by default", case_frame_grants),
     ("a nested list that starts past one, through Markdown", case_list_starts),

@@ -37,7 +37,12 @@ person can judge it before the book goes out.
   elsewhere, an SVG animation that sets a link, an SVG's foreignObject,
   and an SVG that declares entities, which can hold markup no tag shows.
   A web archive (MHTML) and an HTML application are named as files this
-  check can't read.
+  check can't read. What an XML parser reads (an EPUB's page, a drawing,
+  a file served as XML) is read as one reads it too, for which every
+  element's content is markup (_xml_reading).
+- **An EPUB's members**, each as what it is to a reading system: what
+  the manifest calls it, whatever its name, then its name, then its
+  first bytes (epub_readings).
 - **An old binary Office file** (.doc, .ppt, .xls) is named as one this
   check can't read.
 
@@ -838,7 +843,7 @@ def _is_mathml(stream, files):
     # as markup inside <math> where a processor puts the formula in a page.
     if re.search(rb"<(?:[\w.-]+:)?style\b", data, re.I):
         return False
-    return markup_bytes(data, html=True) == []
+    return markup_bytes(data, html=True, xml=True) == []
 
 
 def _name_entries(tree, depth=0, seen=None):
@@ -1017,7 +1022,7 @@ def _is_plain_note(key, spec, files):
             return False
         if kind != "/text/plain" or not text.strip() or "<" in text or ">" in text \
                 or any(ord(c) < 32 and c not in "\n\r\t" or 127 <= ord(c) < 160
-                       for c in text) or markup_bytes(data):
+                       for c in text) or markup_bytes(data, xml=False):
             return False
     return True
 
@@ -1090,7 +1095,8 @@ def _is_tex_source(spec, files):
         return False
     names, streams = found
     return all(TEX_SOURCE_FILE.match(name) for name in names) \
-        and all(kind == TEX_SOURCE and markup_bytes(data) == [] for kind, data in streams)
+        and all(kind == TEX_SOURCE and markup_bytes(data, xml=False) == []
+                for kind, data in streams)
 
 
 def _is_known_file(spec, place, files):
@@ -1342,8 +1348,27 @@ def _tag_findings(found, tag, attrs, written=False):
 XSLT_NAMESPACE = "http://www.w3.org/1999/XSL/Transform"
 XSLT = ("XSLT, a style sheet that makes markup, or a file's instruction to show it through "
         "one: what it makes can't be read here")
-XSLT_INSTRUCTION = re.compile(r"""xml-stylesheet\b(?![^?]*\btype\s*=\s*["']text/css["'])""",
-                              re.I)
+XSLT_INSTRUCTION = re.compile(r"xml-stylesheet\b", re.I)
+_PSEUDO = re.compile(r"""\s+([^\s=?"'<>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+
+
+def _names_css(data):
+    """Whether a style sheet's instruction, its text from xml-stylesheet
+    on, says it names CSS: read as the instruction's own rules read it,
+    name="value" after name="value" to its end and nothing else, with one
+    type, text/css. Told by those words anywhere in it, an instruction
+    that named CSS inside another value, and XSLT as its type
+    (alternate="type='text/css'" type="text/xsl"), passed as a style
+    sheet's link (measured, 2026-12-30)."""
+    rest = data[XSLT_INSTRUCTION.match(data).end():]
+    types, at = [], 0
+    one = _PSEUDO.match(rest, at)
+    while one:
+        if one.group(1) == "type":
+            types.append((one.group(2) or one.group(3) or "").strip().lower())
+        at = one.end()
+        one = _PSEUDO.match(rest, at)
+    return rest[at:].strip() in ("", "?") and types == ["text/css"]
 
 # An escape sequence of ISO 2022's: a browser given no charset in a
 # page's header reads the page in the encoding the page names, and
@@ -1397,20 +1422,109 @@ class _Markup(HTMLParser):
         self.written = written
 
     def handle_starttag(self, tag, attrs):
-        _tag_findings(self.found, tag, attrs, self.written)
-        if any((name == "xmlns" or name.startswith("xmlns:"))
-               and (value or "").strip() == XSLT_NAMESPACE for name, value in attrs):
-            self.found.add(XSLT)
+        _tag_read(self.found, tag, attrs, self.written)
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
 
     def handle_pi(self, data):
-        if XSLT_INSTRUCTION.match(data):
+        if XSLT_INSTRUCTION.match(data) and not _names_css(data):
             self.found.add(XSLT, _cut(data.rstrip("?").strip()))
 
     def unknown_decl(self, data):
         pass
+
+
+# What an XML parser makes of markup that HTMLParser, which reads it
+# above, doesn't. The content of a <style>, a <title>, a <textarea>, an
+# <xmp>, a <noembed>, a <noframes>, or a <plaintext> is text to a browser
+# reading a page, and to HTMLParser, and markup to an XML parser, which
+# has no such element. An EPUB's reader is an XML parser for a page,
+# whatever the page's name, and so is a browser for a drawing or any file
+# served as XML: a page Pandoc's EPUB writer wrote with a book's raw
+# <style><img src="x.png" onerror="..."/></style> was well-formed, an
+# XML parser read the <img> and its handler, and the page's check found
+# nothing (measured, 2026-12-30). So what an XML parser reads is read as
+# one reads it too (xmltext.elements), up to where it isn't well-formed
+# XML, which is where such a parser stops. Where it does stop there, or
+# is in an encoding that parser doesn't read, the whole is read again
+# with every element's content taken for markup (_EveryTag), as a parser
+# that carries on would have it. A document type that declares an entity
+# is a finding already, and isn't handed to the parser, whose work for it
+# could be many times the file's size. One that gives an attribute a
+# value, which a parser adds to every element of that name with no tag
+# showing it (an onload on every <body>), is a finding too (DEFAULTED),
+# but where the value is a namespace's name: files of an old drawing
+# program declare xmlns:xlink so (one found among 26,000 SVGs that
+# programs ship; measured, 2026-12-31), and a namespace's name runs
+# nothing, an element or an attribute being judged here by its own name
+# whatever its namespace. The parser hands over each declared value
+# once, and each element's own attributes alone (xmltext.elements'
+# declared), so a hundred values declared for an element aren't counted
+# with every element of that name. Where the parser never gets as far as
+# an element, a declared value is a finding unjudged.
+DEFAULTED = ("attributes a document type gives an element a value for (<!ATTLIST), which no "
+             "tag shows")
+_DEFAULTED = re.compile(r"""<!ATTLIST\b[^>]*["']""")
+
+
+def _tag_read(found, tag, attrs, written):
+    """What a start tag holds that can run (_tag_findings), and XSLT's
+    namespace named on it."""
+    _tag_findings(found, tag, attrs, written)
+    if any((name == "xmlns" or name.startswith("xmlns:"))
+           and (value or "").strip() == XSLT_NAMESPACE for name, value in attrs):
+        found.add(XSLT)
+
+
+class _EveryTag(_Markup):
+    """_Markup, with every element's content read as markup: an XML parser
+    has no element whose content is text."""
+
+    def set_cdata_mode(self, *args, **kwargs):
+        pass
+
+
+def _most(found, other):
+    """found, a _Finding, with what other has too: each kind once, counted
+    as the reading that found more of it."""
+    for what, (count, example) in other.items():
+        if what not in found or found[what][0] < count:
+            found[what] = [count, example]
+
+
+def _xml_reading(data, text, written):
+    """_Finding of what markup holds that can run as an XML parser reads
+    it (above): data its bytes, text those as _markup_text has them."""
+    found, whole, began = _Finding(), False, []
+    if not re.search(r"<!ENTITY\b", text):
+        def opened(name, attributes):
+            if not began:
+                began.append(name)
+            _tag_read(found, name, [(attributes[at].lower(), attributes[at + 1])
+                                    for at in range(0, len(attributes), 2)], written)
+
+        def declared(element, attribute, value):
+            name = attribute.lower()
+            if not (name == "xmlns" or name.startswith("xmlns:")):
+                found.add(DEFAULTED, _cut(f"{attribute} on <{element}>"))
+            elif value.strip() == XSLT_NAMESPACE:
+                found.add(XSLT)
+        try:
+            whole = xmltext.elements(data, opened, declared=declared)[1] is None
+        except Exception:      # whatever a parser raises: it read no further
+            pass
+    if not began and DEFAULTED not in found and _DEFAULTED.search(text):
+        found.add(DEFAULTED)
+    if not whole:
+        every = _EveryTag(written)
+        try:
+            every.feed(text)
+            every.close()
+        except (AssertionError, ValueError):
+            every.found.add(MARKUP_UNREAD)
+        _most(found, every.found)
+    return found
 
 
 # Where a browser reads markup otherwise than Python's HTMLParser, which
@@ -1564,10 +1678,13 @@ def markup(path):
         return markup_bytes(fh.read(READ_LIMIT + 1), served_as_html(path))
 
 
-def markup_bytes(data, html=False, written=False):
+def markup_bytes(data, html=False, written=False, xml=None):
     """markup, for a page's or an SVG's bytes; html, where a browser reads
     them as a page (served_as_html), read as it reads them too
-    (browser_findings); written, a page the run wrote (_tag_findings)."""
+    (browser_findings); written, a page the run wrote (_tag_findings);
+    xml, where what reads them is an XML parser, read as one reads them
+    too (_xml_reading): an EPUB's page, whatever its name, and by default
+    whatever a browser doesn't read as a page."""
     if len(data) > READ_LIMIT:
         return [("", TOO_BIG, 1, "")]
     text = _markup_text(data)
@@ -1581,6 +1698,8 @@ def markup_bytes(data, html=False, written=False):
         parser.close()
     except (AssertionError, ValueError):
         parser.found.add(MARKUP_UNREAD)
+    if (not html) if xml is None else xml:
+        _most(parser.found, _xml_reading(data, text, written))
     rows = parser.found.rows()
     return _merged(rows, browser_findings(text, fragment=False, written=written)) \
         if html else rows
@@ -1636,6 +1755,229 @@ def markup_kind(path, head=None):
             and re.search(rb"multipart/related", head, re.I):
         return "unread"
     return None
+
+
+# --------------------------------------------------------------------------
+# what an EPUB's members are
+# --------------------------------------------------------------------------
+
+# An EPUB built here holds pages, SVGs, and PDFs under names that say so,
+# and nothing else but Pandoc's own files. One that's given back
+# (lib/epubremediate.py), or that a part keeps as a file, holds whatever
+# its publisher put in it, and what a member is to a reading system is
+# what the package document's manifest calls it, whatever its name: a
+# page listed as one under the name notes.xml is a page. A reader that
+# opens a member the manifest doesn't list goes by its name, or by how it
+# begins. So a member whose name doesn't say it's a page, an SVG, or a PDF
+# is read by the manifest's word for it, and where the manifest has none
+# that names markup or a PDF, as a file of its name is (markup_kind), by
+# its name and then its first bytes.
+#
+# XML that's neither a page nor a drawing (the package document, the NCX,
+# a media overlay) is read as XML, never as a page: a browser's reading
+# of a page nests each <item/> of a package document in the last, and one
+# of a thousand items was then markup that couldn't be read whole
+# (measured, 2026-12-30). The XML reading finds a script, a handler, a
+# script's address, XSLT, and declared entities whatever the namespace
+# (tried on 26 shapes, 2026-12-30), and nothing in a package document, an
+# NCX, a media overlay, a container, an encryption list, or a property
+# list as they're written.
+CONTAINER = "META-INF/container.xml"
+PACKAGE_KIND = "application/oebps-package+xml"
+# The most package documents one container is followed to.
+MOST_PACKAGES = 16
+# The attributes a member is listed by: a rootfile's, and an item's.
+_LISTED_BY = ("full-path", "href", "media-type")
+
+
+def _epub_path(folder, address):
+    """The member an address in a package document names, from the folder
+    the document is in, as a reading system follows it: its escapes read,
+    nothing from a "?" or a "#" on, and no ".." above the archive's top.
+    None for an address elsewhere, or none."""
+    from urllib.parse import unquote
+    address = re.split(r"[?#]", address or "", maxsplit=1)[0].strip()
+    if not address or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", address):
+        return None
+    return posixpath.normpath("/" + posixpath.join(folder, unquote(address))).lstrip("/")
+
+
+def _own_elements(archive, name, opened):
+    """One of an EPUB's own files, the container or a package document,
+    read as a parser reads it, as far as it does: opened(name, {attribute:
+    value}) called for each element as it comes (xmltext.elements: names
+    lowercase, without their prefixes), nothing kept, since a package
+    document of 32 MB has two million. A document type is no bar, as an
+    NCX's or an old package document's names one, and a value it gives an
+    item's or a rootfile's address or media type is read as a parser
+    applies it, to each that has none of its own (the first declared, as
+    XML has it). A file that declares an entity isn't handed to the
+    parser (_xml_reading), nor one that isn't there, is too big, or is in
+    an encoding this module doesn't read: its members are then read by
+    their names and first bytes, and the file itself is a finding."""
+    try:
+        info = archive.getinfo(name)
+    except KeyError:
+        return
+    data = None if info.is_dir() else _read_member(archive, info)
+    text = None if data is None else _markup_text(data)
+    if text is None or re.search(r"<!ENTITY\b", text):
+        return
+    given = {}
+
+    def declared(element, attribute, value):
+        if element in ("item", "rootfile") and attribute in _LISTED_BY:
+            given.setdefault((element, attribute), value)
+
+    def each(element, attributes):
+        own = dict(zip(attributes[::2], attributes[1::2]))
+        for attribute in _LISTED_BY:
+            if attribute not in own and (element, attribute) in given:
+                own[attribute] = given[(element, attribute)]
+        opened(element, own)
+    try:
+        xmltext.elements(data, each, declared=declared)
+    except Exception:       # whatever a parser raises: read as far as it got
+        pass
+
+
+def _folded(name):
+    """A member's name as a file system that folds names would compare it."""
+    import unicodedata
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _epub_listed(archive, names):
+    """{a member's name: [(kind, html)]} for an EPUB, each way its
+    manifests' media types have the member read (_media_reading), three
+    at most: each package document its container names, and each item of
+    their manifests, by the name in names that the address leads to, or
+    the one that only differs from it as a folding file system's names
+    do. {} where the container can't be read: every member is then read
+    by its name and its first bytes."""
+    listed, folded = {}, {}
+    for name in names:
+        folded.setdefault(_folded(name), name)
+
+    def note(path, kind):
+        reading = _media_reading(kind)
+        name = reading and (path if path in names else folded.get(_folded(path or "")))
+        if name and reading not in listed.setdefault(name, []):
+            listed[name].append(reading)
+    packages = []
+
+    def rootfile(element, attributes):
+        path = _epub_path("", attributes.get("full-path")) if element == "rootfile" else None
+        if path and path not in packages and len(packages) < MOST_PACKAGES:
+            packages.append(path)
+            note(path, PACKAGE_KIND)
+    _own_elements(archive, CONTAINER, rootfile)
+    for package in packages:
+        folder = posixpath.dirname(package)
+
+        def item(element, attributes):
+            if element == "item":
+                note(_epub_path(folder, attributes.get("href")),
+                     (attributes.get("media-type") or "").split(";")[0].strip().lower())
+        _own_elements(archive, package, item)
+    return listed
+
+
+def _media_reading(kind):
+    """(kind, html) that a manifest's media type has a member read by, as
+    _left_in takes them, or None for a type that names neither markup nor
+    a PDF: a page's HTML as a browser reads a page, and XHTML, an SVG, and
+    any other XML as XML. Three readings in all, so that a manifest
+    listing one member a million ways is held as three."""
+    if kind == "text/html":
+        return "markup", True
+    if kind == "application/pdf":
+        return "pdf", None
+    if kind in ("application/xml", "text/xml") or kind.endswith("+xml"):
+        return "markup", False
+    return None
+
+
+_BEGINS_XML = re.compile(rb"(?:\xef\xbb\xbf)?\s*<\?xml\b")
+
+
+def _named_readings(name, head):
+    """[(kind, html)] that a member's name has it read by, and where the
+    name is nothing known its first bytes, as markup_kind has a file read;
+    head, called for those bytes only then. Nothing here opens a file: a
+    member's name is a stranger's. Markup under a name nothing knows is
+    read as it begins, since that's how a browser handed a file of no type
+    takes it: as XML where it begins as XML, and as a page too where it
+    holds one, which is XML to that browser and a page to a reader that
+    looks for <html>."""
+    import filekinds
+    lower = name.lower()
+    ext = os.path.splitext(lower)[1]
+    if ext in UNREAD_EXTENSIONS:
+        return [("unread", None)]
+    if lower.endswith(PAGE_EXTENSIONS + (".svg",) + MARKUP_EXTENSIONS):
+        return [("markup", served_as_html(name))]
+    if lower.endswith(GZIP_EXTENSIONS):
+        return [("gzip", None)]
+    if lower.endswith(EXTENSIONS) or ext in filekinds.EXPECTED:
+        return []
+    head = head()
+    kind = filekinds.sniff(head)
+    if kind == "html":
+        return ([("markup", False)] if _BEGINS_XML.match(head) else []) + [("markup", True)]
+    if kind in ("svg", "xml"):
+        return [("markup", False)]
+    if re.match(rb"\s*(MIME-Version|Content-Type)\s*:", head, re.I) \
+            and re.search(rb"multipart/related", head, re.I):
+        return [("unread", None)]
+    return []
+
+
+def _member_head(archive, info):
+    """A zip member's first bytes, as many as a file's kind is told by."""
+    import filekinds
+    with contextlib.closing(bags.member_pieces(archive, info)) as pieces:
+        return next(pieces, b"")[:filekinds.HEAD]
+
+
+def epub_readings(archive, infos):
+    """{a member's name: [(kind, html)]} for each member of an EPUB that's
+    read for what can run otherwise than its name alone has it read: each
+    way the manifest's media types have it read, and, where they name
+    neither markup nor a PDF, the way its name and first bytes do (above).
+    A member its name says is a page, an SVG, or a PDF is read so by the
+    callers already, a page as XML too (_epub_page_findings), and is here
+    only for another way the manifest has it read: a page named .xhtml,
+    or a drawing, that's listed as HTML is a page as a browser reads one.
+    The readings are _left_in's: kind "markup", "pdf",
+    "gzip", or "unread", and for markup whether a browser reads it as a
+    page (html) or as XML."""
+    names = {info.filename for info in infos if not info.is_dir()}
+    listed = _epub_listed(archive, names)
+    readings = {}
+    for info in infos:
+        name, lower = info.filename, info.filename.lower()
+        if info.is_dir():
+            continue
+        found = list(listed.get(name, ()))
+        if lower.endswith(".pdf"):
+            own = [("pdf", None)]
+        elif lower.endswith(PAGE_EXTENSIONS):
+            # The pages' check reads each as XML, and as a page by its name.
+            own = [("markup", False), ("markup", served_as_html(name))]
+        elif lower.endswith(".svg"):
+            own = [("markup", False)]
+        elif lower.endswith(GZIP_EXTENSIONS):
+            # Packed: what the manifest calls it is read through that.
+            own, found = [], [("gzip", None)]
+        else:
+            own = []
+            if not found:
+                found = _named_readings(name, lambda: _member_head(archive, info))
+        found = [reading for reading in found if reading not in own]
+        if found:
+            readings[name] = found
+    return readings
 
 
 def check(path):
@@ -1709,7 +2051,10 @@ class _Cleaner(HTMLParser):
     what isn't changed is written as it was read, character for
     character."""
 
-    def __init__(self):
+    def __init__(self, every=False):
+        # every: each element's content read as markup, as an XML parser
+        # reads it (_EveryTag).
+        self.every = every
         super().__init__(convert_charrefs=False)
         self.out, self.found, self.skipping = [], _Finding(), []
         # Players kept and not yet closed, whose end tags are written.
@@ -1721,6 +2066,10 @@ class _Cleaner(HTMLParser):
 
     def _keep(self):
         return not self.skipping
+
+    def set_cdata_mode(self, *args, **kwargs):
+        if not self.every:
+            super().set_cdata_mode(*args, **kwargs)
 
     def _tag(self, tag, attrs, closed):
         tag_l = tag.lower()
@@ -1917,10 +2266,12 @@ def done(what):
     return "taken out"
 
 
-def clean_html(text):
+def clean_html(text, every=False):
     """(text without its active parts, [(what, count, example)]): an HTML
     fragment, a page, or a template written again as it was but for what
-    this module finds active in it, which goes (the module's description).
+    this module finds active in it, which goes (the module's description);
+    every, with each element's content read as markup, as an XML parser
+    reads what a browser reading a page takes for text (_xml_reading).
     A fragment is cut where a script or a foreignObject opens and isn't
     closed in it. Where it holds a sequence that changes a browser's
     character set (SWITCH), every escape character goes first, and the
@@ -1929,7 +2280,7 @@ def clean_html(text):
     if switched:
         shown = _switch_shown(text)
         text = text.replace("\x1b", "")
-    cleaner = _Cleaner()
+    cleaner = _Cleaner(every)
     if switched:
         cleaner.found[SWITCH] = [switched, shown]
     try:
@@ -2379,17 +2730,18 @@ def strippable(path):
     return _file_kind(path) in ("pdf", "markup", "gzip")
 
 
-def strip_svg_bytes(data):
+def strip_svg_bytes(data, every=False):
     """(bytes, [(what, count, example)], why left): an SVG's bytes with
     what can run in it taken out, UTF-8 or ASCII, the rest as it was;
     one that can't be, the same bytes and why: in another encoding, or
     taken out whole, which would leave nothing of it (markup a browser
-    would still find live once cleaned, clean_html, among it)."""
+    would still find live once cleaned, clean_html, among it). every,
+    clean_html's."""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return data, [], "not UTF-8, which the run can't strip"
-    cleaned, rows = clean_html(text)
+    cleaned, rows = clean_html(text, every)
     if not rows:
         return data, [], None
     if not cleaned.strip():
@@ -2678,18 +3030,21 @@ def holds(whats):
     return "holds what can run in a reader's browser, and can't all be read"
 
 
-def _left_in(name, data, kind=None):
+def _left_in(name, data, kind=None, html=None):
     """What check still finds in a stripped file's bytes, or a PDF's path,
     [(what, count, example)], a link to another PDF beside it kept; kind,
-    _file_kind's, or by the name, an SVG's or a PDF's."""
+    _file_kind's, or by the name, an SVG's or a PDF's; html, whether
+    markup is read as a browser reads a page, by the name where it's None
+    (an EPUB's member is read as its manifest says: epub_readings)."""
     import io
     kind = _kind_of(name, kind)
+    html = served_as_html(name) if html is None else html
     if kind == "gzip":
         inner = _gunzip(data)
         rows = [("", PACKED_TOO_BIG, 1, "")] if inner is None \
-            else markup_bytes(inner, served_as_html(name))
+            else markup_bytes(inner, html)
     elif kind == "markup":
-        rows = markup_bytes(data, served_as_html(name))
+        rows = markup_bytes(data, html)
     elif kind == "unread":
         rows = [("", UNREAD_EXTENSIONS.get(os.path.splitext(name.lower())[1],
                                            UNREAD_EXTENSIONS[".mht"]), 1, "")]
@@ -2698,19 +3053,48 @@ def _left_in(name, data, kind=None):
     return [(what, count, example) for _, what, count, example in rows]
 
 
-def _found_in(name, data, kind=None):
+def _found_in(name, data, kind=None, html=None):
     """_left_in, for a file the run checks and doesn't strip: one that
     can't be read is a finding."""
     try:
-        return _left_in(name, data, kind)
+        return _left_in(name, data, kind, html)
     except Exception as exc:
         return [(unread(exc), 1, "")]
+
+
+def _member_readings(archive, infos, zip_name):
+    """{a member's name: [(kind, html)]} of the members of a zip that are
+    checked and stripped: an SVG and a PDF by their names, as (None, None),
+    and in an EPUB of no more members than are read (MEMBERS_LIMIT) every
+    member that's markup or a PDF by what the manifest calls it, or by how
+    it's named and begins, otherwise than its name alone says
+    (epub_readings); a page as its name has it read is check_pages' and a
+    copy's own to read."""
+    readings = epub_readings(archive, infos) \
+        if zip_name.lower().endswith(".epub") and len(infos) <= MEMBERS_LIMIT else {}
+    for info in infos:
+        if not info.is_dir() and info.filename.lower().endswith(STRIPPED_FILES):
+            readings[info.filename] = [(None, None)] + readings.get(info.filename, [])
+    return readings
+
+
+def _member_found(name, data, readings):
+    """_found_in by each of a member's readings, each kind of finding once,
+    with the most found of it."""
+    rows = {}
+    for kind, html in readings:
+        for what, count, example in _found_in(name, data, kind, html):
+            if what not in rows or rows[what][0] < count:
+                rows[what] = (count, example)
+    return [(what, count, example) for what, (count, example) in rows.items()]
 
 
 def check_folder(folder):
     """What can run in the SVGs and PDFs under folder, no link followed,
     as files and inside its EPUBs and Word and PowerPoint files
-    (STRIPPED_ZIPS), as strip_folder would find it, a link to another PDF
+    (STRIPPED_ZIPS), and in whatever else an EPUB holds that's markup or a
+    PDF by its manifest's word, its name, or its first bytes
+    (epub_readings), as strip_folder would find it, a link to another PDF
     beside it not counted: [(the file's path from folder, the member or
     "", what, count, example)]. For --active-content refuse, the run's own
     PDFs among them, where a page's raw LaTeX, or its link to a run: or
@@ -2742,26 +3126,27 @@ def check_folder(folder):
                     if len(infos) > MEMBERS_LIMIT:
                         rows.append((where, "", MANY_MEMBERS, len(infos), ""))
                         continue
+                    readings = _member_readings(archive, infos, name)
                     for info in infos:
-                        if info.is_dir() or not info.filename.lower().endswith(STRIPPED_FILES):
+                        if info.filename not in readings:
                             continue
                         data = _read_member(archive, info)
                         found = [(TOO_BIG, 1, "")] if data is None \
-                            else _found_in(info.filename, data)
+                            else _member_found(info.filename, data, readings[info.filename])
                         rows += [(where, info.filename) + row for row in found]
             except bags.UNREAD_ZIP as exc:
                 rows.append((where, "", f"not read ({type(exc).__name__})", 1, ""))
     return rows
 
 
-def _strip_gzip_bytes(data):
+def _strip_gzip_bytes(data, every=False):
     """strip_svg_bytes through a gzip stream, written again as gzip with
     no name or time in its header."""
     import gzip
     inner = _gunzip(data)
     if inner is None:
         return data, [], "compressed markup too big or broken to strip"
-    new, rows, why = strip_svg_bytes(inner)
+    new, rows, why = strip_svg_bytes(inner, every)
     if why or not rows:
         return data, rows, why
     return gzip.compress(new, mtime=0), rows, None
@@ -2775,7 +3160,7 @@ def _may_hold_xslt(data):
     return b"xsl/transform" in plain or b"xml-stylesheet" in plain
 
 
-def _strip_bytes(name, data, kind=None):
+def _strip_bytes(name, data, kind=None, html=None):
     kind = _kind_of(name, kind)
     if kind == "unread":
         return data, [], _left_in(name, data, kind)[0][0]
@@ -2791,15 +3176,24 @@ def _strip_bytes(name, data, kind=None):
     if why:
         # Left as it is: what holds nothing that can run needn't stop the run.
         try:
-            holds = [row for row in _left_in(name, data, kind) if row[0] not in NOTICES]
+            holds = [row for row in _left_in(name, data, kind, html) if row[0] not in NOTICES]
         except Exception:
             holds = True
         return data, rows, why if holds else None
-    # What's left is looked for where something was taken out, and where
-    # the file may hold XSLT, which the check finds and no stripper takes
-    # out: a style sheet stripped of what it would make is no style sheet.
-    left = [row for row in _left_in(name, new, kind) if row[0] not in NOTICES] \
-        if rows or (kind == "markup" and _may_hold_xslt(new)) else []
+    # What's left is looked for where something was taken out, where the
+    # file may hold XSLT, which the check finds and no stripper takes
+    # out (a style sheet stripped of what it would make is no style
+    # sheet), and where an XML parser reads the file, which the cleaner
+    # doesn't read as one does: what such a parser still finds is taken
+    # out again with every element's content read as markup.
+    as_xml = kind in ("markup", "gzip") and not (served_as_html(name) if html is None else html)
+    left = [row for row in _left_in(name, new, kind, html) if row[0] not in NOTICES] \
+        if rows or as_xml or (kind == "markup" and _may_hold_xslt(new)) else []
+    if left and as_xml:
+        again, more, unread = stripper(data, True)
+        if not unread and not [row for row in _left_in(name, again, kind, html)
+                               if row[0] not in NOTICES]:
+            return again, more, None
     if left:
         return data, rows, "still holds " + ", ".join(w for w, _, _ in left[:4])
     return new, rows, None
@@ -2809,8 +3203,10 @@ def strip_file(path):
     """A file a target copies as it is, stripped in place: an SVG, a PDF,
     or markup other than a page, compressed or not (_file_kind), or each
     SVG or PDF member of an EPUB, a Word file, or a PowerPoint file
-    (STRIPPED_FILES in STRIPPED_ZIPS), every other member and each
-    member's entry kept. A web archive can't be, and is left.
+    (STRIPPED_FILES in STRIPPED_ZIPS), and whatever else an EPUB holds
+    that's markup or a PDF but a page by its name (_member_readings),
+    every other member and each member's entry kept. A web archive can't
+    be, and is left.
     [(the member or "", what, count, example)] taken out, and [(the
     member or "", why)] for each that holds what can run and can't be
     stripped, which is left as it was."""
@@ -2832,13 +3228,35 @@ def strip_file(path):
         return [], []
     taken, left, changed = [], [], {}
     with zipfile.ZipFile(path) as archive:
-        for info in archive.infolist():
-            if info.is_dir() or not info.filename.lower().endswith(STRIPPED_FILES):
+        infos = archive.infolist()
+        try:
+            readings = _member_readings(archive, infos, path)
+        except bags.UNREAD_ZIP as exc:
+            # A member whose first bytes tell what it is couldn't be read:
+            # the check's word for such a zip (check_folder).
+            return [], [("", f"not read ({type(exc).__name__})")]
+        for info in infos:
+            if info.filename not in readings:
+                continue
+            (kind, html), others = readings[info.filename][0], readings[info.filename][1:]
+            if kind and info.file_size > READ_LIMIT:
+                left.append((info.filename, TOO_BIG))
                 continue
             data = bags.read_member(archive, info)
-            new, rows, why = _strip_bytes(info.filename, data)
-            if why:
-                left.append((info.filename, why))
+            # One read otherwise than by its name is left alone unless that
+            # reading finds something: the cleaner reads as a page is read,
+            # and can't read a long package document whole.
+            if kind and not [what for what, _count, _example
+                             in _member_found(info.filename, data, readings[info.filename])
+                             if what not in NOTICES]:
+                continue
+            new, rows, why = _strip_bytes(info.filename, data, kind, html)
+            # One the manifest lists two ways is read the other way too.
+            still = [] if why else [what for what, _count, _example
+                                    in _member_found(info.filename, new, others)
+                                    if what not in NOTICES]
+            if why or still:
+                left.append((info.filename, why or "still holds " + ", ".join(still[:4])))
                 continue
             taken += [(info.filename, w, c, e) for w, c, e in rows]
             if new != data:
@@ -2885,12 +3303,13 @@ def strip_folder(folder):
 # is kept.
 
 
-def _page_findings(name, data):
+def _page_findings(name, data, xml=None):
     """What can run in a page's bytes as a browser reads it, [(what,
     count, example)], a notice (a book's embedded player) left out, and a
-    picture Pandoc wrote as an <embed> not counted (_written_picture)."""
+    picture Pandoc wrote as an <embed> not counted (_written_picture);
+    xml, markup_bytes', True for a page an EPUB holds."""
     try:
-        rows = markup_bytes(data, served_as_html(name), written=True)
+        rows = markup_bytes(data, served_as_html(name), written=True, xml=xml)
     except Exception as exc:   # as _found_in: anything is a finding, not a traceback
         return [(f"not read ({type(exc).__name__})", 1, "")]
     return [(what, count, example) for _, what, count, example in rows if what not in NOTICES]
@@ -2911,7 +3330,9 @@ def _pages_under(folder):
 
 def _epub_page_findings(path, where):
     """[(where, the member, what, count, example)] for each page inside
-    an EPUB, each read no further than it declares."""
+    an EPUB, each read no further than it declares, and as an XML parser
+    reads it, which an EPUB's reader is, beside how its name has it
+    read."""
     rows = []
     try:
         with zipfile.ZipFile(path) as archive:
@@ -2923,7 +3344,7 @@ def _epub_page_findings(path, where):
                     continue
                 data = _read_member(archive, info)
                 found = [(TOO_BIG, 1, "")] if data is None \
-                    else _page_findings(info.filename, data)
+                    else _page_findings(info.filename, data, xml=True)
                 rows += [(where, info.filename) + row for row in found]
     except bags.UNREAD_ZIP as exc:
         rows.append((where, "", f"not read ({type(exc).__name__})", 1, ""))
@@ -2963,17 +3384,23 @@ def _own_scripts_findings(data, own_script):
             if what not in NOTICES]
 
 
-def strip_page_bytes(name, data):
+def strip_page_bytes(name, data, xml=None):
     """A page's bytes with what can run taken out, as raw HTML's is
     (clean_html), a book's embedded player kept: (the bytes, [(what, count,
     example)] taken, why it couldn't be or None). One that couldn't is as
-    it was."""
+    it was. xml, _page_findings': what an XML parser still finds in the
+    page is taken out again with every element's content read as markup
+    (clean_html's every)."""
     if len(data) > READ_LIMIT:
         return data, [], TOO_BIG
-    if not _page_findings(name, data):
+    if not _page_findings(name, data, xml):
         return data, [], None
     new, rows, why = strip_svg_bytes(data)
-    still = [] if why else _page_findings(name, new)
+    still = [] if why else _page_findings(name, new, xml)
+    if still and ((not served_as_html(name)) if xml is None else xml):
+        again, more, unread = strip_svg_bytes(data, True)
+        if not unread and not _page_findings(name, again, xml):
+            return again, more, None
     if why or still:
         return data, [], why or "still holds " + ", ".join(w for w, _, _ in still[:4])
     return new, rows, None

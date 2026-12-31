@@ -219,7 +219,7 @@ def ill_formed(data):
     return None
 
 
-def elements(data, opened, text_of=()):
+def elements(data, opened, text_of=(), declared=None):
     """Reads data, a part's bytes, as an XML parser does, whatever its
     encoding, its quotes, a character reference in a value, or a prefix:
     calls opened(name, attributes) for each element, its name lowercase
@@ -229,7 +229,14 @@ def elements(data, opened, text_of=()):
     says of a part that isn't well-formed XML, read up to there, or None;
     one nested past MAX_DEPTH is read no further either. Namespaces aren't
     resolved (ill_formed). A part that declares a document type isn't for
-    this: ask declares_type first."""
+    this: ask declares_type first. But for a caller that reads files which
+    may declare one, and gives declared: declared(element, attribute,
+    value) is called for each attribute the document type gives a value
+    (<!ATTLIST with a default), the element's name as opened gets it, and
+    opened then gets each element's own attributes alone. A parser adds a
+    declared value to every element of the name, so handing them over
+    with each would cost the declarations times the elements; a file that
+    declares an entity is still not for this."""
     texts, held, depth = [], [], 0
 
     def start(name, attributes):
@@ -257,6 +264,11 @@ def elements(data, opened, text_of=()):
     parser.StartElementHandler, parser.EndElementHandler = start, end
     if text_of:
         parser.CharacterDataHandler = words
+    if declared is not None:
+        parser.specified_attributes = True
+        parser.AttlistDeclHandler = lambda element, attribute, _kind, value, _required: \
+            None if value is None else declared(element.rsplit(":", 1)[-1].lower(),
+                                                attribute, value)
     why = None
     try:
         parser.Parse(data, True)

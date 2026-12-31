@@ -767,7 +767,9 @@ class Copy:
         again. A page the manifest doesn't name is a page all the same to
         whatever opens it, and to the run, which reads the copy's pages by
         their names: left as it was, it stopped a run that had been asked
-        to take such things out."""
+        to take such things out. Each is read as an EPUB's reader reads
+        it, as XML, whatever its name, as well as how its name has a
+        browser read it (activecontent.strip_page_bytes' xml)."""
         import activecontent
         files = list(self.package.manifest.values())
         named = {path for path, _kind, _properties in files}
@@ -776,7 +778,8 @@ class Copy:
             if path not in self.held or not (kind == PAGE_KIND or path.lower().endswith(
                     activecontent.PAGE_EXTENSIONS)):
                 continue
-            data, taken, _why = activecontent.strip_page_bytes(path, self.content(path))
+            data, taken, _why = activecontent.strip_page_bytes(path, self.content(path),
+                                                               xml=True)
             if taken:
                 self.changed[path] = data
                 self.say(path, "active-content-taken-out", "; ".join(
