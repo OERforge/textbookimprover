@@ -639,14 +639,17 @@ def case_strangers(work):
 def case_active(work):
     """--active-content strip takes what can run out of the copy, and the
     manifest's word that a page has a script."""
+    left = page('<h1>Left</h1><p onclick="go()">Words.</p><script>go()</script>')
     given = Given(work, pages={"a.xhtml": page(
         '<h1>A</h1><p onclick="go()">Words.</p><script>go()</script>'), "b.xhtml": page(
-        '<h1>B</h1>')}, properties={"a.xhtml": "scripted x-own:\\1&amp;"})
+        '<h1>B</h1>')}, properties={"a.xhtml": "scripted x-own:\\1&amp;"},
+        extra={"OPS/left.XHTML": left, "notes/left.htm": left, "../left.xhtml": left})
     given.run()
     kept = given.text("a.xhtml")
     yield ("kept as the publisher has it where nothing's asked, its manifest too",
            lambda: "<script>go()</script>" in kept and 'onclick="go()"' in kept
-           and 'properties="scripted x-own:' in given.text("book.opf"))
+           and 'properties="scripted x-own:' in given.text("book.opf")
+           and given.now["OPS/left.XHTML"] == given.now["notes/left.htm"] == left.encode())
     given.run("--active-content", "strip")
     yield ("and out where it is, the page's own markup otherwise as it was",
            lambda: given.text("a.xhtml") == given.was["OPS/a.xhtml"].decode().replace(
@@ -654,6 +657,12 @@ def case_active(work):
            and ' properties="x-own:\\1&amp;"' in given.text("book.opf")
            and any(row[1] == "active-content-taken-out" for row in given.rows)
            and "OPS/b.xhtml" not in given.changed() or fail(given.text("a.xhtml")))
+    yield ("and out of a page the archive has that its manifest doesn't name, wherever it is, "
+           "but one that's left out of the copy: one left as it was stopped the run",
+           lambda: given.now["OPS/left.XHTML"] == given.now["notes/left.htm"]
+           == left.encode().replace(b' onclick="go()"', b"").replace(b"<script>go()</script>", b"")
+           and sum(row[1] == "active-content-taken-out" for row in given.rows) == 3
+           and "../left.xhtml" not in given.now or fail(given.said[-600:]))
 
 
 def case_own_files(work):

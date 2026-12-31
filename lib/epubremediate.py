@@ -764,9 +764,15 @@ class Copy:
         reading order or not (--active-content strip), and the manifest's
         word that a page has a script with the page's last. One it can't
         be taken out of stays, and stops the run, which reads the copy
-        again."""
+        again. A page the manifest doesn't name is a page all the same to
+        whatever opens it, and to the run, which reads the copy's pages by
+        their names: left as it was, it stopped a run that had been asked
+        to take such things out."""
         import activecontent
-        for path, kind, properties in self.package.manifest.values():
+        files = list(self.package.manifest.values())
+        named = {path for path, _kind, _properties in files}
+        files += [(path, "", "") for path in sorted(self.held - named - self.outside)]
+        for path, kind, properties in files:
             if path not in self.held or not (kind == PAGE_KIND or path.lower().endswith(
                     activecontent.PAGE_EXTENSIONS)):
                 continue
