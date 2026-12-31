@@ -101,7 +101,12 @@ DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 
 class Failed(Exception):
-    """Why there's no EPUB to give back, in words for a person."""
+    """Why there's no EPUB to give back, in words for a person. told: a
+    program that was run said them already, as it failed."""
+
+    def __init__(self, why, told=False):
+        super().__init__(why)
+        self.told = told
 
 
 def digest_of(path):
@@ -216,8 +221,9 @@ class Job:
                                self.lifeline)
         if code and not may_fail:
             # Its last words, and the EPUB by its name, not where it was put.
-            raise Failed("\n".join(last or self.warned).replace(self.work + os.sep, "")
-                         or f"{program} ended with {code} and said nothing")
+            words = "\n".join(last or self.warned).replace(self.work + os.sep, "")
+            raise Failed(words or f"{program} ended with {code} and said nothing",
+                         told=bool(words))
         return code
 
     def unpack(self, epub, title, digest, sandbox):
@@ -604,10 +610,9 @@ def by_hand(args):
         made = job.remediate(epub, os.path.splitext(os.path.basename(epub))[0], args.form,
                              active_content=args.active_content, sandbox=not args.no_sandbox)
     except Failed as why:
-        # Where the reason is lines, or there's no project yet, the program
-        # that failed has said it.
-        told = job.folder is None or len(str(why).splitlines()) > 1
-        sys.exit(f"{args.epub} isn't remediated" + ("." if told else f": {why}."))
+        # Its first line: a warning after it was shown as it was heard.
+        sys.exit(f"{args.epub} isn't remediated"
+                 + ("." if why.told else f": {str(why).splitlines()[0]}."))
     reports = projectpaths.of(job.folder).report("", PART)
     print(f"The remediated EPUB is {made}. What's left to decide is in {reports}, and the "
           f"answers go into {os.path.join(job.folder, 'sidecars', PART)}/.")

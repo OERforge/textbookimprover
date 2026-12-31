@@ -1550,6 +1550,23 @@ def case_by_hand(work):
            and "isn't a zip" in no_epub.stdout + no_epub.stderr
            and sorted(os.listdir(os.path.join(work, "projects"))) == projects
            or fail(none.stderr + no_epub.stdout + no_epub.stderr))
+    scripted = epub(os.path.join(work, "Scripted.epub"), {"a.xhtml": page(
+        "<h1>A</h1><script>go()</script>")}, properties={"a.xhtml": "scripted"})
+    refused = run(scripted, "--active-content", "refuse")
+    folder = next(name for name in os.listdir(os.path.join(work, "projects"))
+                  if name.startswith("scripted-"))
+    with open(os.path.join(work, "projects", folder, "conversion.yaml"), "w",
+              encoding="utf-8") as fh:
+        fh.write("targets:\n  mine:\n    format: html\n")
+    edited = run(scripted)
+    yield ("why a run stopped is said once, by the run, and what this program finds itself, by it",
+           lambda: refused.returncode == 1 and refused.stdout.count("Nothing was converted.") == 1
+           and refused.stderr == f"{scripted} isn't remediated.\n"
+           and edited.returncode == 1 and edited.stderr.startswith(
+               f"{scripted} isn't remediated: ")
+           and edited.stderr.endswith("delete the file and it's written again.\n")
+           and "has been edited" not in edited.stdout
+           or fail(refused.stdout + refused.stderr + edited.stderr))
 
 
 CASES = [
