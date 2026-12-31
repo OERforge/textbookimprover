@@ -16,9 +16,11 @@ textbookimprover-unpack-epub - unpack an EPUB into a project's sources
 
 # DESCRIPTION
 
-`unpack-epub.py` reads an EPUB and never writes to it. It writes one HTML page for each content document, named for it and changed only so that its references point to where the files now are; the book's images and other files at the paths they had beside the package document; and `project.yaml`, holding what the package document said about the book and, as `contents`, the order the navigation document gives.
+`unpack-epub.py` reads an EPUB and never writes to it. It writes one HTML page for each content document, named for it and changed only so that it is in UTF-8 and its references point to where the files now are; the book's images and other files at the paths they had beside the package document, or in `outside/` where they were kept outside its folder; and `project.yaml`, holding what the package document said about the book and, as `contents`, the order the navigation document gives.
 
-`unpack-report.csv` lists, among other things, a file in the spine that the navigation never names, a page that appears to be the book's own table of contents, and a navigation entry that points inside a page.
+`unpack-report.csv` lists, among other things, a file in the spine that the navigation never names, a page that appears to be the book's own table of contents, a navigation entry that points inside a page, and the picture the package names as the cover.
+
+A book whose pages a store's DRM has encrypted is not unpacked, and the program says why.
 
 The project it writes is one [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) builds. What the unpacking noticed and did not decide is listed in `unpack-report.csv`.
 

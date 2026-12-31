@@ -70,7 +70,7 @@ The plug-in sends the EPUB to TextbookImprover and gets the new one back through
 | There's no `bin/remediate-epub.py` in the folder | The folder isn't TextbookImprover's, or holds a version older than the plug-in. |
 | PyYAML isn't installed, or Pandoc isn't on the path | The plug-in runs TextbookImprover with what a new terminal has. An environment you activate by hand isn't active there, so install what's missing for the `python3` it names, as [Installation](installation.md#requirements) has it. |
 | TextbookImprover wasn't there after 90 seconds | Something in your shell's startup files is waiting for an answer. Open a terminal and see what it asks. |
-| There's no sandbox | Install bubblewrap ([The sandbox](installation.md#recommended-bubblewrap-for-the-sandbox)), or turn the sandbox off for a book you trust. |
+| There's no sandbox | Install bubblewrap ([The sandbox](installation.md#requirements)), or turn the sandbox off for a book you trust. |
 | Another run is going in this project | The same book is being converted somewhere else. Wait for that to end. |
 | Media references could not be resolved | A page shows a picture the EPUB hasn't got, so the book can't be rebuilt. Ask for the copy, which is given back without it, or put the picture in with Calibre's editor. |
 | Files aren't what their names say | A picture in the EPUB is empty, or is a web page or something else under a picture's name, and nothing opens it. Take it out, or put the right one in, with Calibre's editor. |
