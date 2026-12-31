@@ -18,7 +18,7 @@ textbookimprover-build-epub - assemble a book's pages into an EPUB 3
 
 `build-epub.py` builds the `epub3` targets `conversion.yaml` declares, or the one `--target` names. [**textbookimprover-convert**(1)](textbookimprover-convert.1.md) runs it; run by itself, it needs the filtered intermediates a conversion wrote (_page_`.filtered.json`), which it reads in place of the HTML pages.
 
-The book's structure is `project.contents`, the tree the cartridge's organization is built from, or the packager's guess from the files' names where there is none. A group becomes a heading, a page a heading at its depth, and the page's own headings continue below it. The accessibility metadata in the package document is computed from what the run found: the EPUB says its images have alternative text only when every one does.
+The book's structure is `project.contents`, the tree the cartridge's organization is built from, or the packager's guess from the files' names where there is none. A group becomes a heading, a page a heading at its depth, and the page's own headings continue below it. The accessibility metadata in the package document is computed from what the run found: the EPUB says its images have alternative text only when every one does, and none of that text is in doubt (`image-alt-missing.csv`).
 
 Run by itself, the program holds itself and the programs it starts to the limits a run gives its programs, since a file it reads may come from anyone: `--max-memory`, `--max-time`, `--max-file-size`, and `--max-processes` set them. Started by a run, it has the run's.
 

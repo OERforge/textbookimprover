@@ -420,6 +420,87 @@ def case_claims(work):
            or fail(repr(moving.metadata())))
 
 
+def case_doubted(work):
+    """What a picture's text says of it is a person's to judge: while one is
+    asked about, neither the copy nor the book rebuilt claims alternative
+    text for its images, and a person's answer settles it, that a text
+    stands as it is among them."""
+    drawn = ('<div><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink'
+             '" viewBox="0 0 1 1"><title>Image</title><image width="1" height="1" '
+             'xlink:href="c.png"/></svg></div>')
+    given = Given(os.path.join(work, "ours"), pages={"a.xhtml": page(
+        '<h1>A</h1><p><img src="a.png" alt="IMG_2041"/> <img src="b.png" alt="A dot"/> '
+        f'<img src="b.png" alt=""/></p>{drawn}')},
+        files={"a.png": GRAY, "b.png": BLACK, "c.png": WHITE})
+    with open(given.project.config_file(), "a", encoding="utf-8") as fh:
+        fh.write("  rebuilt:\n    format: epub3\n")
+
+    def said():
+        """(the copy's claims, the rebuilt book's), each {property: values}."""
+        given.run()
+        folder = os.path.join(given.folder, "output", "rebuilt")
+        made = next(name for name in os.listdir(folder) if name.endswith(".epub"))
+        found = {}
+        for name, value in re.findall(r'<meta property="schema:(\w+)">([^<]*)<', members(
+                os.path.join(folder, made))["EPUB/content.opf"].decode("utf-8")):
+            found.setdefault(name, []).append(value)
+        return {name.split(":")[-1]: values for name, values in given.metadata().items()}, found
+    before = said()
+    told = given.said
+    yield ("a camera's name for a file, and a drawing called \"Image\", are no alternative text "
+           "for either to claim, nor to say that words alone are enough; each counts them",
+           lambda: all("alternativeText" not in one["accessibilityFeature"]
+                       and one["accessModeSufficient"] == ["textual,visual"]
+                       and "2 of 4 images have alternative text that may not describe them."
+                       in one["accessibilitySummary"][0] for one in before)
+           and "listed in output/reports/book/image-alt-missing.csv" in told
+           or fail(repr(before) + told))
+    given.answer(pictures=[{"key": "a.png", "alt": "A harbor at dusk"}, {"key": "c.png", "alt": ""}])
+    after = said()
+    yield ("and once a person has described one, and said that the other's stands, both do",
+           lambda: all("alternativeText" in one["accessibilityFeature"]
+                       and one["accessModeSufficient"] == ["textual"]
+                       and "may not describe" not in one["accessibilitySummary"][0] for one in after)
+           and "<title>Image</title>" in given.text("a.xhtml") or fail(repr(after) + given.said))
+
+    folder = os.path.join(work, "part")
+    os.makedirs(folder)
+    claim = '    <meta property="schema:accessibilityFeature">alternativeText</meta>\n'
+
+    def claimed(*bodies, metadata=claim):
+        """What the package document says of a book of these pages, given back."""
+        path = epub(os.path.join(work, "book.epub"), {
+            f"{n}.xhtml": page(body) for n, body in enumerate(bodies)}, files={"a.png": GRAY},
+            metadata=metadata)
+        epubremediate.remediated(path, folder, folder, path + ".made", doubted={"IMG_2041"})
+        found = {}
+        for name, value in re.findall(r'<meta property="schema:(\w+)">([^<]*)<',
+                                      members(path + ".made")["OPS/book.opf"].decode("utf-8")):
+            found.setdefault(name, []).append(value)
+        return found
+    texts = {said: claimed(f"<h1>A</h1>{body}") for said, body in (
+        ("doubted", '<p><img src="a.png" alt=" IMG_2041 "/></p>'), ("no picture", "<p>Words.</p>"),
+        ("none", '<p><img src="a.png"/></p>'), ("hidden", '<p><img src="a.png" alt="IMG_2041" '
+                                                         'aria-hidden="true"/></p>'))}
+    yield ("the publisher's own claim stays where a picture's text is only doubted, though words "
+           "alone aren't said to be enough, and where the book has no picture; it goes where one "
+           "has no text at all",
+           lambda: [("alternativeText" in one["accessibilityFeature"], one["accessModeSufficient"])
+                    for one in texts.values()] == [
+               (True, ["textual,visual"]), (True, ["textual"]), (False, ["textual,visual"]),
+               (True, ["textual"])] or fail(repr(texts)))
+    broken = "<h1>B</h1><p>not<br>XML</p>"
+    unread = [claimed(body, broken, metadata="") for body in (
+        '<h1>A</h1><p><img src="a.png" alt="A dot"/></p>', "<h1>A</h1>")]
+    yield ("and in a book with a page that isn't XML, whose pictures nobody has counted, no claim's "
+           "made of them all, nor of words alone, and the summary says so",
+           lambda: all("alternativeText" not in one["accessibilityFeature"]
+                       and one["accessibilitySummary"][0].startswith(
+                           "The images of 1 of its 2 pages couldn't be counted.") for one in unread)
+           and [one.get("accessModeSufficient") for one in unread] == [["textual,visual"], None]
+           or fail(repr(unread)))
+
+
 def case_cover(work):
     """The cover, as a picture and as Calibre frames one, called by the
     book's title where nothing names it."""
@@ -1390,6 +1471,7 @@ def case_by_hand(work):
 CASES = [
     ("an EPUB given back with everything there is to decide in it decided", case_copy),
     ("what the package document says of the copy", case_claims),
+    ("a picture whose text may not describe it", case_doubted),
     ("the cover's name", case_cover),
     ("an EPUB 2", case_epub2),
     ("what the copy can't change", case_left_alone),

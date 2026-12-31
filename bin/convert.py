@@ -8127,19 +8127,21 @@ def epub_upstream(base):
     return None
 
 
-def give_back_epub(target, base, upstream, written, language):
+def give_back_epub(target, base, upstream, written, language, doubted=()):
     """An EPUB part's pages, remediated in the target's folder, put into a
     copy of the EPUB they came from (lib/epubremediate.py), under its own
     name there; what the copy did and what it left is epub-copy.csv, in the
     part's reports. A page that's in it isn't left beside it; one a person
-    added to the part since is, since the EPUB has none. Returns the files
-    written."""
+    added to the part since is, since the EPUB has none. doubted: the
+    images' alt texts a person is asked about, which the copy doesn't claim
+    (alttext.doubted). Returns the files written."""
     import epubremediate
     name = os.path.basename(upstream)
     out = os.path.join(target.output_dir, name)
     try:
         rows, inside = epubremediate.remediated(upstream, P(base).sources(), target.output_dir,
-                                                out, language, strip=ACTIVE == "strip")
+                                                out, language, strip=ACTIVE == "strip",
+                                                doubted=doubted)
     except epubremediate.Refused as why:
         say(f"WARNING: {target.name}: {name} isn't given back, since {why}. Its pages are "
             "written as files.")
@@ -8177,7 +8179,7 @@ def give_back_epub(target, base, upstream, written, language):
 
 def remediate_sources(target, base, docs, paths, env, html_stems=(), language=None,
                       work=None, markdown=(), latex_parts=(), outputs=(), book_language=None,
-                      variants=(), upstream=None):
+                      variants=(), upstream=None, doubted=()):
     """A target with format source: the book's own files, remediated, one
     copy each in the target's folder under the source's name. A Word file
     gets what a person decided in the sidecars written into it, and nothing
@@ -8190,8 +8192,8 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
     page's language where it isn't the copy's, for its tagging to read
     (book_language, the book's, the copy's where it says none). AsciiDoc
     sources aren't written yet. upstream: the EPUB the part was unpacked
-    from, whose copy the pages go back into (give_back_epub). outputs: the
-    targets' folders, which hold
+    from, whose copy the pages go back into (give_back_epub), and doubted
+    the alt texts it doesn't claim. outputs: the targets' folders, which hold
     no file of the book's. variants: (stem, path, variant_key) of the
     page's variant files (filter_source_variants), each written again
     beside it under its own name, from what the filter found in it: its
@@ -8270,7 +8272,7 @@ def remediate_sources(target, base, docs, paths, env, html_stems=(), language=No
         written.append(os.path.join(target.output_dir, name))
         pages += 1
     if upstream and pages:
-        written = give_back_epub(target, base, upstream, written, language)
+        written = give_back_epub(target, base, upstream, written, language, doubted)
     md_files = 0
     for name in markdown:
         own, replacing = copy_language(name)
@@ -12863,6 +12865,17 @@ def main():
         # ---- 4.65 images wider than they're shown (images.downsample) -------
         prepare_downsampled(targets, pages_by_dir, base, work, latex_book=bool(master))
 
+        # ---- 4.66 the images' alt text, judged for the reports --------------
+        # Before any target is written, since an EPUB given back says of its
+        # images what the report leaves to ask about them.
+        doubted = frozenset()
+        if not PPTX_RUN:
+            judge_alt_text(collected["alt_seen"], collected["alt_missing"],
+                           first["images.alt_placeholders"] or (), base, DECK_RUN)
+            if os.path.exists(collected["alt_missing"]):
+                with open(collected["alt_missing"], encoding="utf-8", newline="") as fh:
+                    doubted = alttext.doubted(csv.reader(fh))
+
         # ---- 4.7 render, per html target --------------------------------------
         written = {}
         losses = []
@@ -12884,7 +12897,7 @@ def main():
                     target, base, docs, paths, env, html_stems,
                     language if LANGUAGE_DECLARED else None, work, markdown,
                     latex_parts, [t.output_dir for t in targets], project["language"],
-                    source_variants, epub_upstream(base))
+                    source_variants, epub_upstream(base), doubted)
             if target.format in SOURCE_TARGETS or target.format == "docx":
                 written[target.name] = render_markdown(
                     target, [p for p in pages_by_dir[target.pages_dir]
@@ -12946,8 +12959,6 @@ def main():
             "Label,Description,Source,Excerpt,Drafted by,Reviewed",
             "table(s) needing a description", paths["table_captions"])
         if not PPTX_RUN:
-            judge_alt_text(collected["alt_seen"], collected["alt_missing"],
-                           first["images.alt_placeholders"] or (), base, DECK_RUN)
             write_report(
                 collected["alt_missing"], reports["image_alt_missing"],
                 "Image,Alt,Source,Reason,CurrentAlt,Drafted by,Reviewed",

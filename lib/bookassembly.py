@@ -36,6 +36,7 @@ import os
 import re
 import sys
 
+import alttext
 import languages
 import oerconfig
 import players
@@ -472,9 +473,11 @@ def ids_in(node):
     return found
 
 
-def count_images(node, found):
-    """Tally images and the ones with no alternative text. A video or a
-    sound, which Pandoc has as one, isn't one (players.py).
+def count_images(node, found, doubted=()):
+    """Tally images, the ones with no alternative text, and the ones whose
+    alternative text is among doubted, those a person is asked about for
+    what they say (alttext.doubted). A video or a sound, which Pandoc has
+    as one, isn't one (players.py).
 
     An image the filter marked decorative -- alt="" with
     aria-hidden="true" (role="presentation" in older intermediates) --
@@ -487,17 +490,20 @@ def count_images(node, found):
             found["images"] += 1
             decorative = ["aria-hidden", "true"] in attr[2] \
                 or ["role", "presentation"] in attr[2]
-            if not decorative and not stringify(alt).strip():
+            text = alttext.compared(stringify(alt))
+            if not decorative and not text:
                 found["without_alt"] += 1
+            elif not decorative and text in doubted:
+                found["doubted_alt"] += 1
         elif node.get("t") == "Math":
             found["math"] += 1
         elif node.get("t") == "Note":
             found["notes"] += 1
         for value in node.values():
-            count_images(value, found)
+            count_images(value, found, doubted)
     elif isinstance(node, list):
         for value in node:
-            count_images(value, found)
+            count_images(value, found, doubted)
 
 
 def wants_title_page(setting, tree, assembly):
@@ -555,7 +561,10 @@ class Assembly:
         # turned off would have held.
         self.withheld = set()
         self.placed = set()
-        self.found = {"images": 0, "without_alt": 0, "math": 0, "notes": 0}
+        self.found = {"images": 0, "without_alt": 0, "doubted_alt": 0, "math": 0, "notes": 0}
+        # The alternative texts a person is asked about (alttext.doubted),
+        # which a builder that makes a claim of them sets.
+        self.doubted = frozenset()
         self.notes_placed = False    # the Notes chapter, where contents put it
         self.title_preceded = False  # a one-page book's title heading had something before it
         self.aliases = {}            # a page heading's own id -> the page's id
@@ -736,7 +745,7 @@ class Assembly:
             self.alias("", own_id, stem)
             for ident in ids_in(own) if renamed else ():
                 self.alias("", ident, stem)
-        count_images(blocks, self.found)
+        count_images(blocks, self.found, self.doubted)
         self.depth = max(self.depth, depth)
         self.pages.append((stem, title, depth))
         self.note_language(stem, doc)
@@ -794,7 +803,7 @@ class Assembly:
                 self.title_preceded = int(meta_text(doc["meta"], "title-index") or 0) > 0
             except ValueError:
                 pass
-        count_images(blocks, self.found)
+        count_images(blocks, self.found, self.doubted)
         self.pages.append((stem, title, 1))
         self.note_language(stem, doc)
         self.blocks.extend(blocks)

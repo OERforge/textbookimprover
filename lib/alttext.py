@@ -300,6 +300,46 @@ def reason(kind, rule):
     return rule
 
 
+def compared(text):
+    """An alt text as doubted gives each: its spacing aside, and its
+    quotation marks, which a report has and a builder's reading of the same
+    words leaves out (bookassembly.stringify)."""
+    return " ".join(re.sub("[\"'\u2018\u2019\u201c\u201d]", "", text or "").split()) \
+        or (text or "").strip()
+
+
+def doubted(rows):
+    """The alt texts a person is asked about for what they say, each as it's
+    compared: rows are image-alt-missing.csv's, whose fourth cell is why
+    (reason, shared_reason, the filter's own) and whose fifth is the alt
+    text. One that's there for its length alone is alt text all the same,
+    and a picture with none has none to doubt. What's decided isn't in the
+    report, so a text a person gave, or kept, isn't doubted. An EPUB's
+    claims are held to this (build-epub.py, epubremediate.py)."""
+    found = set()
+    for row in rows:
+        why, text = (list(row) + [""] * 5)[3:5]
+        if why != "Reason" and compared(text) and any(
+                not re.match(r"too long \(|equation image$", one) for one in why.split("; ")):
+            found.add(compared(text))
+    return found
+
+
+def counted(images, without, doubted):
+    """What an EPUB's accessibility summary says of its images where some
+    have no alternative text (without) or text that's doubted, how many of
+    each, in a sentence; "" where there's neither."""
+    said = [(n, f"{'has' if n == 1 else 'have'} {what}") for n, what in (
+        (without, "no alternative text"),
+        (doubted, f"alternative text that may not describe {'it' if doubted == 1 else 'them'}"))
+        if n]
+    if not said:
+        return ""
+    (first, words), *others = said
+    return f"{first} of {images} image{'' if images == 1 else 's'} {words}" + "".join(
+        f", and {n} {more}" for n, more in others) + "."
+
+
 def shared(items, identity=None):
     """{index: how many other pictures have its alt text} for each of
     items, [(key, alt)], whose alt text another picture of a document

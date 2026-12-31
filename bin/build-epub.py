@@ -23,7 +23,8 @@ depth whatever file each came from.
 
 The package document's accessibility claims are computed from what this
 run found rather than declared once and left to go stale: the EPUB says
-its images have alternative text only when they all do.
+its images have alternative text only when they all do, and none of it is
+text the run asks a person about (image-alt-missing.csv).
 
 Copyright 2026 Robert Szarka
 
@@ -59,6 +60,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 
 try:
+    import alttext
     import downsample
     import notes as notes_lib
     import oerconfig
@@ -85,6 +87,7 @@ import lineage  # noqa: E402
 import people  # noqa: E402
 import players  # noqa: E402
 import projectpaths  # noqa: E402
+import sidecars  # noqa: E402
 import texreads  # noqa: E402
 import tiversion  # noqa: E402
 from bookassembly import (  # noqa: E402
@@ -163,7 +166,10 @@ def accessibility_claims(found):
         modes.append("visual")
     if videos or sounds:
         modes.append("auditory")
-    alt_complete = found["without_alt"] == 0
+    # An alt text that's a file's name, or the word "image", isn't an
+    # alternative (WCAG's failure F30), and whether one the run asks about
+    # is, only a person can say.
+    alt_complete = not found["without_alt"] and not found.get("doubted_alt")
     # accessModeSufficient lists sets, one entry each. "textual" alone says
     # a reader who cannot see the page misses nothing, which is true only
     # when every image has been described (or marked decorative), and isn't
@@ -191,12 +197,9 @@ def derived_summary(found):
     parts = ["Headings and a table of contents for navigation; data tables "
              "carry captions and header cells."]
     if found["images"]:
-        if found["without_alt"] == 0:
-            parts.append(f"All {found['images']} images have alternative "
-                         "text or are marked decorative.")
-        else:
-            parts.append(f"{found['without_alt']} of {found['images']} "
-                         "images have no alternative text yet.")
+        parts.append(alttext.counted(
+            found["images"], found["without_alt"], found.get("doubted_alt"))
+            or f"All {found['images']} images have alternative text or are marked decorative.")
     played = found.get("players") or {}
     counted = [f"{played[kind]} {words[played[kind] != 1]}" for kind, words in (
         ("video", ("video", "videos")), ("audio", ("sound recording", "sound recordings")))
@@ -1728,6 +1731,12 @@ def build(paths, name, resolved, keep, intermediates=None):
                             or "Notes", book_language=project["language"])
     assembly.withheld = withheld
     assembly.sources = sources
+    # What the run that wrote these pages asks about their images, written
+    # before it builds this.
+    asked = paths.report("image-alt-missing.csv")
+    if os.path.isfile(asked):
+        with sidecars.opened(asked) as fh:
+            assembly.doubted = alttext.doubted(sidecars.csv_rows(fh))
     # A title page, a verso, and a colophon where contents places them:
     # the credits, and how this copy was made (lib/colophon.py).
     if generated_kinds(tree) & set(colophon.KINDS):
@@ -1883,6 +1892,10 @@ def build(paths, name, resolved, keep, intermediates=None):
     print(f"Wrote {projectpaths.placed(out_path)}: {len(assembly.pages)} page(s), "
           f"{found['images']} image(s), {found['without_alt']} without "
           "alternative text.", file=sys.stderr)
+    if found["doubted_alt"]:
+        print(f"  {found['doubted_alt']} image(s) have alternative text that may not describe "
+              f"them, listed in {projectpaths.placed(asked)}, so the EPUB doesn't claim "
+              "alternative text for its images.", file=sys.stderr)
     print("  Claims: accessMode " + ", ".join(claims["accessModes"])
           + "; sufficient " + "; ".join(claims["accessModeSufficient"])
           + "; features " + ", ".join(claims["accessibilityFeatures"]) + ".",

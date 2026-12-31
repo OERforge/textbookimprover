@@ -356,13 +356,14 @@ python3 $T/bin/convert.py
 
 ```
 Wrote output/epub/dcic-world.org-2025-08-27.epub: 80 page(s), 42 image(s), 0 without alternative text.
-  Claims: accessMode textual, visual; sufficient textual; features structuralNavigation, tableOfContents, readingOrder, alternativeText, MathML.
+  4 image(s) have alternative text that may not describe them, listed in output/reports/book/image-alt-missing.csv, so the EPUB doesn't claim alternative text for its images.
+  Claims: accessMode textual, visual; sufficient textual,visual; features structuralNavigation, tableOfContents, readingOrder, MathML.
   epubcheck ran on 1 EPUB(s).
 Output check: 80 page(s) and 1 EPUB(s), 8 finding(s):
       8  image-alt-placeholder: an img's alt says nothing: punctuation, a word such as "image", a camera's name for a file, a default name
 ```
 
-The EPUB is named for the identifier, and the claims are the accessibility metadata it declares, each checked against what the book holds. The EPUB passes [epubcheck](https://www.w3.org/publishing/epubcheck/) with no message at all, which the run checks for itself when epubcheck is installed ([Installation](installation.md#optional-the-full-validators) says how). With an EPUB target, the output check reads the EPUB's pages as well as the HTML, so the four images are counted twice, once in each.
+The EPUB is named for the identifier, and the claims are the accessibility metadata it declares, each checked against what the book holds. The EPUB passes [epubcheck](https://www.w3.org/publishing/epubcheck/) with no message at all, which the run checks for itself when epubcheck is installed ([Installation](installation.md#optional-the-full-validators) says how). With an EPUB target, the output check reads the EPUB's pages as well as the HTML, so the four images are counted twice, once in each. Once each has a row in `image-alt.csv`, the EPUB claims `alternativeText`, and that its text alone is sufficient ([What the package document claims](epub.md#what-the-package-document-claims)).
 
 ### 3. The round trip
 

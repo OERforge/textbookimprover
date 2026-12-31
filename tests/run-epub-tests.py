@@ -374,6 +374,20 @@ def case_claims(work):
                  extra_epub="    epub:\n      accessibility_summary: "
                             "Written by hand.\n")
     described = Built(os.path.join(work, "described"))
+    # The same again, with what a run left to ask about its images' text.
+    asked = {}
+    for why in ("says nothing", "too long (130 characters)"):
+        folder = laidout.beside(work, "asked-" + why.split()[0])
+        convert(folder, ["media-a", "math"], sidecars={
+            "image-alt.csv": "Image,Alt\nmedia-a/media/image1,A described image\n"
+                             "media-a/media/image2,[decorative]\n"
+                             "math/media/image1,An equation stored as a picture\n"})
+        write_config(folder, "    - media-a\n    - math\n")
+        with open(P(folder).report("image-alt-missing.csv"), "w", encoding="utf-8") as fh:
+            fh.write("Image,Alt,Source,Reason,CurrentAlt,Drafted by,Reviewed\n"
+                     f"media-a/media/image1.png,,media-a,{why},A  described image,,\n")
+        asked[why] = Built(folder)
+    doubted, long = asked.values()
     return [
         ("an image without alt text withholds alternativeText",
          lambda: "alternativeText" not in bare.claims("accessibilityFeature")),
@@ -394,6 +408,20 @@ def case_claims(work):
         ("a summary set in the config is used as written",
          lambda: described.claims("accessibilitySummary")
          == ["Written by hand."]),
+        ("an image whose text is still asked about withholds both, is counted in the summary each "
+         "time it's shown, and is said with where it's listed",
+         lambda: "alternativeText" not in doubted.claims("accessibilityFeature")
+         and doubted.claims("accessModeSufficient") == ["textual,visual"]
+         and "2 of 4 images have alternative text that may not describe them."
+         in doubted.claims("accessibilitySummary")[0]
+         and re.search(r"  2 image\(s\) have alternative text that may not describe them, listed in "
+                       r"\S*image-alt-missing\.csv, so the EPUB doesn't claim", doubted.stderr)
+         or print(doubted.claims("accessibilitySummary"), doubted.stderr)),
+        ("one asked about for its length alone withholds neither",
+         lambda: "alternativeText" in long.claims("accessibilityFeature")
+         and long.claims("accessModeSufficient") == ["textual"]
+         and "may not describe" not in long.stderr
+         or print(long.claims("accessibilitySummary"), long.stderr)),
     ]
 
 

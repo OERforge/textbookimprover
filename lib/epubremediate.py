@@ -22,9 +22,11 @@ in a place where a reading system or a checker looks for it:
 - The cover's name, the book's title, where its picture has none.
 - In the package document, the accessibility metadata that a count of the
   copy's own pages supports, where the publisher says nothing; never that
-  the book meets a standard, which nobody here has evaluated. A claim of
-  the publisher's stays, but for alternative text on every image where one
-  has none. And when the copy was made.
+  the book meets a standard, which nobody here has evaluated, nor that its
+  images have alternative text while a person is still asked whether one's
+  says anything about it. A claim of the publisher's stays, but for
+  alternative text on every image where one has none. And when the copy was
+  made.
 
 The archive is a stranger's. It's read under the unpacker's limits
 (unpacking.zip_problem), a locked one is refused, nothing in it is run or
@@ -63,6 +65,7 @@ import zipfile
 from html.entities import entitydefs
 from urllib.parse import quote
 
+import alttext
 import bags
 import epubsource
 import filekinds
@@ -308,11 +311,20 @@ def lists_pages(root):
     return False
 
 
-def _names(element):
-    """Whether an SVG's <title> has words, in it or in what it holds: no
-    deeper, so that one drawing in another's title costs no more."""
-    return bool("".join([element.text or "", *(
-        (child.text or "") + (child.tail or "") for child in element)]).strip())
+def _named(drawing):
+    """What an SVG is called, by its aria-label, or by the words of its
+    <title>, in it or in what it holds: no deeper, so that one drawing in
+    another's title costs no more. "" where something else on the page names
+    it (aria-labelledby), and None where nothing does."""
+    if drawing.get("aria-label"):
+        return drawing.get("aria-label")
+    for child in drawing:
+        if _local(child) == "title":
+            words = "".join([child.text or "", *(
+                (one.text or "") + (one.tail or "") for one in child)])
+            if words.strip():
+                return words
+    return "" if drawing.get("aria-labelledby") else None
 
 
 _HEADINGS = {XHTML + f"h{level}": level for level in range(1, 7)}
@@ -320,11 +332,13 @@ _HEADINGS = {XHTML + f"h{level}": level for level in range(1, 7)}
 
 class Facts:
     """What the copy's pages hold, counted, for what the package document
-    may say of them."""
+    may say of them. doubted: the alternative texts a person is asked about
+    for what they say (alttext.doubted)."""
 
-    def __init__(self):
+    def __init__(self, doubted=()):
+        self.doubted = doubted
         self.pages = self.unread = self.words = 0
-        self.images = self.undescribed = 0
+        self.images = self.undescribed = self.doubtful = 0
         self.formulas = self.videos = self.sounds = self.captioned = 0
         self.embedded = False       # another page, a program, a drawing by script
         self.moves = False          # what may move, flash, or make a sound
@@ -347,18 +361,13 @@ class Facts:
                 now, headed = _HEADINGS[element.tag], True
                 self.skips += level > 0 and now > level + 1
                 level = now
-            elif name == "img":
+            elif name == "img" or element.tag == SVG + "svg":
                 self.images += 1
-                self.undescribed += element.get("alt") is None \
-                    and element.get("role") not in ("presentation", "none") \
-                    and element.get("aria-hidden") != "true"
-            elif element.tag == SVG + "svg":
-                self.images += 1
-                named = element.get("aria-label") or element.get("aria-labelledby") \
-                    or any(_local(child) == "title" and _names(child) for child in element)
-                hidden = element.get("aria-hidden") == "true" \
-                    or element.get("role") in ("presentation", "none")
-                self.undescribed += not named and not hidden
+                said = element.get("alt") if name == "img" else _named(element)
+                if element.get("role") not in ("presentation", "none") \
+                        and element.get("aria-hidden") != "true":
+                    self.undescribed += said is None
+                    self.doubtful += alttext.compared(said) in self.doubted
             elif element.tag == MATHML + "math":
                 self.formulas += 1
             elif name in ("video", "audio"):
@@ -379,9 +388,9 @@ class Facts:
         self.headed += headed
 
     def described(self):
-        """Whether each picture has a text alternative, or is marked as
-        having nothing to say."""
-        return not self.undescribed and not self.unread
+        """Whether each picture has a text alternative that nobody's asked
+        about, or is marked as having nothing to say."""
+        return not (self.undescribed or self.doubtful or self.unread)
 
 
 # --------------------------------------------------------------------------
@@ -535,7 +544,11 @@ def claims(facts, package, moving, listed, overlaid):
     if facts.videos or facts.sounds:
         said["accessMode"].append("auditory")
     complete = facts.described() and not (facts.videos or facts.sounds or facts.embedded)
-    said["accessModeSufficient"].append("textual" if complete else ",".join(said["accessMode"]))
+    enough = "textual" if complete else ",".join(said["accessMode"])
+    # A page nobody could read may hold a picture, so a book with one isn't
+    # said to need its words alone.
+    if complete or enough != "textual":
+        said["accessModeSufficient"].append(enough)
     features = said["accessibilityFeature"]
     if package.nav_path or package.ncx_path:
         features.append("tableOfContents")
@@ -563,11 +576,12 @@ def claims(facts, package, moving, listed, overlaid):
 def summary(facts):
     """The accessibility summary, for a book whose publisher gives none: what
     was counted, that a program counted it, and what nobody has done."""
-    parts = []
-    if facts.images:
-        parts.append("Every image has a text alternative or is marked decorative."
-                     if facts.described() else
-                     f"{facts.undescribed} of {facts.images} images have no text alternative.")
+    parts = [alttext.counted(facts.images, facts.undescribed, facts.doubtful)]
+    if facts.images and facts.described():
+        parts.append("Every image has alternative text or is marked decorative.")
+    if facts.unread:
+        parts.append(f"The images of {facts.unread} of its {facts.pages} pages couldn't be "
+                     "counted.")
     if facts.formulas:
         parts.append("Formulas are MathML.")
     if facts.videos:
@@ -575,7 +589,7 @@ def summary(facts):
                      + ("videos have captions." if facts.videos > 1 else "video has captions."))
     parts.append("This was counted by a program, TextbookImprover, and the book hasn't been "
                  "evaluated against an accessibility standard.")
-    return " ".join(parts)
+    return " ".join(part for part in parts if part)
 
 
 def _moment():
@@ -586,12 +600,14 @@ def _moment():
         return time.gmtime()
 
 
-def describe(document, version, said, words, language):
+def describe(document, version, said, words, language, lacking=False):
     """Write into a package document what claims() and summary() give that
     it doesn't say. Returns what was written, for the report: [(property,
     value)]. A property the publisher gives stays theirs, but that a
     feature they don't list is added, and "alternativeText" taken out
-    where a picture has none."""
+    where a picture has none (lacking). Where one has a text that's only
+    doubted, theirs stays: the rules that doubt it can be wrong, and the
+    publisher may have looked."""
     added = []
 
     def add(name, value, attributes=""):
@@ -604,8 +620,7 @@ def describe(document, version, said, words, language):
         name = "schema:" + name
         already = document.said(name)
         if name == "schema:accessibilityFeature":
-            if "alternativeText" in already and "alternativeText" not in values \
-                    and document.drop(name, "alternativeText"):
+            if lacking and document.drop(name, "alternativeText"):
                 added.append((name, "alternativeText, taken out"))
             for nothing in ("none", "unknown"):
                 if nothing in already and values:
@@ -637,8 +652,9 @@ class Copy:
     """An EPUB being given back: what changes in it, and what's said of
     it. rows are the report's, (where, what, detail)."""
 
-    def __init__(self, upstream):
+    def __init__(self, upstream, doubted=()):
         self.upstream, self.rows, self.changed, self.added = upstream, [], {}, {}
+        self.doubted = doubted
         self.unscripted = set()
         problem = unpacking.zip_problem(upstream)
         if problem:
@@ -863,7 +879,7 @@ class Copy:
     def count(self):
         """(Facts, whether anything beside the pages may move, whether the
         navigation lists printed pages, whether there's narration)."""
-        facts, moving = Facts(), False
+        facts, moving = Facts(self.doubted), False
         for path in self.names:
             facts.count(self.parsed(path))
         for path, kind, _properties in self.package.manifest.values():
@@ -901,7 +917,7 @@ class Copy:
                 document.without_property(href, "scripted")
         said = describe(document, self.version,
                         claims(facts, self.package, moving, listed, overlaid),
-                        summary(facts), language)
+                        summary(facts), language, lacking=facts.undescribed)
         for name, value in said:
             self.say(path, "metadata", f"{name}: {value}")
         if not said and not self.changed:
@@ -962,15 +978,16 @@ class Copy:
         shutil.move(temporary, destination)
 
 
-def remediated(upstream, folder, copies, destination, language=None, strip=False):
+def remediated(upstream, folder, copies, destination, language=None, strip=False, doubted=()):
     """Write destination, upstream, an EPUB, given back remediated: folder
     is the part's sources, unpacked from it, and copies the folder the
     run's copies of its pages are in; language the book's, for a page that
     says none, where the book declares one; strip, whether what can run is
-    taken out of its pages. Returns (rows, the names of the pages in it).
-    Raises Refused where there's no copy to write."""
+    taken out of its pages; doubted, the alternative texts a person is
+    asked about (alttext.doubted). Returns (rows, the names of the pages in
+    it). Raises Refused where there's no copy to write."""
     moment = _moment()
-    copy = Copy(upstream)
+    copy = Copy(upstream, doubted)
     language = language or (copy.package.metadata["language"] or [None])[0]
     try:
         copy.write_pages(copies, language)
