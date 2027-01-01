@@ -1280,10 +1280,12 @@ def declared_kind(documents):
 
 
 def unread_project(base):
-    """Why project.yaml can't be read, as load_targets would say it, or
-    None where it can be or isn't there: a fault in its YAML with its line
-    and column, a block given twice, bytes that aren't UTF-8, a key at the
-    top that belongs elsewhere, or a file the system won't open."""
+    """Return the message that explains why project.yaml can't be read, or
+    None if it can be read or doesn't exist. load_targets prints the same
+    message for a project with one part. The causes are a YAML error
+    (reported with its line and column), a block that appears twice, bytes
+    that aren't UTF-8, a top-level key that belongs under project:, and a
+    file the operating system won't open."""
     import inputs
     try:
         oerconfig.load_document(P(base).project_file(), inputs.schemas()[1])
@@ -1302,11 +1304,11 @@ def project_parts(base):
 
     The parts are the ones project.yaml names (project.parts). A project
     that names none has one, the folder src/ holds, which is a book or
-    slides as project.kind or its sources say; more than one folder there
-    stops the run, since nothing says what each is and a folder isn't a
-    part for being there, or since project.yaml, which may say, can't be
-    read: the run says that instead (unread_project). A part of kind files
-    travels with the project and is never built."""
+    slides as project.kind or its sources say. If project.yaml names no
+    parts and src/ holds more than one folder, this function stops the run
+    and prints the parts: lines to add to project.yaml. If project.yaml
+    can't be read, it prints the reason instead (unread_project). A part of
+    kind files travels with the project and is never built."""
     import yaml
     try:
         with open(P(base).project_file(), encoding="utf-8") as fh:
@@ -1323,13 +1325,14 @@ def project_parts(base):
         found = [name for name in sorted(os.listdir(P(base).top("src")))
                  if os.path.isdir(P(base).top("src", name)) and not name.startswith(".")]
         if len(found) > 1:
-            # It may say, in a file that can't be read: load_targets, which
-            # stops on that, comes after this.
+            # An unreadable project.yaml looks here like one that names no
+            # parts, so check for that first. load_targets makes the same
+            # check, but it runs after this function.
             why = unread_project(base)
             if why:
                 die(projectpaths.lines(
-                    why, "", f"Stopping: {PROJECT_NAME} could not be read, and only it "
-                    f"says what the {len(found)} folders in src/ ({', '.join(found)}) are. "
+                    why, "", "Stopping: TextbookImprover can't tell what the folders in "
+                    f"src/ ({', '.join(found)}) are for until {PROJECT_NAME} is fixed. "
                     "Nothing was converted."))
 
             def looks(name):
@@ -1342,12 +1345,13 @@ def project_parts(base):
             named = [line for name in found
                      for line in (f"    {name}:", f"      kind: {looks(name)}")]
             die(projectpaths.lines(
-                f"src/ holds {len(found)} folders ({', '.join(found)}) and {PROJECT_NAME} "
-                "doesn't say what each is. A project of more than one part names them, in "
-                f"{PROJECT_NAME}:", "", "project:", "  parts:", *named, "",
-                "Each kind above is a guess from the folder's name and files: book, "
-                "slides, or files for a folder no target is made from. Nothing was "
-                "converted."))
+                f"src/ holds {len(found)} folders ({', '.join(found)}), but {PROJECT_NAME} "
+                "doesn't list each folder and its kind under parts:. Add the parts: lines "
+                f"below to the project: block in {PROJECT_NAME}:", "",
+                "project:", "  parts:", *named, "",
+                "TextbookImprover guessed each kind from the folder's name and files. Correct "
+                "any kind that is wrong: book for a book's pages, slides for slide decks, or "
+                "files for a folder that should not be converted. Nothing was converted."))
         parts = {name: None for name in found}
     built = {name: kind for name, kind in parts.items() if kind != "files"}
     default = projectpaths.BOOK if projectpaths.BOOK in built or len(built) != 1 \

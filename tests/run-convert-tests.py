@@ -8798,10 +8798,10 @@ def case_two_parts(work):
           "  numbering: true\n  contents:\n    - chapter\n")
     write("conversion.yaml", settings)
     unnamed = build()
-    # The same folders under a project.yaml that may name them and can't be
-    # read: an unquoted title with a colon in it, a brace left open, a
-    # project: block given twice, the second with no parts, and bytes that
-    # aren't UTF-8.
+    # Four versions of project.yaml that list the same folders but can't be
+    # read: an unquoted title with a colon in it, an unclosed brace, two
+    # project: blocks (the second with no parts), and bytes that aren't
+    # UTF-8.
     parts_named = "  parts:\n    book:\n      kind: book\n    slides:\n      kind: slides\n"
     unread = {}
     for fault, text in (
@@ -8931,16 +8931,19 @@ def case_two_parts(work):
          and "Part book (src/book/)" in both.stdout + both.stderr
          and "Part slides (src/slides/)" in both.stdout + both.stderr
          or fail(str(both.returncode) + both.stdout[-300:] + both.stderr[-300:])),
-        ("with two folders under src/ and no parts named, the run stops before it writes "
-         "anything, naming the folders and the lines that would name them",
+        ("if src/ holds two folders and project.yaml lists no parts, the run stops before it "
+         "writes anything, and prints the folders' names and the parts: lines to add",
          lambda: unnamed.returncode != 0 and "book, slides" in unnamed.stderr
+         and "doesn't list each folder and its kind under parts:" in unnamed.stderr
          and "    slides:\n      kind: slides" in unnamed.stderr
          and "Nothing was converted" in unnamed.stderr
          or fail(str(unnamed.returncode) + unnamed.stderr[-400:])),
-        ("and where project.yaml can't be read, the run says what's wrong with it, the line "
-         "where YAML gives one, and not that it names no parts",
+        ("if project.yaml can't be read, the run prints the reason, with the line number of a "
+         "YAML error, and doesn't print that project.yaml lists no parts",
          lambda: all(run.returncode != 0 and fault in run.stderr
-                     and "doesn't say what each is" not in run.stderr
+                     and "doesn't list each folder" not in run.stderr
+                     and "can't tell what the folders in src/ (book, slides) are for"
+                     in run.stderr
                      and "Nothing was converted" in run.stderr for fault, run in unread.items())
          and 'in "project.yaml", line 2, column 19'
          in unread["mapping values are not allowed here"].stderr
