@@ -1,190 +1,280 @@
 # A first run
 
-From a folder of Word files to a cartridge, in the order the steps have to happen. The short version is in the [README](../README.md); this is the long one, with what each step writes and why the order matters.
+This page shows how to turn a book's source files into a cartridge: the archive that a learning management system (LMS), such as Brightspace, imports as a course. The source files can be in Word, Markdown, AsciiDoc, HTML, or LaTeX format. The page describes what each step writes and why the order of the steps matters. The [README](../README.md) has a shorter version.
 
-Five words come up throughout. A **project** is the folder a book is kept in: its settings at the top, its sources in `src/book/`, and everything a run writes in `output/` ([A project's folders](layout.md)). A **run** is one go of `convert.py` in the project's folder. A **target** is one output a run builds (HTML pages, an EPUB, a PDF), each in a folder of its own under `output/`; with no configuration there's one, the pages in `output/html/`. A **report** is a CSV file a run writes, naming what still needs a person. A **sidecar** is a CSV file you keep in `sidecars/book/`, holding what you decided, which every later run reads. [Terms these pages use](glossary.md) has these and the rest.
+This page uses these terms throughout:
 
-## Where the page order comes from
+- A **project** is the folder that holds everything related to a book. Your settings files are at the top of the folder, the sources for the book and its other parts (e.g., slides) are under `src/`, and TextbookImprover writes everything it makes to `output/`. See [A project's folders](layout.md).
+- A **part** is a book, a set of slides, or another collection of files that belong together. Each part has its own folder under `src/`, such as `src/book/` or `src/slides/`. The project on this page has one part, `book`.
+- A **run** is one use of `convert.py` in the project's root folder (the top of the folder, where your settings files are).
+- A **target** is one of the outputs that a run builds, such as the HTML pages, an EPUB, or a PDF. Each target has its own folder under `output/`. Until you configure other targets, a run builds only a book's HTML pages, in `output/html/`.
+- A **report** is a CSV file, written by a run to `output/reports/`, that lists problems a person needs to fix.
+- A **sidecar** is a CSV file, kept in `sidecars/`, where you record your decisions about the book, such as the alt text for each image. Every later run uses what you recorded.
 
-A cartridge needs the pages in the book's order, grouped into modules. Three sources, in order of how much you should trust them:
+Inside `output/reports/` and `sidecars/`, each part has a folder of its own, such as `output/reports/book/` and `sidecars/book/`.
 
-1. **The book's PDF or EPUB**, with `--toc book.pdf` or `--toc book.epub`: the PDF's bookmark outline or the EPUB's navigation document is the table of contents in the order the book uses, with its real chapter titles. The PDF needs `pypdf`; the EPUB needs nothing. Run it *before* moving the sample configuration a first run writes into place (step 2 under [Quick start](#quick-start)), since the sample already places every page and `--toc` orders only pages the configuration doesn't.
-2. **The filenames**, with `--include-all-html`: a page named `3-2-something` is placed under chapter 3 without guessing. Pages with no chapter in their name are left for you to sort.
-3. **A guess** from the file names, which is what a first run with neither option makes, saying so in the sample.
-
-Whichever you use, the result goes to `project-sample.yaml` for review, among the reports in `output/reports/book/` (to `packaging-sample.yaml` for a book named in `packaging.yaml`'s own `project:` block), and anything you then list under `contents` stays where you put it. [Building the cartridge](packaging.md#ordering-from-the-books-own-table-of-contents) has the detail.
+[Terms these pages use](glossary.md) defines these terms and others.
 
 ## Quick start
 
-There's no example configuration to copy. The schema is the only description of the settings, so the file you start from is generated from it and can't fall out of date.
+You don't need to find or copy an example settings file, because the first run writes one for you.
+
+First, make the project's folder and copy the book's source files (DOCX, Markdown, etc.), and any pictures they link to, into `src/book/`:
 
 ```bash
-T=/path/to/tools                       # where you cloned this
-mkdir -p ~/books/my-book/src/book      # the project, and its book's sources
-cp /path/to/your/docx/files/* ~/books/my-book/src/book/
+T=/path/to/tools                       # where you cloned TextbookImprover
+mkdir -p ~/books/my-book/src/book      # the project, and the folder for the book's sources
+cp -r /path/to/your/source/files/* ~/books/my-book/src/book/
 cd ~/books/my-book
 ```
 
-The sources, with any pictures they name, go in `src/book/`; every command below is run in the project's folder, above it.
+Put the source files directly in `src/book/`, not in a folder inside it, because TextbookImprover reads sources only there and doesn't warn you about others. Pictures can be in folders of their own, such as `src/book/images/`. (A LaTeX book can keep its own arrangement of folders. See [LaTeX sources](latex.md).)
 
-**1. Convert.** No configuration is needed for a first run: every setting has a documented default.
+Run every command below in the project's root folder (`my-book`), not in `src/book/`.
+
+**1. Convert the book.** You don't need a settings file for this step, because every setting that affects conversion has a default.
 
 ```bash
 python3 $T/bin/convert.py
 ```
 
-You get one page per `.docx`, in `output/html/`, with their images, and a set of `*-missing.csv` reports in `output/reports/book/` naming what still needs a person. The run then stops, because the cartridge's manifest (`imsmanifest.xml`, the file that lists a cartridge's pages and their order) needs two things only you can supply, and writes `output/reports/book/project-sample.yaml`.
+If you have the book's PDF or EPUB, TextbookImprover can take the order of the pages from it. Add the `--toc` option to this command, as [Where the page order comes from](#where-the-page-order-comes-from) explains.
 
-**2. Fill in the two required settings and move the file into place.** Open `output/reports/book/project-sample.yaml`, set `identifier` and `title` near the top, then:
+This run writes:
+
+- one HTML page for each source file, in `output/html/`, along with the page's images;
+- reports in `output/reports/book/`, such as `image-alt-missing.csv`, that list what a person still needs to fix; and
+- a sample settings file, `output/reports/book/project-sample.yaml`.
+
+The run then stops with an error, which is normal at this point. It can't build the cartridge's manifest (`imsmanifest.xml`, the file that lists the cartridge's pages and their order) until you give the book an identifier and a title.
+
+**2. Name the book, and move the sample settings file into place.** Open `output/reports/book/project-sample.yaml` and change `identifier` and `title`, near the top, from their placeholder values. Check the order of the pages under `contents`, and correct it if necessary. Then move the file to the project's root folder and rename it:
 
 ```bash
 mv output/reports/book/project-sample.yaml project.yaml
 ```
 
-Every project setting is in that file at its current value with a sentence explaining it, so this is also how you find out what can be configured. Edit the line that's already there rather than adding another: the file is complete, so a second line for a setting would contradict the first, and the tools refuse a file that sets one twice rather than choose. Delete any line you're happy to leave at its default; a setting the file leaves out takes its default, and the next sample lists it again. A sample is written from your own file's values, so moving one over a `project.yaml` you already have never loses anything you had set; that's asserted by a test, not by care. The run also prints the commands that write the other two samples, [below](#changing-how-conversion-or-packaging-works).
+The `identifier` must begin with a letter, and can contain only letters, digits, periods, hyphens, and underscores: for example, `org.example.intro-statistics`. Choose it carefully, because you shouldn't change it later. Brightspace uses the identifier to recognize a course that it has imported before. If the identifier changes, Brightspace adds a second copy of the course instead of updating the first.
 
-`identifier` is worth a moment's thought. Brightspace matches on it when re-importing, so changing it later duplicates a course rather than updating it.
+The sample file lists every project setting with its current value and an explanation, so you can also read it to find out what you can configure. When you edit the file:
 
-**3. Run again.**
+- **Change a setting on the line where it already appears.** Don't add a second line for the same setting: if a settings file sets anything twice, `convert.py` stops.
+- **Delete any setting that you want to leave at its default.** The next sample file will list it again.
+
+A later run may write a new `project-sample.yaml`. You can safely move it over your `project.yaml`, because TextbookImprover copies the values you've set into the new sample.
+
+**3. Run `convert.py` again.** The first command below builds the manifest. The second also builds the cartridge, a file in `output/packages/cartridge/` whose name ends in `.imscc`.
 
 ```bash
 python3 $T/bin/convert.py            # builds imsmanifest.xml
-python3 $T/bin/convert.py --zip      # ... and the .imscc archive
+python3 $T/bin/convert.py --zip      # also builds the .imscc file
 ```
 
-### Changing how conversion or packaging works
+## Where the page order comes from
 
-Everything above uses the conversion and packaging defaults. To change any of them (the page language, an attribution footer, caption label words, the alt text length limit, the cartridge's version), generate the file's sample:
+A cartridge lists the book's pages in order, grouped into modules. TextbookImprover can work out the order in three ways, listed here from the most reliable to the least:
 
-```bash
-python3 $T/bin/read-conversion-config.py -d . --init   # conversion-sample.yaml
-python3 $T/bin/build-cartridge.py -d . --init          # packaging-sample.yaml
-```
+1. **From the book's PDF or EPUB.** Copy the file into the project's root folder, then run `convert.py` with `--toc book.pdf` or `--toc book.epub`. TextbookImprover takes the order and the chapter titles from the PDF's bookmarks or the EPUB's table of contents. Reading a PDF requires `pypdf` ([Installation](installation.md#requirements)).
+2. **From chapter numbers in the file names**, with `--include-all-html`. For example, TextbookImprover recognizes `3-2-something` as a page of chapter 3. It puts pages with no chapter number in a group named `Unsorted`, for you to move.
+3. **By guessing from the file names.** TextbookImprover does this if you use neither option. A comment at the top of the sample settings file states that the order is a guess.
 
-Each is written to `output/reports/book/` and holds every setting with a line of documentation above it, at the value your file already gives it or else the default. Move it to the project's top as `conversion.yaml` or `packaging.yaml`, as the command's message says, and edit it.
+**If you have the book's PDF or EPUB, use `--toc` before you move the sample settings file into place** (step 2 under [Quick start](#quick-start)). The sample file lists every page under `contents`, and `--toc` orders only the pages that `contents` doesn't list. If you've already moved the sample into place, delete `contents` from `project.yaml` and then use `--toc`.
+
+In all three cases, TextbookImprover writes the order it worked out to `output/reports/book/project-sample.yaml` for you to review. (If a `project:` block in `packaging.yaml` names the book, it writes `packaging-sample.yaml` instead.) TextbookImprover never moves a page that you've listed under `contents` yourself. See [Ordering from the book's own table of contents](packaging.md#ordering-from-the-books-own-table-of-contents).
+
+## Settings files
 
 ### Where settings live
 
-| File | Holds | Generate with |
+| File | What it controls | How to get a sample |
 |---|---|---|
-| `project.yaml` | The book itself: identifier, title, language, contents. | first `convert.py` run (`project-sample.yaml`) |
-| `conversion.yaml` | How documents become pages. | `read-conversion-config.py -d . --init` (`conversion-sample.yaml`) |
-| `packaging.yaml` | How pages become an archive. | `build-cartridge.py -d . --init` (`packaging-sample.yaml`) |
+| `project.yaml` | The book itself: its identifier, title, language, and contents | The first run of `convert.py` writes `project-sample.yaml` |
+| `conversion.yaml` | How TextbookImprover turns documents into pages | `read-conversion-config.py -d . --init` writes `conversion-sample.yaml` |
+| `packaging.yaml` | How TextbookImprover turns pages into a cartridge | `build-cartridge.py -d . --init` writes `packaging-sample.yaml` |
 
-`conversion.yaml` and `packaging.yaml` are optional: every setting in them has a default. `project.yaml` names the book for both halves of the work, conversion (the pages, and an EPUB or a PDF) and packaging (the cartridge). A `project:` block in `packaging.yaml` or `conversion.yaml` names the book for that file's half alone, which is enough for a book that uses one half; files that describe the book differently stop the run. [Configuration](configuration.md#where-the-book-is-named) has the detail.
+You need `conversion.yaml` and `packaging.yaml` only if you want to change a default.
 
-### Notes
+Conversion and packaging both use the book's name and details from `project.yaml`. If you only convert or only package a book, you can instead put a `project:` block in `conversion.yaml` or `packaging.yaml`. If two of these files describe the book differently, `convert.py` stops. See [Where the book is named](configuration.md#where-the-book-is-named).
 
-`convert.py` finds its filters, schemas, and the shared library by path relative to itself, so the tools can stay where you unpacked or cloned them. There's no install step.
+### Changing how conversion or packaging works
 
-Run the scripts with `python3`, as these pages do. Everything in `bin/` and `util/` is Python; the one shell script is `tests/run-all.sh`, which runs the test suites. Running a Python script with `bash` produces a confusing pile of `import: command not found`. The scripts carry a first line that names their interpreter and are marked executable in a release archive and in a clone, so `$T/bin/convert.py` works there too, but the mark doesn't survive every way of copying files (a commit made through GitHub's web interface drops it), so the `python3` form is what these pages use throughout.
+The steps under [Quick start](#quick-start) use the default conversion and packaging settings. Those settings control, for example, the pages' language, an attribution footer, the words used in caption labels, the limit on the length of alt text, and the cartridge's version. To change any of them, first write a sample file:
 
-`convert.py` passes any option it doesn't take itself on to `build-cartridge.py`, the packager, so `--zip`, `--check`, `--toc`, and `--include-all-html` all work on `convert.py`. It takes its own options only in full, never by their first letters, so `--check` is always the packager's and not short for `--check-only`.
+```bash
+python3 $T/bin/read-conversion-config.py -d . --init   # writes conversion-sample.yaml
+python3 $T/bin/build-cartridge.py -d . --init          # writes packaging-sample.yaml
+```
 
-Under WSL, keep the project on the Linux filesystem, in your home directory, not on a Windows or cloud-synced drive under `/mnt/c` or `/mnt/h`. See [Converting on a cloud-synced drive](troubleshooting.md#converting-on-a-cloud-synced-drive).
+Both commands write their sample file to `output/reports/book/`. Each sample lists every setting with an explanation and its current value: yours if you've set one, or else the default. Move the sample to the project's root folder, rename it `conversion.yaml` or `packaging.yaml`, and edit it there.
+
+## Running the programs
+
+**You don't need to install TextbookImprover itself.** You can run it from wherever you cloned or unpacked it, because `convert.py` finds its other files by their location relative to its own.
+
+**Run the scripts with `python3`, not `bash`.** Every program in `bin/` and `util/` is a Python script. If you run one with `bash`, you'll see a long list of errors, such as `import: command not found`. You may also be able to run a script by its name alone (`$T/bin/convert.py`), but only if the file is still marked as executable, and some ways of copying files remove that mark.
+
+**You can give `convert.py` the options of `build-cartridge.py`**, the program that builds the cartridge. `convert.py` passes along any option that it doesn't recognize. That's why `--zip`, `--check`, `--toc`, and `--include-all-html` all work with `convert.py`. Type `convert.py`'s own options in full: it doesn't accept shortened forms. For example, `--check` is always `build-cartridge.py`'s option, never short for `--check-only`.
+
+**If you use Windows Subsystem for Linux (WSL), keep the project in your Linux home directory**, not on a Windows or cloud-synced drive under `/mnt/c` or `/mnt/h`. [Converting on a cloud-synced drive](troubleshooting.md#converting-on-a-cloud-synced-drive) explains why.
 
 ## A book that arrives as an archive
 
-A book often comes packed: a `.zip` of its Word or Markdown files, a course exported from an LMS as a cartridge, a website captured as a WARC. Put the archive in the project's `upstream/` folder, name it as the book's `from` in `project.yaml`, and run `convert.py`. Finding `src/book/` empty, it unpacks the archive there first, then converts what it unpacked:
+Sometimes a book comes as a single file that holds many others, such as a `.zip` of Word or Markdown files, a cartridge exported from an LMS, or a website saved as a WARC. TextbookImprover can unpack the archive for you:
 
-```yaml
-project:
-  parts:
-    book:
-      kind: book
-      from: upstream/book.zip
-```
+1. Make a folder named `upstream/` in the project's root folder, and put the archive in it.
+2. Name the archive in `project.yaml`, as the book's `from`:
 
-- **A `.zip`** or a tar archive is extracted. The folders that wrap everything are dropped, however many there are (an OpenStax DOCX download has two: `Book_-_DOCX_Customization/book/…`), so the sources land at the top of `src/book/`, where `convert.py` looks for them; macOS's `__MACOSX` and `.DS_Store` are left out; and an entry that would land outside the folder, or that is a link, is refused and listed in `output/reports/book/unpack-report.csv`. So is a name beginning with a dot, a `.git/` folder zipped with the book above all, a `HEAD` beside `objects` and `refs`, and a file a coding assistant takes for its instructions, a `CLAUDE.md` or an `AGENTS.md` (`settings-name`, [Unpacking a part from upstream](layout.md#unpacking-a-part-from-upstream)); a LaTeX book's `.latexmkrc` beside its sources is kept, and read only with `--trust-latexmkrc`. An archive of more than 200,000 files or 16 GB, a zip with a member that expands more than 1,000 times, or a compressed tar that expands more than 1,000 times as a whole, the limits a [project archive](archives.md) is held to, stops the run before anything is written. A zip is known by its name, since a Word file, a slide deck, and an EPUB are zips too.
-- **A Common Cartridge** is unpacked as [A course cartridge as the source](cartridge-input.md) describes, held to a zip's limits.
-- **A WARC or WACZ**, a website as a crawler recorded it, is unpacked as [A book saved from the web](site-input.md) describes, held to a zip's limits as its records are read (and a WACZ, which is a zip, before that); [Making a WARC](making-warcs.md) says how to record one.
+   ```yaml
+   project:
+     parts:
+       book:
+         kind: book
+         from: upstream/book.zip
+   ```
 
-From then on the unpacked files are the book: correct them, not the archive. Each later run says how many of them differ from what was unpacked, and `convert.py --src-status` lists them. The settings the archive itself carried are written among the reports (`project-unpacked.yaml`, `conversion-unpacked.yaml`), yours being kept. An unpacker run by hand does the same and writes the `from` lines for you ([Unpacking a part from upstream](layout.md#unpacking-a-part-from-upstream)).
+3. Leave `src/book/` empty, or don't create it, and run `convert.py`. It unpacks the archive into `src/book/` and then converts the files.
+
+After that, the files in `src/book/` are the book. Make your corrections there, not in the archive. If the files no longer match the archive, each later run prints how many you've added, changed, or removed, and `convert.py --src-status` lists them.
+
+TextbookImprover can unpack these kinds of archive:
+
+- **A `.zip` or tar archive of source files.** If folders in the archive wrap the whole book, TextbookImprover removes them, so that the sources are at the top of `src/book/`. (A Word download from OpenStax has two such folders: `Book_-_DOCX_Customization/book/`.) The file's name must end in `.zip` for TextbookImprover to treat it as a zip of sources, because Word files, slide decks, and EPUBs are also zip files.
+- **A Common Cartridge.** See [A course cartridge as the source](cartridge-input.md).
+- **A website saved as a WARC or WACZ.** See [A book saved from the web](site-input.md). To save a website yourself, see [Making a WARC](making-warcs.md).
+- **An EPUB.** See [An EPUB as the source](epub-input.md).
+
+**TextbookImprover doesn't unpack files that could be unsafe.** From a `.zip` or tar archive, it skips each of these and lists it in `output/reports/book/unpack-report.csv`:
+
+- a file that would be written outside `src/book/`;
+- a link;
+- a file or folder whose name begins with a dot, such as `.git/`, except a LaTeX book's `.latexmkrc`, which TextbookImprover uses only if you add `--trust-latexmkrc`;
+- files that would make Git treat the folder as a repository; and
+- a file that a coding assistant would follow as instructions, such as `CLAUDE.md` or `AGENTS.md`.
+
+It also skips the `__MACOSX` folder and `.DS_Store` files that macOS adds, without listing them. [Unpacking a part from upstream](layout.md#unpacking-a-part-from-upstream) explains these rules.
+
+**TextbookImprover stops if an archive is too large**, and it writes nothing to `src/book/`. The limits are 200,000 files, 16 GB unpacked, and 1,000 times the compressed size (for any one file in a zip, or for a compressed tar as a whole). The same limits apply to a cartridge, a WARC, a WACZ, an EPUB, and a [project archive](archives.md).
+
+If the archive contained settings of its own, TextbookImprover writes them to `project-unpacked.yaml` and `conversion-unpacked.yaml`, among the reports, and doesn't change your settings files. You can also run one of the unpacking programs yourself, in which case it prints the `from` lines to add to `project.yaml`, or writes them if the project has no `project.yaml` yet.
 
 ## A first conversion, start to finish
+
+This example repeats the steps under [Quick start](#quick-start). It adds a check of the sources at the start, for a book in Word format, and the work on the reports at the end. Run it in the project's root folder.
 
 ```bash
 T=/path/to/tools
 
-# 1. Check the source before converting anything, in the project's folder.
+# 1. If the sources are Word files, look for text that was deleted with
+#    Track Changes on. This prints the name of each file that has any.
 for f in src/book/*.docx; do python3 $T/util/untrack-deletions.py "$f" --check; done \
   | grep -v ': 0 '
 
-# 2. First run. There is no project.yaml yet, so it stops with a sample.
-#    With the book's PDF or EPUB, order the pages from it on this run:
+# 2. Convert the book. There is no project.yaml yet, so convert.py writes
+#    a sample and stops. Use ONE of these two commands.
+#    If you have the book's PDF or EPUB, copy it into the project's root
+#    folder and take the page order from it:
 python3 $T/bin/convert.py --toc book.pdf
-#    Without one, the sample's order is guessed from the file names:
-python3 $T/bin/convert.py
+#    Otherwise, let TextbookImprover guess the order from the file names:
+#python3 $T/bin/convert.py
 
-# 3. Fill in identifier and title, correct the order, then move it. Do
-#    step 2's --toc first: --toc orders only pages the contents don't
-#    place, and the sample places every page, so once it's adopted the
-#    outline has nothing to do. (If that happens, delete contents from
-#    project.yaml and run step 2 again.)
+# 3. In the sample, set identifier and title, and correct the page order.
+#    Then move the sample into place.
 mv output/reports/book/project-sample.yaml project.yaml
 
-# 4. Work through the reports: fill in a report's rows and append them
-#    to its sidecar file (output/reports/book/image-alt-missing.csv to
-#    sidecars/book/image-alt.csv, say).
-#    Re-run after each pass; the reports shrink.
+# 4. Work through the reports. Fill in the empty column of a report, and add
+#    its rows to the matching sidecar. For example, add the rows of
+#    output/reports/book/image-alt-missing.csv to sidecars/book/image-alt.csv.
+#    Then run convert.py again. The reports get shorter each time.
 python3 $T/bin/convert.py
 
-# 5. When the reports you care about are gone, build the cartridge.
+# 5. When you've fixed everything you plan to fix, build the cartridge.
 python3 $T/bin/convert.py --zip
 ```
 
-Steps 4 and 5 are the loop you will spend the most time in, and [Sidecars and reports](sidecars.md) says what each report wants and which sidecar its rows go in. Everything else is done once per book. A page left out of `contents` later on is placed in the chapter its name gives with `--include-all-html`.
+**If step 1 prints any file names**, check whether the author used Track Changes to show readers which words were cut. The converted pages normally leave out deleted text, so an example that shows a sentence before and after editing would lose the words that were cut. [Repairing tracked deletions in the source](utilities.md#repairing-tracked-deletions-in-the-source) explains how to keep them.
 
-The sample written in step 2 is complete: every project setting appears at its current value with a comment explaining it, so moving it over your own `project.yaml` never loses anything you had set. That is asserted by a test, not by care — see [Testing](testing.md).
+You'll spend most of your time on steps 4 and 5, and you'll repeat them. [Sidecars and reports](sidecars.md) explains how to fill in each report and which sidecar its rows belong in. You do the other steps only once for each book.
+
+If you add a page to the book later, either list it under `contents` or run `convert.py` with `--include-all-html`, which places the page by the chapter number in its name.
 
 ## What a run creates
 
+This list shows your own files first, and then what a run can write for a book with a page named `1-3-levels-of-measurement`:
+
 ```
-src/book/1-3-levels-of-measurement.docx        a source, yours
-sidecars/book/image-alt.csv                    a sidecar, yours
-output/html/1-3-levels-of-measurement.html     the page, in the html target's folder
-output/html/chapter-7--economies-of-scale.html a page cut from chapter-7, with pages.split_level on
-output/html/1-3-levels-of-measurement/media/   its images, beside the page that uses them
-output/html/toc.html                           only with a `generate: toc` entry in contents
-output/html/notes.html                         only with notes.placement set to book
-output/epub/course.epub                        only with an epub3 target declared
-output/markdown/1-3-levels-of-measurement.md   only with a markdown target declared
-output/packages/cartridge/imsmanifest.xml      the manifest
-output/packages/cartridge/cartridge-files.txt  every file the archive must contain
-output/packages/cartridge/course.imscc         only with --zip
-output/reports/book/*-missing.csv              what still needs a human
-output/reports/book/output-check.csv           what the output check found, if anything
-output/reports/book/project-sample.yaml        written when the script worked something out
-output/work/parts/book/1-3-levels-of-measurement.json            intermediate, as Pandoc read the source
-output/work/parts/book/1-3-levels-of-measurement.filtered.json   the same page after the filter has run
-output/work/parts/book/1-3-levels-of-measurement/media/          its images, named by real content type
+src/book/1-3-levels-of-measurement.docx        one of your sources, here a Word file
+sidecars/book/image-alt.csv                    one of your sidecars
+output/html/1-3-levels-of-measurement.html     the page
+output/html/1-3-levels-of-measurement/media/   the page's images
+output/html/chapter-7--economies-of-scale.html a page cut from chapter-7, if you set pages.split_level
+output/html/toc.html                           only if contents has a `generate: toc` entry
+output/html/notes.html                         only if notes.placement is set to book
+output/epub/course.epub                        only if you declare an epub3 target
+output/markdown/1-3-levels-of-measurement.md   only if you declare a markdown target
+output/packages/cartridge/imsmanifest.xml      the cartridge's manifest
+output/packages/cartridge/cartridge-files.txt  a list of every file the cartridge must contain
+output/packages/cartridge/course.imscc         the cartridge, only with --zip
+output/reports/book/*-missing.csv              what a person still needs to fix
+output/reports/book/output-check.csv           problems found in the finished pages, if any
+output/reports/book/project-sample.yaml        only if the run worked out the page order
+output/work/parts/book/1-3-levels-of-measurement.json            the source, as Pandoc read it
+output/work/parts/book/1-3-levels-of-measurement.filtered.json   the same page, after the accessibility work
+output/work/parts/book/1-3-levels-of-measurement/media/          the source's images
 ```
 
-Everything a run writes is under `output/`, and deleting that folder costs nothing but the next run's time. `output/html/` is the folder of the `html` target, the one a run has when no configuration declares any, and each other target declared writes into a folder of its own name (`output/epub/`, `output/markdown/`). The `.json` files under `output/work/` are the intermediates: each page as Pandoc read it, and again after the filter, the program that does the accessibility work on a page, has run. [A project's folders](layout.md) has the rest.
+The EPUB and the cartridge are named after the book's `identifier`, which is `course` in this example.
 
-The sources can be Word (`.docx`), Markdown (`.md`), AsciiDoc (`.adoc`), or HTML (`.html`) files, one page each, in any mix, or a LaTeX book ([Formats](formats.md)). An `.html` file among the sources is a source like the others. A page you finished by hand and want left as it is goes in the pass-through folder, `src/book/_pt/`: it's copied into `output/html/` as it stands, with the files it links, and appears in the EPUB and the cartridge like any other page ([HTML sources](html.md)). A file named `<page>.<target>.md` (or `.docx`, `.html`) replaces that page for that target alone; see [Editions](configuration.md#editions).
+Everything that a run makes from your sources is under `output/`. You can delete that folder at any time: the next run builds it again. Each target writes to a folder with the target's name. A book with no targets declared has one target, named `html`. See [A project's folders](layout.md).
 
-A page's name is its source's name made safe for a link: `01 BigPicture.md` is the page `01-BigPicture`. The names of pages cut from a source are the source's name and the heading's; `page-names.csv` renames them.
+### Source files
 
-The intermediates are in Pandoc's own document format, as JSON, which keeps everything Pandoc read (version 0.1 kept a page as Markdown between its steps, which lost some of it). The first is the source as Pandoc read it; the second is what the filter made of it, and it's what every output format is written from, so a table that looks wrong on the page can be checked there before suspecting the step that writes the page. Neither is meant to be read directly, but neither is opaque:
+Each source file becomes one page, unless you have TextbookImprover cut it into several ([Splitting pages](splitting.md)). The sources can be Word (`.docx`), Markdown (`.md`), AsciiDoc (`.adoc`), or HTML (`.html`) files, in any combination. A book written in LaTeX works differently: TextbookImprover reads it through its main `.tex` file ([LaTeX sources](latex.md)). See [Formats](formats.md) for what TextbookImprover can read and write.
+
+**To include a finished HTML page without converting it**, put the page in `src/book/_pt/`. TextbookImprover copies the page, and the files it links to, into `output/html/`, and includes the page in the EPUB and the cartridge like any other ([HTML sources](html.md)).
+
+**To use a different version of a page for one target**, add a file named `<page>.<target>.md` (or `.docx` or `.html`). For example, the `epub` target uses `preface.epub.md` in place of `preface.md` ([Editions](configuration.md#editions)).
+
+### Page names
+
+TextbookImprover names a page after its source file, replacing any characters that don't work well in a link: `01 BigPicture.md` becomes the page `01-BigPicture`. If you have TextbookImprover cut a long source into several pages, it names each page after the source and the page's heading. You can rename those pages in `page-names.csv` ([Naming the pages](splitting.md#naming-the-pages)).
+
+### Intermediate files
+
+The two `.json` files for each page are intermediate files, in Pandoc's own document format. The first holds the page as Pandoc read it from the source. The second, whose name ends in `.filtered.json`, holds the page after TextbookImprover's accessibility work, and TextbookImprover writes the HTML pages, the EPUB, and the other converted formats from it.
+
+You don't normally need these files, but the second can help you find the cause of a problem. For example, if a table looks wrong in the finished page, check whether it's already wrong in the intermediate file:
 
 ```bash
 pandoc -f json -t markdown output/work/parts/book/1-3-levels-of-measurement.filtered.json | less
 ```
 
-Deleting the `.json` files costs nothing, but a run doesn't write them again for a target whose stamp says it's up to date ([What a run writes](layout.md#what-a-run-writes)): the next run that builds a target of the part does, as `--rebuild` does at once.
-
-A book kept the way versions before this one kept it, its sources beside its settings and each target's folder beside them, is moved into these folders by `util/move-to-src.py` ([Moving a book kept in one folder](layout.md#moving-a-book-kept-in-one-folder)).
+You can delete the `.json` files. TextbookImprover writes them again the next time it builds a target. A run doesn't build a target that's already up to date, so to get the files back at once, run `convert.py --rebuild` ([What a run writes](layout.md#what-a-run-writes)).
 
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | Everything ran. Reports may still list outstanding work. |
-| 1 | The run stopped: no source present, unresolved media, a missing required config value, or a referenced file not on disk. Or a target that writes a book, an EPUB, a PDF, or a LaTeX master, wasn't written for want of the book's title, which the run says, while the other targets were. |
+| 0 | The run finished. The reports may still list problems for you to fix. |
+| 1 | The run stopped, or it couldn't build one of the outputs. `convert.py` prints the reason. |
+| 2 | The command line has an option that TextbookImprover doesn't recognize, or an option with a value it can't use. |
 
-A non-zero exit on a first run is normal — nothing names the book yet, so the manifest step writes `project-sample.yaml` among the reports and stops. The HTML is already written by that point.
+Common reasons for code 1 are that:
 
-## Next
+- there are no sources;
+- a page shows an image that TextbookImprover can't find or identify;
+- a page links to a file that isn't there;
+- no settings file names the book; or
+- the book has no title and a target needs one (an EPUB, a PDF, or a LaTeX book).
 
-[Worked examples](examples.md) takes six real books through these steps from start to finish: an OpenStax book from its Word files to a course cartridge, a book website from a WARC to an EPUB, a LaTeX book from its repository to a tagged PDF, an OpenStax book from its CNXML repository, with its lecture slides, to a project archive that's replicated and revised, an OpenStax book with its exercises from OpenStax's exercise bank, and a Markdown book with its lecture decks, from its author's files to a released project archive.
+The first run of a new project normally ends with code 1, because no settings file names the book yet. By then, the run has already written the HTML pages and `project-sample.yaml`.
+
+## Next steps
+
+[Worked examples](examples.md) takes six real books through these steps, from start to finish:
+
+- an OpenStax book, from its Word files to a course cartridge;
+- a book website, from a WARC to an EPUB;
+- a LaTeX book, from its repository to a tagged PDF;
+- an OpenStax book, from its CNXML repository, with its lecture slides, to a project archive that's then replicated and revised;
+- an OpenStax book with exercises from OpenStax's exercise bank; and
+- a Markdown book with its lecture decks, from its author's files to a released project archive.
