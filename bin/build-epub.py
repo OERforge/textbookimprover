@@ -1795,6 +1795,7 @@ def build(paths, name, resolved, keep, intermediates=None):
         assembly.add_tree(tree)
     assembly.finish()
     # The printed book's pages, where the pages mark them.
+    pagebreaks.out_of_headings(assembly.blocks)
     assembly.found["page_marks"], printed = pagebreaks.listed(assembly.blocks)
     assembly.found["pages_listed"] = len(printed)
     # The captions the EPUB will hold alone: one left out (add_captions)

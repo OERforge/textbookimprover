@@ -717,7 +717,55 @@ local function empty_anchor(inline)
     and #inline.content == 0
 end
 
+-- Whether an element says that a page of the printed book begins at it
+-- (lib/pagebreaks.py).
+local function page_mark(el)
+  local function says(name, kind)
+    local value = ' ' .. (el.attributes[name] or ''):gsub('%s', ' ') .. ' '
+    return value:find(' ' .. kind .. ' ', 1, true) ~= nil
+  end
+  return says('epub:type', 'pagebreak') or says('role', 'doc-pagebreak')
+end
+
+-- The marks of printed pages that begin at a heading, each a block of its
+-- own to go after it, where a page cut at the heading has it: taken out of
+-- the heading, whose words are its entry in a table of contents, with their
+-- numbers, which an anchor taken out below loses; and one made of a heading
+-- that is a mark itself.
+local function page_marks(h)
+  local marks = pandoc.List({})
+  local number = h.attributes.title or h.attributes['aria-label']
+  if page_mark(h) and number then
+    marks:insert(pandoc.Div({}, pandoc.Attr('', { 'pagebreak' }, {
+      ['epub:type'] = 'pagebreak', role = 'doc-pagebreak', title = number })))
+    for _, name in ipairs({ 'epub:type', 'role', 'title', 'aria-label' }) do
+      h.attributes[name] = nil
+    end
+  end
+  h.content = h.content:walk({ Span = function(span)
+    if page_mark(span) then
+      marks:insert(pandoc.Div(#span.content > 0 and { pandoc.Plain(span.content) } or {},
+                              span.attr:clone()))
+      return {}
+    end
+  end })
+  return marks
+end
+
+local heading_alone
+
 function Header(h)
+  local marks = page_marks(h)
+  local kept = heading_alone(h)
+  if #marks == 0 then return kept end
+  if kept == nil then kept = { h }
+  elseif pandoc.utils.type(kept) == 'Block' then kept = { kept } end
+  kept = pandoc.List(kept)
+  kept:extend(marks)
+  return kept
+end
+
+function heading_alone(h)
   -- A span set on a line of its own is set apart from what's beside it
   -- in a heading by a colon and a space (heading_mark), not a line
   -- break, since its words are its entry in a table of contents.

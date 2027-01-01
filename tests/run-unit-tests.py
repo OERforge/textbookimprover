@@ -26472,7 +26472,7 @@ def check_page_marks():
         return (f'<{tag} id="printed-page-{number}" epub:type="pagebreak" role="doc-pagebreak" '
                 f'title="{label}"></{tag}>')
     given = 'epub:type="pagebreak" role="doc-pagebreak" title='
-    wanted = (f"<html><body>{mark(1, 'i', 'div')}{mark(2, 1, 'div')}<h1 id='h'>One</h1><p>A<span id=\"e\" {given}"
+    wanted = (f"<html><body>{mark(1, 'i', 'div')}<h1 id='h'>{mark(2, 1)}One</h1><p>A<span id=\"e\" {given}"
               f"\"&lt;2&gt;&quot;\"></span> <span id=\"v\" {given}\"3\"></span>b <span id='w'>{mark(3, 4)}"
               f"some words</span> {mark(4, 5)}<a name='n' href='#h'>c</a></p>{mark(5, 6, 'div')}<ul "
               f"id='u'><li id='i'>{mark(6, 7)}d</li></ul><table><tr id='r'><td>1</td></tr></table>"
@@ -26484,6 +26484,22 @@ def check_page_marks():
         return {"t": kind, "c": [[ident, [], attributes], [text] if kind == "Span" else [
             {"t": "Para", "c": [text]}]]}
     broken, role = ["epub:type", "pagebreak"], ["role", "doc-pagebreak"]
+    deep = [{"t": "Plain", "c": []}]
+    for _ in range(20000):
+        deep = [{"t": "Div", "c": [["", [], [role]], deep]}]
+    def bare(ident, attribute, *words):
+        return {"t": "Span", "c": [[ident, [], [attribute]], list(words)]}
+    headings = [
+        {"t": "Header", "c": [1, ["h", [], []], [{"t": "Emph", "c": [bare("a", role), {
+            "t": "Str", "c": "One"}]}, bare("b", broken, {"t": "Str", "c": "2"})]]},
+        {"t": "BlockQuote", "c": [{"t": "Header", "c": [2, ["i", [], []], [bare("c", role)]]}]},
+        {"t": "Para", "c": [bare("d", role)]}]
+    blank = ('<p id="p">A</p><p>B<span role="doc-pagebreak" id="q">7</span><span role="doc-pagebreak" '
+             'id="r"/>C<a id="s" name="t"/><a id="u"></a></p>')
+    places = [("p", "1"), ("p", "2"), ("q", "6"), ("q", "7"), ("r", "8"), ("r", "9"), ("s", "10"),
+              ("t", "11"), ("u", "13"), ("u", "14"), ("", "7"), ("", "12"), ("p", "1"), ("r", "")]
+    both, neither = pagebreaks.marked(blank, [one for one in places if one[0]
+                                              and one[1]])
     blocks = [{"t": "Para", "c": [span("a", [broken], "12"), span("b", [["title", "no"]], "x")]},
               {"t": "BlockQuote", "c": [span("", [role, ["aria-label", " page 13. "]], kind="Div")]},
               {"t": "Para", "c": [span("c", [role], "a" * 80), {"t": "Note", "c": [
@@ -26508,6 +26524,42 @@ def check_page_marks():
          and pagebreaks.marked("<p><a id='c'></a></p>") == ("<p><a id='c'></a></p>", [])),
         ("and a place that isn't there, in a comment, or in a row, is said",
          lambda: sorted(lost) == [("r", "8"), ("z", "11")] or print(lost)),
+        ("where several begin at one place each has a mark, and a mark there is the one it's labeled "
+         "for, or the first; the words after a mark that's one tag aren't its number",
+         lambda: pagebreaks.marks(blank) == {"q": "7", "r": ""}
+         and pagebreaks.unmarked(places, pagebreaks.marks(blank)) == places[:10] + [("", "12")]
+         and pagebreaks.unmarked([("q", "VII"), ("r", "8")], pagebreaks.marks(blank)) == [("r", "8")]
+         and both == (f'<p id="p">{mark(1, 1)}{mark(2, 2)}A</p><p>B{mark(3, 6)}<span role="doc-pagebreak" '
+                      f'id="q">7</span>{mark(4, 9)}<span aria-label="8" role="doc-pagebreak" id="r"/>C'
+                      f'{mark(5, 10)}{mark(6, 11)}<a id="s" name="t"/><span id="u" {given}"13"></span>'
+                      f'{mark(7, 14)}</p>') and neither == []
+         or fail(repr((pagebreaks.marks(blank), pagebreaks.unmarked(places, pagebreaks.marks(blank)),
+                       both, neither)))),
+        ("a mark that's an element whose attributes the reader keeps none of is one before it, by its "
+         "number or its words", lambda: pagebreaks.marked(
+             '<p role="doc-pagebreak" id="a" class="n">12</p><hr epub:type="pagebreak" title="13"/><p>x<br '
+             'role="doc-pagebreak" id="c"/></p><hr role="doc-pagebreak"/>', [("c", "14")])
+         == (f'<div id="a" {given}"12"></div><p class="n">12</p>{mark(1, 13, "div")}<hr/><p>x<span id="c" '
+             f'{given}"14"></span><br/></p><hr role="doc-pagebreak"/>', [])),
+        ("a figure's mark is before its caption's in the list", lambda: pagebreaks.listed([
+            {"t": "Figure", "c": [["", [], []], [None, [{"t": "Plain", "c": [span("y", [broken], "2")]}]],
+                                  [{"t": "Plain", "c": [span("x", [broken], "1")]}]]}])
+         == (2, [("x", "1"), ("y", "2")])),
+        ("a <body> that's a mark, and begins another page as a whole, is written once",
+         lambda: pagebreaks.marked('<body id="b" role="doc-pagebreak">x</body>', [("", "1"), ("b", "2")])
+         == (f'<body id="b" role="doc-pagebreak">{mark(1, 1, "div")}{mark(2, 2, "div")}x</body>', [])),
+        ("a mark in a heading, in its emphasis too, is a block after it, in order, and no word of the "
+         "heading's; one in a paragraph stays", lambda: pagebreaks.out_of_headings(headings) is None
+         and headings == [
+             {"t": "Header", "c": [1, ["h", [], []], [{"t": "Emph", "c": [{"t": "Str", "c": "One"}]}]]},
+             {"t": "Div", "c": [["a", [], [role]], []]},
+             {"t": "Div", "c": [["b", [], [broken]], [{"t": "Plain", "c": [{"t": "Str", "c": "2"}]}]]},
+             {"t": "BlockQuote", "c": [{"t": "Header", "c": [2, ["i", [], []], []]},
+                                       {"t": "Div", "c": [["c", [], [role]], []]}]},
+             {"t": "Para", "c": [{"t": "Span", "c": [["d", [], [role]], []]}]}]
+         or fail(repr(headings))),
+        ("marks in marks, twenty thousand deep, are each asked about once", lambda: timed(
+            lambda: pagebreaks.listed(deep), 10) == (20000, [])),
         ("the marks are listed in order, one with no id given one, and one that's no number only "
          "counted", lambda: count == 4 and listed == [("a", "12"), ("printed-page--2", "13"),
                                                       ("d", "xiv")]

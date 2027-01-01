@@ -44,7 +44,7 @@ With `numbering: true` on the project, the nav and the headings carry the book's
 
 ### The printed book's pages
 
-A reader whose class uses the printed book goes to "page 169" by the EPUB's list of its pages, where the book's pages mark where each begins: an element with the type `pagebreak` (`epub:type`, or the role `doc-pagebreak`) and the printed number as its `title`, its `aria-label`, or its text. In Markdown that's `[]{#p169 epub:type="pagebreak" role="doc-pagebreak" title="169"}`. The navigation document lists every mark that has a number, in the order they're read, as its `page-list`, hidden on the page as the landmarks are. Pandoc's writer makes no such list.
+A reader whose class uses the printed book goes to "page 169" by the EPUB's list of its pages, where the book's pages mark where each begins: an element with the type `pagebreak` (`epub:type`, or the role `doc-pagebreak`) and the printed number as its `title`, its `aria-label`, or its text. In Markdown that's `[]{#p169 epub:type="pagebreak" role="doc-pagebreak" title="169"}`. A mark in a heading, where a chapter begins a printed page, is put after the heading, whose words are its entry in the contents. The navigation document lists every mark that has a number, in the order they're read, as its `page-list`, hidden on the page as the landmarks are. Pandoc's writer makes no such list.
 
 A book in HTML whose pages don't have the marks can say where the printed pages begin in `page-list.csv`, beside them in `src/book/`, as `unpack-epub.py` does for a publisher's EPUB that lists them so:
 
@@ -54,7 +54,7 @@ chapter-1.html,page_12,12
 chapter-2.html,,31
 ```
 
-`Place` is an id in the file, or blank for where the file begins. The run marks each place in what it builds, a website's pages among them, and warns of how many aren't there. The EPUB doesn't name the printed book the numbers are of, which [EPUB Accessibility 1.1](https://www.w3.org/TR/epub-a11y-11/) asks for (`pageBreakSource`): no setting says it yet.
+`Place` is an id in the file, or blank for where the file begins. Two rows may give one place, as for a blank page and the one after it. The run marks each place in what it builds, a website's pages among them, and warns of how many aren't there. The EPUB doesn't name the printed book the numbers are of, which [EPUB Accessibility 1.1](https://www.w3.org/TR/epub-a11y-11/) asks for (`pageBreakSource`): no setting says it yet.
 
 The `footer` setting ends each file but the cover and the navigation document, after the notes a chapter's file ends with ([Header and footer](configuration.md#header-and-footer)).
 

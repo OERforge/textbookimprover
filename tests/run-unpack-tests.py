@@ -586,7 +586,9 @@ def case_printed_pages(work):
     """A list of the printed book's pages in the publisher's navigation is
     in the EPUB built of it: of marks in the pages, which were there
     already, and of places the pages don't mark, or a page as a whole,
-    which page-list.csv keeps and the run marks; in an EPUB 2's toc.ncx
+    which page-list.csv keeps and the run marks, each of two at one place,
+    and one whose mark there gives no number; of a page that begins at a
+    chapter's heading, its mark in the heading; in an EPUB 2's toc.ncx
     too. The EPUB says so, its pages in src/ are as the publisher's, and
     one the list leads nowhere for is said. A book with no mark and no
     list claims neither."""
@@ -595,10 +597,14 @@ def case_printed_pages(work):
     small_book(epub, {
         "a.xhtml": ("A", '<h1>A</h1><p><a epub:type="pagebreak" role="doc-pagebreak" id="p1" '
                     'title="1"></a>Words <a id="p2"></a>and words.</p>'),
-        "b.xhtml": ("B", '<h1>B</h1><p>Words.</p><p id="p4">And words.</p>')},
-        [("a.xhtml", "A", ()), ("b.xhtml", "B", ())])
+        "b.xhtml": ("B", '<h1>B</h1><p>Words.</p><p id="p4">And words.</p><p>More <span epub:type='
+                    '"pagebreak" id="p6"/>words there.</p>'),
+        "c.xhtml": ("C", '<h1><em><span epub:type="pagebreak" role="doc-pagebreak" id="p8" title="8"/>C'
+                    '</em></h1><p>Last words.</p>')},
+        [("a.xhtml", "A", ()), ("b.xhtml", "B", ()), ("c.xhtml", "C", ())])
     listed = [("a.xhtml#p1", "1"), ("a.xhtml#p2", "page 2"), ("b.xhtml", "3"), ("b.xhtml#p4", "4"),
-              ("b.xhtml#p5", "5"), ("book.opf#epubcfi(/6/4)", "6")]
+              ("b.xhtml#p4", "4a"), ("b.xhtml#p5", "5"), ("b.xhtml#p6", "6"),
+              ("book.opf#epubcfi(/6/4)", "7"), ("c.xhtml#p8", "8")]
     nav = '<nav epub:type="page-list"><ol>' + "".join(
         f'<li><a href="{to}">{page}</a></li>' for to, page in listed) + "</ol></nav>"
     older = os.path.join(work, "older.epub")
@@ -640,22 +646,25 @@ def case_printed_pages(work):
     return [
         ("each page the publisher lists is in the list again, at its place",
          lambda: first[0].returncode == 0 and first[2] == [
-             ("1", "Words and"), ("2", "and words."), ("3", "Words. And"), ("4", "And words.")]
+             ("1", "Words and"), ("2", "and words."), ("3", "Words. And"), ("4", "And words."),
+             ("4a", "And words."), ("6", "words there."), ("8", "Last words.")]
          or print(first[0].stderr[-900:], first[2:])),
         ("the places the pages don't mark are in page-list.csv, and the pages are as they were",
          lambda: read(P(first[1]).source("page-list.csv")).lstrip("\ufeff").split()
-         == ["File,Place,Page", "a.html,p2,2", "b.html,,3", "b.html,p4,4", "b.html,p5,5"]
+         == ["File,Place,Page", "a.html,p2,2", "b.html,,3", "b.html,p4,4", "b.html,p4,4a",
+             "b.html,p5,5", "b.html,p6,6"]
          and '<a id="p2"></a>and' in read(P(first[1]).source("a.html"))
-         and report["printed-pages"].startswith("the navigation lists 4 printed page(s)")),
+         and report["printed-pages"].startswith("the navigation lists 6 printed page(s)")),
         ("one that leads to no place of the book is said, by the unpacking and by the run",
          lambda: report["printed-pages-elsewhere"].startswith("1 printed page(s)")
          and "WARNING: 1 of the printed pages in page-list.csv" in first[0].stderr),
-        ("an EPUB 2's list is read too", lambda: second[2] == [("1", "Words and"), ("2", "and words.")]
+        ("an EPUB 2's list is read too", lambda: second[2] == [
+            ("1", "Words and"), ("2", "and words."), ("8", "Last words.")]
          or print(second[0].stderr[-900:], second[2:])),
         ("and each says it has the marks and the list, which a book with neither doesn't; one with "
          "the marks alone is given the list",
          lambda: first[3] == second[3] == third[3] == ["pageNavigation", "pageBreakMarkers"]
-         and third[2] == [("1", "Words and")] and not os.path.exists(
+         and third[2] == [("1", "Words and"), ("8", "Last words.")] and not os.path.exists(
              P(third[1]).source("page-list.csv")) or print(first[3], second[3], third[2:])),
         ("epubcheck finds nothing wrong", lambda: not epubchecked(first[1])
          or print(epubchecked(first[1]))),

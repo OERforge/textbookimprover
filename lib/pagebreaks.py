@@ -29,12 +29,14 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import collections
 import html
 import io
 import os
 import re
 
 import epubsource
+import htmlrepair
 import sidecars
 
 NAME = "page-list.csv"
@@ -49,15 +51,21 @@ LONGEST = 60
 
 # Where a mark can be put: in the element with the place's id, as a span
 # where that holds a line's words and as a div where it holds blocks, or
-# before it: a heading's, since its words are the contents' too, and a
-# link's.
+# before it: a link's, and one that's a mark already, of a page that begins
+# with another. One in a heading is a block after it once the page is read
+# (html-source.lua), where a page cut at the heading has it.
+_WORDS = {"a", "span", "em", "strong", "i", "b", "small",
+          "cite", "q", "sup", "sub", "abbr", "code", "mark", "u", "s"}
+_HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 _IN_LINES = {"p", "li", "td", "th", "dt", "dd", "caption", "figcaption", "summary", "legend",
-             "a", "span", "em", "strong", "i", "b", "small",
-             "cite", "q", "sup", "sub", "abbr", "code", "mark", "u", "s"}
+             *_HEADINGS, *_WORDS}
 _IN_BLOCKS = {"body", "main", "article", "section", "div", "blockquote", "aside", "header",
               "footer", "figure", "nav", "address", "details"}
 _BEFORE_IN_LINE = {"img", "br", "wbr", "math", "svg"}
-_BEFORE = {"h1", "h2", "h3", "h4", "h5", "h6", "table", "ul", "ol", "dl", "pre", "hr"}
+_BEFORE = {"table", "ul", "ol", "dl", "pre", "hr"}
+# Those of which Pandoc's HTML reader keeps no attribute, so that a mark of
+# one is made an element before it.
+_BARE = {"p": "div", "hr": "div", "br": "span"}
 
 
 def label(text):
@@ -79,12 +87,15 @@ def _is_mark(given):
 
 
 def _named(given, name):
-    """The ids a start tag gives its place."""
-    return {given.get("id"), given.get("name") if name == "a" else None} - {None, ""}
+    """The ids a start tag gives its place, its own first."""
+    return [ident for ident in dict.fromkeys((given.get("id"), given.get("name") if name == "a"
+                                              else None)) if ident]
 
 
 def marks(markup):
-    """{id: label} of each mark in a page's markup that has an id."""
+    """{id: label} of each mark in a page's markup that has an id, "" for
+    one that says no number. The words after a mark that's one tag
+    (<span .../>), as an EPUB's page may write one, are none of its own."""
     found, last, at = {}, None, 0
     for start, end, name in epubsource.tags(markup):
         if last:
@@ -96,8 +107,20 @@ def marks(markup):
         given = _attributes(markup, start, end)
         if given.get("id") and _is_mark(given):
             found[given["id"]] = label(given.get("title") or given.get("aria-label") or "")
-            last, at = None if found[given["id"]] else given["id"], end
+            last, at = None if found[given["id"]] or markup[end - 2] == "/" else given["id"], end
     return found
+
+
+def unmarked(listed, marks):
+    """Those of the printed pages a navigation lists in a page of the book,
+    [(place, or "" for the page as a whole, printed page)], that the page
+    doesn't mark, in order; marks are the page's (marks()). Where several
+    are listed at one place, a blank page with the one after it, a mark
+    there is of one of them, and each is given, for marked() to tell which."""
+    listed = [(place, page) for place, page in dict.fromkeys(listed) if page]
+    numbers, several = set(marks.values()), collections.Counter(place for place, _page in listed)
+    return [(place, page) for place, page in listed
+            if (several[place] > 1 or not marks.get(place) if place else page not in numbers)]
 
 
 def written(rows):
@@ -128,18 +151,18 @@ def marked(markup, places=()):
     """(markup with a mark at each of places, [(id, or "" for the page as a
     whole, printed page)], those that aren't there or where none can be
     put). An empty <a> or <span> there is made the mark, and a mark with no
-    label given one; otherwise one is put in the element, or before it. A
-    mark that's an <a> is made a <span>, whatever places has, since Pandoc's
-    HTML reader keeps an anchor's id and type and not its title."""
+    label given one; otherwise one is put in the element, or before it; and
+    so is each more where several pages begin at one place. A mark that's an
+    <a> is made a <span>, whatever places has, since Pandoc's HTML reader
+    keeps an anchor's id and type and not its title, and one that's a <p>,
+    an <hr>, or a <br> an element before that (_BARE)."""
     wanted, whole = {}, []
-    for place, page in places:
-        if place:
-            wanted.setdefault(place, page)
-        else:
-            whole.append(page)
+    for place, page in dict.fromkeys(places):
+        (wanted.setdefault(place, []) if place else whole).append(page)
     if not wanted and not whole and not any(kind in markup for kind in KINDS):
         return markup, []
     tags, pieces, last, lost = list(epubsource.tags(markup)), [], 0, []
+    has = marks(markup)
     taken, number = None, 0
 
     def typed(page):
@@ -166,38 +189,59 @@ def marked(markup, places=()):
             continue
         given = _attributes(markup, start, end)
         here = [place for place in _named(given, name) if place in wanted]
-        page = [wanted.pop(place) for place in here][0] if here else None
+        pages = list(dict.fromkeys(page for place in here for page in wanted.pop(place)))
         # Where the element ends, if it holds no other.
         after = tags[index + 1] if index + 1 < len(tags) else None
         shut = (end, end) if tag.endswith("/>") else after[:2] \
             if after and after[2] == "/" + name else None
         placed = name in ("a", "span") and shut and "href" not in given
-        if _is_mark(given):
-            unsaid = page if page and not label(
-                given.get("title") or given.get("aria-label") or "") else None
+        if _is_mark(given) and last <= start:       # and not a <body> with the page's marks in it
+            # It's of one of them: the one it's labeled for, or the first.
+            says = has.get(given.get("id"))
+            its = pages.pop(pages.index(says) if says in pages else 0) if pages else says
+            own = label(given.get("title") or given.get("aria-label") or "")
+            unsaid = its if its != says and not own else None
+            kind = "span" if name in _WORDS else "div" if name in _IN_BLOCKS | _BEFORE | _HEADINGS | {"p"} \
+                and name not in ("body", "main") else None
+            if pages and kind:
+                pieces += [markup[last:start], *(mark(kind, page) for page in pages)]
+                last = start
+            elif pages:
+                lost += [(here[0], page) for page in pages]
             said = f' aria-label="{html.escape(unsaid)}"' if unsaid else ""
-            if placed and name == "a":
+            bare = htmlrepair.without_attributes(tag, ("id", "epub:type", "role", "title", "aria-label")) \
+                if name in _BARE and (own or its) else None
+            if bare:
+                kind, ident = _BARE[name], given.get("id")
+                pieces += [markup[last:start], f'<{kind} id="{html.escape(ident)}"{typed(own or its)}></{kind}>'
+                           if ident else mark(kind, own or its), bare]
+                last = end
+            elif placed and name == "a":
                 pieces += [markup[last:start], "<span", said, tag[len("<a"):].removesuffix("/>")
                            .removesuffix(">"), ">", markup[end:shut[0]], "</span>"]
                 last = shut[1]
             elif said:
                 pieces += [markup[last:start + 1 + len(name)], said]
                 last = start + 1 + len(name)
-        elif page is None:
+        elif not pages:
             continue
         elif placed and not markup[end:shut[0]].strip() and len(_named(given, name)) == 1 \
                 and not {"epub:type", "role", "title"} & set(given):
-            pieces += [markup[last:start], f'<span id="{html.escape(here[0])}"{typed(page)}></span>']
+            pieces += [markup[last:start], f'<span id="{html.escape(here[0])}"{typed(pages[0])}></span>',
+                       *(mark("span", page) for page in pages[1:])]
             last = shut[1]
         elif name in _BEFORE or name in _BEFORE_IN_LINE or "href" in given or tag.endswith("/>"):
-            pieces += [markup[last:start], mark("div" if name in _BEFORE else "span", page)]
+            pieces += [markup[last:start], *(mark("div" if name in _BEFORE else "span", page)
+                                             for page in pages)]
             last = start
         elif name in _IN_LINES or name in _IN_BLOCKS:
-            pieces += [markup[last:end], mark("span" if name in _IN_LINES else "div", page)]
+            pieces += [markup[last:end], *(mark("span" if name in _IN_LINES else "div", page)
+                                           for page in pages)]
             last = end
         else:
-            lost.append((here[0], page))
-    lost += [*wanted.items(), *(("", page) for page in whole)]
+            lost += [(here[0], page) for page in pages]
+    lost += [*((place, page) for place, pages in wanted.items() for page in pages),
+             *(("", page) for page in whole)]
     return "".join(pieces) + markup[last:], lost
 
 
@@ -207,20 +251,65 @@ def _is_attr(value):
 
 
 def _words(node):
-    """The text of a piece of a page, in order."""
-    out, waiting = [], [node]
-    while waiting:
-        node = waiting.pop()
+    """The text of a piece of a page, in order, as far as it could be a
+    printed page's number, and no further than a thousand pieces in: marks
+    in marks, each read whole, would cost the square of their number."""
+    out, waiting, length, looked = [], [node], 0, 0
+    while waiting and length <= 2 * LONGEST and looked < 1000:
+        node, looked = waiting.pop(), looked + 1
         if isinstance(node, list):
             waiting += reversed(node)
         elif isinstance(node, dict):
             if node.get("t") == "Str":
                 out.append(node["c"])
+                length += len(node["c"])
             elif node.get("t") in ("Space", "SoftBreak", "LineBreak"):
                 out.append(" ")
             elif node.get("t") != "Note":
                 waiting.append(node.get("c"))
     return "".join(out)
+
+
+def out_of_headings(blocks):
+    """Each mark in a heading of a book's blocks made a block of its own
+    after it: a heading's words are its entry in the contents, where the
+    mark would be again, and an empty one is an error in a navigation
+    document. After it, since a chapter's file begins with its heading."""
+    waiting = [blocks]
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, dict):
+            waiting.append(node.get("c"))
+        if not isinstance(node, list):
+            continue
+        for at in range(len(node) - 1, -1, -1):
+            if isinstance(node[at], dict) and node[at].get("t") == "Header":
+                node[at + 1:at + 1] = _taken_out(node[at]["c"][2])
+            else:
+                waiting.append(node[at])
+
+
+def _taken_out(inlines):
+    """The marks in a heading's words, in order, each a Div, taken out of
+    them."""
+    marks, lists, waiting = [], [], [inlines]
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, list):
+            lists.append(node)
+            waiting += reversed(node)
+        elif isinstance(node, dict):
+            if node.get("t") == "Span" and _is_mark(
+                    dict(pair for pair in node["c"][0][2] if len(pair) == 2)):
+                marks.append(node)
+            else:
+                waiting.append(node.get("c"))
+    if marks:
+        taken = {id(mark) for mark in marks}
+        for node in lists:
+            node[:] = [one for one in node if id(one) not in taken]
+    return [{"t": "Div", "c": [attributes, [{"t": "Plain", "c": words}] if words else []]}
+            for attributes, words in (mark["c"] for mark in marks)]
 
 
 def listed(blocks):
@@ -235,6 +324,9 @@ def listed(blocks):
         if not isinstance(node, dict):
             continue
         content = node.get("c")
+        if node.get("t") == "Figure":       # its caption, which comes first here, is read last
+            waiting += [content[1], content[2]]
+            continue
         if node.get("t") in ("Span", "Div") and _is_attr(content[0]):
             given = dict(pair for pair in content[0][2] if len(pair) == 2)
             if _is_mark(given):

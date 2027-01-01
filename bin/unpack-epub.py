@@ -154,10 +154,8 @@ def main():
                             if place in found or unquote(place) in found}
         headings[names[path]] = epubsource.headings_of(markup)
         if path in printed:
-            has = pagebreaks.marks(markup)
-            unmarked += [(names[path] + ".html", place, number) for place, number in printed.pop(path)
-                         if number and not has.get(place)
-                         and (place or number not in has.values())]
+            unmarked += [(names[path] + ".html", place, number) for place, number in
+                         pagebreaks.unmarked(printed.pop(path), pagebreaks.marks(markup))]
         if package.cover and epubsource.shows_only(markup, path, package.cover):
             covers.append(names[path] + ".html")
         rewritten = epubsource.rewrite_references(markup, path, linked, package.root,

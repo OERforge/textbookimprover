@@ -1182,6 +1182,69 @@ def case_quoted_titles(work):
     ]
 
 
+def case_marks_in_headings(work):
+    """Where a printed page begins at a heading, with its mark in the
+    heading, or the heading the mark, or at one page-list.csv names, in
+    HTML and in Markdown: in the EPUB's list of pages, after the heading on
+    its page, its number kept, which an HTML page's lost, and on that
+    heading's page where the book is cut there; and no part of the heading
+    in the contents, where epubcheck calls an empty one an error."""
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    mark = '<span epub:type="pagebreak" id="p%d" title="%d"></span>'
+    write("project.yaml", "project:\n  identifier: org.example.marks\n  title: Marks\n"
+          "  contents: [one, two, three]\n")
+    write("conversion.yaml", "targets:\n  epub:\n    format: epub3\n  html:\n    format: html\n"
+          "    pages: {split_level: 2}\n")
+    write("src/book/page-list.csv", "File,Place,Page\ntwo.html,t,5a\n")
+    write("src/book/one.html", f"<html lang='en'><head><title>One</title></head><body><h1>{mark % (1, 1)}"
+          f"One</h1><p>Text.</p><h2><b>{mark % (2, 2)}</b>Sub</h2><p>Text.</p><h2 epub:type='pagebreak' "
+          f"id='s' title='3'>Third</h2><p>Text.</p><h2>{mark % (4, 4)}</h2><p>Text.</p></body></html>")
+    write("src/book/two.html", "<html lang='en'><head><title>Two</title></head><body><h1><span role="
+          "'doc-pagebreak' id='p5'>5</span>Two</h1><p>Text.</p><h2 id='t'>Later</h2><p>Text.</p>"
+          "</body></html>")
+    write("src/book/three.md", '# []{#p6 epub:type="pagebreak" title="6"}Three\n\nText.\n\n'
+          '## Sub *[]{#p7 role="doc-pagebreak" title="7"}three*\n\nText.\n')
+    done = subprocess.run(
+        ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"], cwd=work,
+        capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    files = {}
+    for path in glob.glob(os.path.join(work, "output", "epub", "*.epub")):
+        with zipfile.ZipFile(path) as z:
+            files = {n.split("/")[-1]: z.read(n).decode() for n in z.namelist() if n.endswith(".xhtml")}
+    later = os.path.join(work, "output", "html", "two--later.html")
+    nav = files.get("nav.xhtml", "")
+    contents, _, pages = nav.partition('epub:type="page-list"')
+    contents = contents.partition('epub:type="landmarks"')[0]
+    listed = re.findall(r'<li><a href="text/([^"#]*)#([^"]*)">([^<]*)</a></li>', pages)
+
+    def before(file, ident):
+        """The words of the heading just before a mark on its page."""
+        found = re.findall(r"<h[1-6][^>]*>(.*?)</h[1-6]>\s*(?=<(?:div|span)[^>]*id=\"([^\"]*)\")",
+                           files[file], re.S)
+        return next((" ".join(re.sub("<[^>]+>", "", words).split()) for words, one in found
+                     if one == ident), None)
+    return [
+        ("each is in the list of pages, by its number, with its mark after the heading",
+         lambda: done.returncode == 0 and [page for _file, _ident, page in listed]
+         == ["1", "2", "3", "4", "5", "5a", "6", "7"]
+         and [before(file, ident) for file, ident, page in listed if page != "4"]
+         == ["One", "Sub", "Third", "Two", "Later", "Three", "Sub three"]
+         or fail(repr((listed, [before(file, ident) for file, ident, _page in listed]))
+                 + done.stderr[-900:])),
+        ("and on the heading's page, where the book is cut at it",
+         lambda: os.path.isfile(later) and 'title="5a"' in open(later, encoding="utf-8").read()
+         or fail(repr(os.listdir(os.path.dirname(later))))),
+        ("and the contents have the headings' words alone",
+         lambda: re.findall(r'<a href="text/[^"]*">(.*?)</a>', contents)
+         == ["One", "Sub", "Third", "Two", "Later", "Three", "Sub <em>three</em>"]
+         or fail(contents)),
+    ]
+
+
 def case_continued_readers(work):
     """A page contents says continues the one before is joined to it only
     where the two are for the same readers: one for instructors, after one
@@ -22686,6 +22749,7 @@ CASES = [
     ("the last build's record kept by a run that puts nothing in place", case_build_record_kept),
     ("a check-only run's reports", case_check_only_reports),
     ("a title with quotation marks in it", case_quoted_titles),
+    ("a printed page that begins at a heading", case_marks_in_headings),
     ("a page that continues another, for other readers", case_continued_readers),
     ("a page called by the book's name alone", case_titles_of_the_book),
     ("the build record, of what LaTeX built a PDF with", case_build_record_latex),
