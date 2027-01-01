@@ -69,11 +69,11 @@ except ImportError:
     sys.exit("Cannot find the configuration library. It should be in a "
              "lib/ directory beside bin/.")
 from bookassembly import (  # noqa: E402
-    INTERMEDIATE, api_problem, Assembly, load_documents, targets_of, plan_book, load_page,
-    page_id, page_title, stringify, wants_title_page, cut_edition,
+    INTERMEDIATE, api_problem, Assembly, inlines, load_documents, targets_of, plan_book,
+    load_page, page_id, page_title, stringify, wants_title_page, cut_edition,
 )
 from bookcontents import (flatten_pages, is_generated, generated_kinds, leave_out,  # noqa: E402
-                          role_of, number_tree, number_value, joined)
+                          before_groups, role_of, number_tree, number_value, joined)
 import colophon  # noqa: E402
 import coverpage  # noqa: E402
 import editions  # noqa: E402
@@ -948,6 +948,11 @@ class PdfAssembly(Assembly):
         # What generates the top-level entry before this one and this one,
         # for a verso after the title page (add_generated).
         self.previous_top = self.current_top = None
+        # The entry last placed at each depth, the groups around the next
+        # one among them; and what generates the entry just placed inside
+        # a group, which what follows doesn't share a page with (own_page).
+        self.around = {}
+        self.just_placed = None
         # The counters of a top-level entry's heading and of a page's under
         # it, for an edition that skips numbers (before_entry).
         self.counters = ("chapter", "section") if chapters else ("section", "subsection")
@@ -991,8 +996,10 @@ class PdfAssembly(Assembly):
                                                       self.blocks[start:]]}]
 
     def before_entry(self, entry, depth):
+        self.around[depth] = entry
         if depth == 1:
             self.previous_top, self.current_top = self.current_top, is_generated(entry)
+        self.own_page(entry, depth)
         # For the latex target, each top-level entry is a file of its own,
         # and what comes between them (a division command, the contents)
         # stays in the master; marks say which is which.
@@ -1009,6 +1016,31 @@ class PdfAssembly(Assembly):
         if count and depth <= len(self.counters):
             self.blocks.append(raw_latex("\\setcounter{%s}{%d}" % (self.counters[depth - 1],
                                                                     count - 1)))
+
+    def own_page(self, entry, depth):
+        """A generated page inside a group on a page of its own, as it has
+        at the top level, where its heading, a chapter's, begins one: a
+        title page, verso, or colophon begins a page, unless it's the
+        group's first and so stands under the group's heading, and what
+        follows one, or the contents, begins the next. The contents' own
+        heading puts their name in the running heads, so the group's are
+        set again after them. Nothing where the class has no chapters,
+        whose top-level entries share pages too, and nothing in the latex
+        target's source, which reads back as the book."""
+        after, self.just_placed = self.just_placed, None
+        if depth == 1 or self.mark_files or self.counters[0] != "chapter":
+            return
+        begins = is_generated(entry) in self.generated \
+            and entry is not self.around[depth - 1][2][0]
+        if not (begins or after):
+            return
+        self.blocks.append(raw_latex(TITLE_OPEN if is_generated(entry) == "title"
+                                     else "\\clearpage"))
+        if after == "toc":
+            for level, mark in enumerate(("chaptermark", "sectionmark")[:depth - 1], 1):
+                self.blocks.append({"t": "Plain", "c": [
+                    raw_inline(f"\\{mark}{{"), *inlines(self.around[level][1]),
+                    raw_inline("}")]})
 
     def file_name(self, entry):
         """A top-level entry's file, without .tex: a page's own stem, a
@@ -1064,11 +1096,13 @@ class PdfAssembly(Assembly):
                 self.production_placed = self.production_placed or (
                     entry.generate in self.generated and "production" in colophon.parts(
                         entry.generate, self.placed))
+                self.just_placed = entry.generate
         elif entry.generate == "toc" and not self.contents:
             self.toc_dropped = True
         elif entry.generate == "toc":
             self.blocks.append(self.contents_block())
             self.toc_placed = True
+            self.just_placed = entry.generate
         if entry is self.contents_after and self.contents and not self.toc_placed:
             self.blocks.append(self.contents_block())
             self.toc_placed = True
@@ -1285,6 +1319,14 @@ VERSO_OPEN = ("\\expandafter\\ifx\\csname if@openright\\endcsname\\iftrue"
               "\\gdef\\OERVersoOpened{\\csname @openrighttrue\\endcsname}"
               "\\else\\gdef\\OERVersoOpened{}\\fi")
 VERSO_CLOSE = "\\OERVersoOpened"
+# A title page after another page of its group: on a right-hand page where
+# the class starts its chapters on one (openright), or else the next.
+TITLE_OPEN = ("\\expandafter\\ifx\\csname if@openright\\endcsname\\iftrue"
+              "\\cleardoublepage\\else\\clearpage\\fi")
+# The generated pages that come before the heading of a group they open
+# (before_groups). A colophon stays under its group's: it's at the end of
+# the book, and the heading says so.
+OPENING = frozenset(("title", "verso", "toc"))
 
 # The labels of the people Pandoc's LaTeX title page names after the
 # authors.
@@ -2771,7 +2813,13 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         number_tree(tree, titles)
     tree, placed, edition, skipped = cut_edition(pages_dir, tree, titles, resolved,
                                                  name, placed)
-    keep_counts(tree, bool(numbered and skipped))
+    # A title page, a verso, and the contents that open a group come
+    # before its heading. A group left with nothing has no heading, and its
+    # number, where it had one, is skipped as an edition's are, so that the
+    # chapters after it keep theirs.
+    whole, tree = tree, before_groups(tree, OPENING)
+    left = {e.number for e in whole if e.number} - {e.number for e in tree if e.number}
+    keep_counts(tree, bool(numbered and (skipped or left)))
     project = editions.view(project, edition)
     note = editions.isbn_note(edition, resolved.project, "pdf", "PDF")
     if note:
@@ -2882,7 +2930,7 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
     # Without a title page the title is the PDF's metadata only (title-meta,
     # which hyperref makes its /Title and dc:title), and the book's first
     # heading says it.
-    if not wants_title_page(str(resolved["title_page"]), tree, assembly) \
+    if not wants_title_page(str(resolved["title_page"]), whole, assembly) \
             and "title" in meta:
         meta["title-meta"] = meta_string(meta_plain(meta.pop("title")))
     # Pages a Pandoc newer than this one wrote stop the build here, saying

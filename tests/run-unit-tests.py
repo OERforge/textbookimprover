@@ -13559,6 +13559,52 @@ def check_new_version():
     ]
 
 
+def check_before_groups():
+    """A generated page that opens a group, taken out to before it
+    (bookcontents.before_groups): out of every group it opens, in its
+    order, a group left with nothing going with its heading, the others
+    keeping what they carry, and the tree given left as it was."""
+    import bookcontents
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def tree(contents):
+        return bookcontents.walk_contents(contents, {"a", "b", "c"}, set(), [])
+
+    def shape(nodes):
+        return [[n[1], shape(n[2])] if n[0] == "group" else n.generate or n[1] for n in nodes]
+    kinds = {"title", "verso", "toc"}
+    title, verso, toc, colophon = ({"generate": k} for k in
+                                   ("title", "verso", "toc", "colophon"))
+    nested = tree([{"title": "F", "role": "front", "type": "preface", "audience": "learners",
+                    "items": [{"title": "G", "items": [title, {"title": "H",
+                                                              "items": [verso]}]},
+                              toc, "a", {"title": "I", "items": [colophon]}]}, "b"])
+    nested[0].number = "1"
+    before = shape(nested)
+    out = bookcontents.before_groups(nested, kinds)
+    group = out[3]
+    later = bookcontents.before_groups(
+        tree(["a", {"title": "F", "items": ["b", {"title": "G", "items": [toc, "c"]}, title]},
+              {"title": "E", "items": []}]), kinds)
+    return [
+        ("each that opens a group before it, in order, a group of them alone gone",
+         lambda: shape(out) == ["title", "verso", "toc", ["F", ["a", ["I", ["colophon"]]]], "b"]
+         or fail(repr(shape(out)))),
+        ("a group keeps its role, type, audience, and number, and the pages its role",
+         lambda: (group.role, group.type, group.audience, group.number)
+         == ("front", "preface", ("learners",), "1")
+         and [e.role for e in out[:3]] == ["front"] * 3 or fail(repr(vars(group)))),
+        ("one after a page stays in its group, one that opens a group in it before that one, "
+         "and an empty group as it was",
+         lambda: shape(later) == ["a", ["F", ["b", "toc", ["G", ["c"]], "title"]], ["E", []]]
+         or fail(repr(shape(later)))),
+        ("the tree it's given is unchanged",
+         lambda: shape(nested) == before or fail(repr(shape(nested)))),
+    ]
+
+
 def check_title_page_and_verso():
     """lib/colophon.py's three pages, each holding what the others placed
     leave to it (a title page the title's lines, a verso the rights, a
@@ -44442,6 +44488,7 @@ GROUPS = [
     ("lib/colophon.py, a book's credits and how a copy was made", check_colophon),
     ("an organization's url, in the credits and the crate", check_organization_url),
     ("lib/reviewcounts.py, the colophon's review counts", check_review_counts),
+    ("generated pages that open a group, before it", check_before_groups),
     ("lib/colophon.py's title page and verso", check_title_page_and_verso),
     ("lib/lineage.py, what a book is adapted from or based on", check_lineage),
     ("lib/lineage.py, whose a work is to adapt, and permission", check_rights),

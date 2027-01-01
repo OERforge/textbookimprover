@@ -910,6 +910,29 @@ def generated_entries(tree):
     return out
 
 
+def before_groups(tree, kinds):
+    """The tree with each page generate: makes of those kinds that opens a
+    group set before the group, in its order, and out of every group it
+    opens: a title page that leads a group of front matter comes before
+    that group's heading, as it would listed before the group. A group
+    left with nothing is left out with its heading, and any other keeps
+    what it carries (its role, number, and type)."""
+    out = []
+    for entry in tree:
+        if entry[0] == "group":
+            held = before_groups(entry[2], kinds)
+            first = next((n for n, child in enumerate(held)
+                          if is_generated(child) not in kinds), len(held))
+            out += held[:first]
+            if first and first == len(held):
+                continue
+            kept = Entry((entry[0], entry[1], held[first:]))
+            kept.__dict__.update(entry.__dict__)
+            entry = kept
+        out.append(entry)
+    return out
+
+
 def leave_out(tree, kind):
     """The tree without the pages generate: kind makes, a group's entry
     kept with what it carries (its role, number, and type)."""

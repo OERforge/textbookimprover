@@ -5448,6 +5448,115 @@ def case_contents_place_and_style(work):
     ]
 
 
+def case_generated_in_groups(work):
+    """The pages a run writes, inside groups of contents, in the PDF: a
+    title page, a verso, and the contents that open a group come before
+    its heading, each a page of its own, the contents after the first two
+    where no generate: toc places them, and a group that holds nothing
+    else has no heading, the chapters after it keeping their numbers; one
+    further in, and a colophon, has a page of its own among the group's,
+    with the group's running head back after the contents."""
+    def fail(message):
+        raise AssertionError(message)
+    if shutil.which("lualatex") is None or shutil.which("pdftotext") is None:
+        print("  skip  lualatex or pdftotext not installed; the pages in groups aren't checked")
+        return []
+
+    def build(base, contents, targets, numbering="false"):
+        os.makedirs(os.path.join(base, "src", "book"), exist_ok=True)
+        for name, text in (
+                ("project.yaml", "project:\n  identifier: org.example.groups\n"
+                 "  title: Principles of Economics\n  authors: [Ann Lee]\n"
+                 "  license: CC-BY-4.0\n  numbering: " + numbering + "\n  contents:\n" + contents),
+                ("conversion.yaml", "targets:\n" + targets),
+                *((f"src/book/{n}.md", f"# The {n}\n\nWords of the {n}.\n")
+                  for n in ("half", "foreword", "one", "glossary"))):
+            with open(os.path.join(base, name), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        return subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=base, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL,
+                              env=dict(os.environ, SOURCE_DATE_EPOCH="1764115200"))
+
+    def pages(base):
+        pdf = os.path.join(base, "output", "pdf", "org.example.groups.pdf")
+        if not os.path.isfile(pdf):
+            return []
+        text = subprocess.run(["pdftotext", pdf, "-"], capture_output=True, text=True).stdout
+        return [" ".join(page.split()) for page in text.split("\f")]
+
+    def starts(found, *opening):
+        """Whether the pages named open with these words, {page: words}."""
+        return all(len(found) > at and found[at].startswith(words) for at, words in opening)
+    opening, inside, source = work + "-opening", work + "-inside", work + "-source"
+    only = ("    - {title: Opening, items: [{title: Within, items: [{generate: title}]}, "
+            "{generate: verso}]}\n")
+    first = build(opening, only + "    - one\n    - {title: Ending, role: back, "
+                  "items: [glossary, {generate: colophon}]}\n",
+                  "  pdf: {format: pdf}\n", numbering="true")
+    second = build(inside, "    - {title: Front & Matter, role: front, items: [half, "
+                   "{generate: title}, {generate: verso}, {generate: toc}, foreword]}\n"
+                   "    - one\n    - {title: Ending, role: back, items: [{generate: colophon}, "
+                   "glossary]}\n", "  pdf: {format: pdf}\n")
+    third = build(source, "    - {title: Front Matter, role: front, items: "
+                  "[{generate: toc}]}\n    - {title: Ending, items: [glossary, {generate: toc, "
+                  "name: again}, one]}\n", "  tex: {format: latex}\n")
+    opened, within = pages(opening), pages(inside)
+
+    def written(name):
+        path = os.path.join(source, "output", "tex", name)
+        return open(path, encoding="utf-8").read() if os.path.isfile(path) else ""
+
+    def body():
+        text = written("org.example.groups.tex")
+        return re.findall(r"\\maketitle(?=\n)|\\tableofcontents(?=\})|\\include\{[^}]*\}",
+                          text.rpartition("\\begin{document}")[2])
+    return [
+        ("each run succeeds",
+         lambda: first.returncode == second.returncode == third.returncode == 0
+         or fail("\n".join(r.stderr[-800:] for r in (first, second, third)))),
+        ("a title page and a verso that open a group, a page each at the front of the book, "
+         "the contents after them",
+         lambda: starts(opened, (0, "Principles of Economics By Ann Lee."),
+                        (1, "Copyright"), (2, "Contents"))
+         and "Copyright" not in opened[0] and "Contents" not in opened[1]
+         or fail(repr(opened[:4]))),
+        ("a group of those alone with no heading, and the chapter after it numbered as in "
+         "the other formats",
+         lambda: not any("Opening" in page or "Within" in page for page in opened)
+         and starts(opened, (4, "Chapter 2 The one"))
+         or fail(repr(opened))),
+        ("a colophon that ends a group on a page of its own",
+         lambda: starts(opened, (6, "Ending")) and "Words of the glossary." in opened[6]
+         and "Made with" not in opened[6] and "Colophon Made with" in opened[7]
+         or fail(repr(opened[6:]))),
+        ("further into a group, a title page on a right-hand page, and the verso on its back",
+         lambda: starts(within, (0, "Front & Matter The half Words of the half."),
+                        (2, "Principles of Economics By Ann Lee."))
+         and "Economics" not in within[0] + within[1] and "Copyright" not in within[2]
+         and "Copyright Licensed" in within[3] or fail(repr(within[:5]))),
+        ("the contents there, and what follows them on the next page, under the group's "
+         "running head",
+         lambda: starts(within, (4, "Contents")) and "Words of" not in within[4]
+         and "The foreword Words of the foreword." in within[5] and "FRONT & MATTER" in within[5]
+         and "CONTENTS" not in within[5] or fail(repr(within[4:6]))),
+        ("a colophon that opens a group under its heading, and what follows it on the next "
+         "page",
+         lambda: starts(within, (8, "Ending Colophon Made with"))
+         and "Words of" not in within[8] and "The glossary Words of" in within[9]
+         or fail(repr(within[8:]))),
+        ("a latex target's master with the contents before the file of the group they "
+         "opened, and the title page its structure called for",
+         lambda: body() == ["\\maketitle", "\\tableofcontents", "\\include{glossary}"]
+         or fail(repr(body()))),
+        ("its file of a group with the contents further in, and no page's end written there",
+         lambda: "\\tableofcontents" in written("glossary.tex")
+         and "\\clearpage" not in written("glossary.tex")
+         and "\\chaptermark" not in written("glossary.tex")
+         or fail(written("glossary.tex"))),
+    ]
+
+
 def case_isbn_hyphens(work):
     """An ISBN's hyphens checked against the ISBN agency's ranges before
     anything is converted, by the suites' own range message: hyphens
@@ -22296,6 +22405,7 @@ CASES = [
     ("an organization's own address, linked from its name and escaped", case_organization_url),
     ("the PDF's contents after the title page and verso, as the template writes its own",
      case_contents_place_and_style),
+    ("the PDF's generated pages inside groups", case_generated_in_groups),
     ("an ISBN's hyphens checked against its agency's ranges", case_isbn_hyphens),
     ("a page's author in each target's metadata, its byline shown or not", case_author_byline),
     ("every file a run reads, in the inventory of inputs", case_inputs_traced),
