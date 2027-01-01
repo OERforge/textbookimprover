@@ -21777,6 +21777,14 @@ def check_messages_one_line():
     def is_said(how, *expected):
         want = "".join(line + "\n" for line in expected)
         return said[how] == want or fail(repr(said[how]))
+
+    def written_by(module, text):
+        """What a stream of messages writes of text where code of the
+        module of that name writes it."""
+        stream = io.StringIO()
+        exec("messages.write(text)", {"__name__": module, "text": text,
+                                      "messages": projectpaths._Messages(stream)})
+        return stream.getvalue()
     return [
         ("a line break in a message is shown as its escape, printed, written, and in what "
          "stops the program",
@@ -21808,6 +21816,12 @@ def check_messages_one_line():
          and said["traceback"].endswith("\nValueError: dummy\n")
          and "\\x0a" not in said["traceback"]
          or fail(repr((said["usage"], said["warning"], said["traceback"])))),
+        ("a warning keeps its second line, the code it's about, whether Python writes the warning "
+         "from its module warnings or from _py_warnings, as Python 3.14 does",
+         lambda: [written_by(module, "a.py:1: UserWarning: dummy\n  call()\n")
+                  for module in ("warnings", "_py_warnings", "another")]
+         == ["a.py:1: UserWarning: dummy\n  call()\n"] * 2
+         + ["a.py:1: UserWarning: dummy\\x0a  call()\n"]),
         ("a traceback on a terminal has no color, whose characters would be shown as their "
          "escapes (where Python has pty)",
          lambda: on_terminal is None

@@ -920,7 +920,7 @@ def _library_lines(text):
         said_by = caller.f_back
         if said_by is None or said_by.f_code.co_name != "exit":
             return text
-    elif module == "warnings":
+    elif module in ("warnings", "_py_warnings"):    # the second from Python 3.14 on
         # The warning, and then the line of code it's about, two spaces in.
         warning, _, code = text[:-1].rpartition("\n")
         if code.startswith("  "):
