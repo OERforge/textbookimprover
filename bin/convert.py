@@ -1279,6 +1279,23 @@ def declared_kind(documents):
     return kind
 
 
+def unread_project(base):
+    """Why project.yaml can't be read, as load_targets would say it, or
+    None where it can be or isn't there: a fault in its YAML with its line
+    and column, a block given twice, bytes that aren't UTF-8, a key at the
+    top that belongs elsewhere, or a file the system won't open."""
+    import inputs
+    try:
+        oerconfig.load_document(P(base).project_file(), inputs.schemas()[1])
+    except FileNotFoundError:
+        return None
+    except oerconfig.ConfigError as exc:
+        return str(exc)
+    except OSError as exc:
+        return f"{PROJECT_NAME} can't be read: {exc.strerror or exc}."
+    return None
+
+
 def project_parts(base):
     """A project's parts and the kind of each, in the order built, and the
     part a target with no part: is made from.
@@ -1287,8 +1304,9 @@ def project_parts(base):
     that names none has one, the folder src/ holds, which is a book or
     slides as project.kind or its sources say; more than one folder there
     stops the run, since nothing says what each is and a folder isn't a
-    part for being there. A part of kind files travels with the project
-    and is never built."""
+    part for being there, or since project.yaml, which may say, can't be
+    read: the run says that instead (unread_project). A part of kind files
+    travels with the project and is never built."""
     import yaml
     try:
         with open(P(base).project_file(), encoding="utf-8") as fh:
@@ -1305,6 +1323,15 @@ def project_parts(base):
         found = [name for name in sorted(os.listdir(P(base).top("src")))
                  if os.path.isdir(P(base).top("src", name)) and not name.startswith(".")]
         if len(found) > 1:
+            # It may say, in a file that can't be read: load_targets, which
+            # stops on that, comes after this.
+            why = unread_project(base)
+            if why:
+                die(projectpaths.lines(
+                    why, "", f"Stopping: {PROJECT_NAME} could not be read, and only it "
+                    f"says what the {len(found)} folders in src/ ({', '.join(found)}) are. "
+                    "Nothing was converted."))
+
             def looks(name):
                 files = [f for f in os.listdir(P(base).top("src", name))
                          if not f.startswith(".") and os.path.isfile(P(base).top("src", name, f))]

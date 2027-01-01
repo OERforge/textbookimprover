@@ -8798,6 +8798,22 @@ def case_two_parts(work):
           "  numbering: true\n  contents:\n    - chapter\n")
     write("conversion.yaml", settings)
     unnamed = build()
+    # The same folders under a project.yaml that may name them and can't be
+    # read: an unquoted title with a colon in it, a brace left open, a
+    # project: block given twice, the second with no parts, and bytes that
+    # aren't UTF-8.
+    parts_named = "  parts:\n    book:\n      kind: book\n    slides:\n      kind: slides\n"
+    unread = {}
+    for fault, text in (
+            ("mapping values are not allowed here",
+             "project:\n  title: Chapter 1: Begin\n" + parts_named),
+            ("while parsing a flow mapping", "project:\n  title: {Two\n" + parts_named),
+            ("'project' is set twice",
+             "project:\n  title: Two\n" + parts_named + "project:\n  language: en\n"),
+            ("isn't UTF-8", b"project:\n  title: Caf\xe9\n" + parts_named.encode())):
+        with open(os.path.join(work, "project.yaml"), "wb") as fh:
+            fh.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+        unread[fault] = build()
     write("project.yaml", "project:\n  identifier: org.example.two\n  title: Two Parts\n"
           "  numbering: true\n  contents:\n    - chapter\n  parts:\n    book:\n"
           "      kind: book\n    slides:\n      kind: slides\n")
@@ -8921,6 +8937,14 @@ def case_two_parts(work):
          and "    slides:\n      kind: slides" in unnamed.stderr
          and "Nothing was converted" in unnamed.stderr
          or fail(str(unnamed.returncode) + unnamed.stderr[-400:])),
+        ("and where project.yaml can't be read, the run says what's wrong with it, the line "
+         "where YAML gives one, and not that it names no parts",
+         lambda: all(run.returncode != 0 and fault in run.stderr
+                     and "doesn't say what each is" not in run.stderr
+                     and "Nothing was converted" in run.stderr for fault, run in unread.items())
+         and 'in "project.yaml", line 2, column 19'
+         in unread["mapping values are not allowed here"].stderr
+         or fail(str({k: (v.returncode, v.stderr[-300:]) for k, v in unread.items()}))),
         ("each target is made from its part: the book's page in one, the deck in the "
          "other, each part the kind the project says",
          lambda: "chapter.html" in made["html"] and "deck-one.html" not in made["html"]
