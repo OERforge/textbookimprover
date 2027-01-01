@@ -49,6 +49,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import errno
 import os
 import re
 import shutil
@@ -573,6 +574,24 @@ class Tree(Project):
     def originals(self, part=None):
         part = self.part(part)
         return (".", os.path.relpath(self.sources(part), self.run_dir(part)))
+
+
+def no_permission(path):
+    """The system's reason, such as "Permission denied", if the user has no
+    permission to read the file or folder at path; None otherwise, and for
+    a path where nothing is. The caller must not give a pipe or a device,
+    which this would open."""
+    if os.path.isdir(path):
+        # Listing a folder takes one permission, and opening what it holds
+        # another.
+        return None if os.access(path, os.R_OK | os.X_OK) else os.strerror(errno.EACCES)
+    try:
+        with open(path, "rb"):
+            return None
+    except PermissionError as exc:
+        return exc.strerror
+    except OSError:
+        return None
 
 
 def _picture_names(key):

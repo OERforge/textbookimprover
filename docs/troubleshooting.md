@@ -86,9 +86,12 @@ There are two ways to fix this:
 
 ### "can't be read (Permission denied)"
 
-If the message begins with `WARNING` and names a sidecar, see ["so this run goes on without it"](#so-this-run-goes-on-without-it).
+If the message begins with `WARNING`, the run went on:
 
-Otherwise, you don't have permission to read a source file, a folder in `src/`, a settings file, or a file that a setting names. Give yourself permission to read the file or folder, and run `convert.py` again. On Linux or macOS, for example:
+- If the message names a sidecar or a folder of sidecars, see ["so this run goes on without it"](#so-this-run-goes-on-without-it).
+- If the message mentions `ti-archive.yaml`, TextbookImprover couldn't check whether the project's files have changed since you packed the project. Give yourself permission to read the file or folder that the message names, and the next run makes the check.
+
+Otherwise, you don't have permission to read a source file, a folder in `src/`, a settings file, or a file that a setting names. Give yourself permission to read the file or folder, and run the program again. On Linux or macOS, for example:
 
 ```bash
 chmod u+r src/book/chapter-1.docx

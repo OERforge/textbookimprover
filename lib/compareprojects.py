@@ -201,6 +201,9 @@ class Opened:
             now = projectarchive.manifest(path)
         except oerconfig.ConfigError as error:
             raise Stop(f"{self.label}'s settings can't be read: " + str(error))
+        except PermissionError as error:
+            raise Stop(f"{self.label} can't be compared: {os.path.relpath(error.filename, path)} "
+                       f"can't be read ({error.strerror}).")
         try:
             kept = projectarchive.read(path)
         except projectarchive.Problem as error:

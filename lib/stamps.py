@@ -69,6 +69,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import errno
 import hashlib
 import json
 import os
@@ -229,9 +230,9 @@ def tree_entries(folder, allow=(), root=None, unread=None):
     points alone. One leading out of the project is counted by where it
     points, since a run's read checks refuse it.
 
-    If the user has no permission to read a file, this raises
-    PermissionError, unless unread is given: then the file is counted as
-    that word in place of its digest."""
+    If the user has no permission to read a file or a folder, this raises
+    PermissionError, unless unread is given: then a file is counted as that
+    word in place of its digest, and a folder's files aren't counted."""
     def digest_of(path):
         try:
             return file_digest(path)
@@ -240,12 +241,21 @@ def tree_entries(folder, allow=(), root=None, unread=None):
                 raise
             return unread
 
+    def not_listed(error):
+        if unread is None and isinstance(error, PermissionError):
+            raise error
+
     entries = []
     if not os.path.isdir(folder):
         return entries
     inside = os.path.realpath(folder)
     top = os.path.realpath(root) if root else None
-    for here, dirs, names in os.walk(folder):
+    for here, dirs, names in os.walk(folder, onerror=not_listed):
+        if not os.access(here, os.X_OK):
+            # Its names can be listed, and none of its files opened.
+            not_listed(PermissionError(errno.EACCES, os.strerror(errno.EACCES), here))
+            dirs[:] = []
+            continue
         dirs[:] = sorted(d for d in dirs if not skipped(d, True, allow))
         for name in sorted(names) + [d for d in dirs if os.path.islink(os.path.join(here, d))]:
             path = os.path.join(here, name)

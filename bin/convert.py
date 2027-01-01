@@ -82,7 +82,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import argparse
-import errno
 import glob
 import hashlib
 import json
@@ -1339,7 +1338,7 @@ def project_parts(base):
                 # A folder that the user can't read is guessed by its name
                 # alone; the run that builds the part stops for it.
                 folder = P(base).top("src", name)
-                files = [f for f in ([] if no_permission(folder) else os.listdir(folder))
+                files = [f for f in ([] if projectpaths.no_permission(folder) else os.listdir(folder))
                          if not f.startswith(".") and os.path.isfile(os.path.join(folder, f))]
                 decks = [f for f in files if f.lower().endswith(
                     (".pptx", ".ppt", ".odp", ".key"))]
@@ -2329,6 +2328,15 @@ def identity_check(base, parts, draft=False, ahead=""):
                       for _, resolved, _ in inputs.targets(base))
     except oerconfig.ConfigError:
         # The settings stop the run once a part reads them, saying why.
+        return
+    except PermissionError as exc:
+        # A file of the part's own stops the part's run, or the run goes on
+        # without it (check_kinds, check_sidecar). Any other, such as one in
+        # upstream/, is no reason to stop.
+        if not ahead:
+            say(f"WARNING: {os.path.relpath(exc.filename, P(base).top())} can't be read "
+                f"({exc.strerror}), so this run didn't compare the project's files with the ones "
+                f"that {projectarchive.NAME} lists.")
         return
     said = projectarchive.check(kept, now, draft, carries)
     if ahead and not said.stop:
@@ -6442,24 +6450,6 @@ def say_kinds(stops, slips):
             "Put the file it was meant to be in its place. Nothing was converted.")
 
 
-def no_permission(path):
-    """The system's reason, such as "Permission denied", if the user has no
-    permission to read the file or folder at path; None otherwise, and for
-    a path where nothing is. The caller must not give a pipe or a device,
-    which this would open."""
-    if os.path.isdir(path):
-        # Listing a folder takes one permission, and opening what it holds
-        # another.
-        return None if os.access(path, os.R_OK | os.X_OK) else os.strerror(errno.EACCES)
-    try:
-        with open(path, "rb"):
-            return None
-    except PermissionError as exc:
-        return exc.strerror
-    except OSError:
-        return None
-
-
 def check_kinds(base):
     """Every file among the part's sources whose name this run knows read
     for its first bytes before any program opens it (filekinds): a
@@ -6493,7 +6483,7 @@ def check_kinds(base):
             "converted.")
     closed = [(path, why) for path in holding + [
         path for path in paths if not stamps.skipped(os.path.basename(path))]
-        for why in [no_permission(path)] if why]
+        for why in [projectpaths.no_permission(path)] if why]
     if closed:
         for path, why in closed:
             say(f"ERROR: {os.path.normpath(os.path.join('src', PART, os.path.relpath(path, folder)))} "
@@ -6513,7 +6503,7 @@ def check_sidecars_folder(base):
     sidecars, print a warning. The run goes on without them, as it does
     without one sidecar that the user can't read (check_sidecar): to the
     rest of the run, a sidecar in such a folder isn't there."""
-    why = no_permission(os.path.dirname(P(base).sidecar("image-alt.csv")))
+    why = projectpaths.no_permission(os.path.dirname(P(base).sidecar("image-alt.csv")))
     if why and not os.environ.get(sandbox.INSIDE):      # the run outside the sandbox printed it
         say(f"WARNING: sidecars/{PART} can't be read ({why}), so this run goes on without the "
             "sidecars in it. To use them, give the user running this permission to read the "

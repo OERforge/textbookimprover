@@ -260,6 +260,16 @@ def main():
                                sandboxed=not args.no_sandbox)
     except (archives.Stop, projectpaths.Refused) as error:
         sys.exit(str(error))
+    except PermissionError as error:
+        # A file or folder of the project's, or where the archive goes.
+        if not error.filename:
+            raise
+        named = os.path.relpath(error.filename, root)
+        reads = projectpaths.no_permission(error.filename)
+        sys.exit((error.filename if named.startswith(os.pardir) else named)
+                 + f" can't be {'read' if reads else 'written'} ({error.strerror}). Give the user "
+                 f"running this permission to {'read' if reads else 'write'} it, and pack again. "
+                 "Nothing was packed.")
     except OSError as error:
         if error.errno != errno.EFBIG:
             raise

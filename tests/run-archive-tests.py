@@ -600,6 +600,80 @@ def case_pack_refusals(work):
     ]
 
 
+def case_no_permission(work):
+    """If the user has no permission to read a file or folder that an
+    archive would hold, pack-project.py stops and names it, and so do
+    compare-projects.py and write-manifest.py. A run of convert.py prints a
+    warning if the user can't read a file in upstream/, which the run has
+    no use for. Root can read any file, so as root this case checks
+    nothing."""
+    if os.geteuid() == 0:
+        return []
+    folder = book(os.path.join(work, "econ"))
+    write(os.path.join(folder, "src", "book", "data", "prices.csv"), "good,price\n")
+    write(os.path.join(folder, "upstream", "notes", "letter.txt"), "dummy\n")
+    other = book(os.path.join(work, "other"))
+
+    def while_closed(path, *command):
+        """(the exit status, standard error, and whether an archive was
+        written) of a command run while the user can't open path."""
+        path = os.path.join(folder, *path.split("/"))
+        mode = os.stat(path).st_mode
+        os.chmod(path, 0)
+        try:
+            done = run(*command, env=epoch_env())
+        finally:
+            os.chmod(path, mode)
+        return done.returncode, done.stderr, archive_of(folder) is not None
+
+    closed = ("src/book/data", "src/book", "sidecars/book", "upstream/notes",
+              "src/book/02-markets.md", "sidecars/book/bare-links.csv")
+    packed = {path: while_closed(path, "pack-project.py", "-d", folder) for path in closed}
+    listed_only = os.path.join(folder, "src", "book", "data")
+    os.chmod(listed_only, 0o400)        # its names can be listed, and no file in it opened
+    half = run("pack-project.py", "-d", folder, env=epoch_env())
+    os.chmod(listed_only, 0o755)
+    compared = while_closed("src/book/data", "compare-projects.py", folder, other)
+    recorded = while_closed("src/book/data", os.path.join(os.pardir, "util", "write-manifest.py"),
+                            "-d", folder)
+    shelf = os.path.join(work, "shelf")
+    os.makedirs(shelf)
+    os.chmod(shelf, 0o500)
+    unwritten = run("pack-project.py", "-d", folder, "-o", os.path.join(shelf, "econ.tiproj"),
+                    env=epoch_env())
+    os.chmod(shelf, 0o755)
+    released = run("pack-project.py", "-d", folder, env=epoch_env())
+    built = while_closed("upstream/notes", "convert.py", "-d", folder)
+
+    def says(done, path):
+        return done[0] != 0 and f"{path} can't be read (Permission denied)" in done[1] \
+            and "Traceback" not in done[1]
+    return [
+        ("if the user can't read a file or a folder that the archive would hold, "
+         "pack-project.py stops, names it, and writes no archive",
+         lambda: all(says(done, path) and not done[2] for path, done in packed.items())
+         or fail(repr({path: (done[0], done[1][-200:], done[2]) for path, done in packed.items()
+                       if not says(done, path) or done[2]}))),
+        ("so too for a folder whose names the user can list, and none of whose files the user "
+         "can open", lambda: half.returncode == 1
+         and "src/book/data can't be read (Permission denied)" in half.stderr
+         or fail(half.stderr[-300:])),
+        ("compare-projects.py and write-manifest.py stop and name it",
+         lambda: says(compared, "src/book/data") and says(recorded, "src/book/data")
+         or fail(repr((compared, recorded)))),
+        ("if the user can't write in the folder for the archive, pack-project.py stops and "
+         "names it", lambda: unwritten.returncode == 1 and "Traceback" not in unwritten.stderr
+         and "can't be written (Permission denied)" in unwritten.stderr
+         or fail(unwritten.stderr[-400:])),
+        ("a run of convert.py goes on if the user can't read a folder in upstream/, and warns "
+         "that the project's files weren't compared with the ones ti-archive.yaml lists",
+         lambda: released.returncode == 0 and built[0] == 0
+         and "WARNING: upstream/notes can't be read (Permission denied), so this run didn't "
+         "compare the project's files with the ones that ti-archive.yaml lists." in built[1]
+         or fail(repr((released.stderr[-200:], built[0], built[1][-600:])))),
+    ]
+
+
 def case_output_path(work):
     """Where -o writes: .tiproj given to a name with no extension, another
     extension warned of, and only a project archive replaced, never
@@ -4907,6 +4981,7 @@ CASES = [
     ("pack and extract", case_pack_and_extract),
     ("release day", case_release_day),
     ("pack refusals", case_pack_refusals),
+    ("files and folders the user can't read", case_no_permission),
     ("an identifier changed by hand", case_identifier_by_hand),
     ("where it writes", case_output_path),
     ("build record", case_build_record),

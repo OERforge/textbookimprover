@@ -60,6 +60,10 @@ def main():
         now = projectarchive.manifest(root)
     except oerconfig.ConfigError as exc:
         sys.exit(projectpaths.lines(exc, "No manifest was written."))
+    except PermissionError as exc:
+        sys.exit(f"{os.path.relpath(exc.filename, root)} can't be read ({exc.strerror}). Give the "
+                 "user running this permission to read it, and run this again. No manifest was "
+                 "written.")
     project = now["project"]
     if project["identifier"] == projectarchive.DEFAULT_IDENTIFIER:
         sys.exit(f"The identifier is the default, {projectarchive.DEFAULT_IDENTIFIER}, which "
