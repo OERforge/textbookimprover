@@ -582,6 +582,86 @@ def case_contents_linked(work):
     ]
 
 
+def case_printed_pages(work):
+    """A list of the printed book's pages in the publisher's navigation is
+    in the EPUB built of it: of marks in the pages, which were there
+    already, and of places the pages don't mark, or a page as a whole,
+    which page-list.csv keeps and the run marks; in an EPUB 2's toc.ncx
+    too. The EPUB says so, its pages in src/ are as the publisher's, and
+    one the list leads nowhere for is said. A book with no mark and no
+    list claims neither."""
+    os.makedirs(work)
+    epub = os.path.join(work, "small.epub")
+    small_book(epub, {
+        "a.xhtml": ("A", '<h1>A</h1><p><a epub:type="pagebreak" role="doc-pagebreak" id="p1" '
+                    'title="1"></a>Words <a id="p2"></a>and words.</p>'),
+        "b.xhtml": ("B", '<h1>B</h1><p>Words.</p><p id="p4">And words.</p>')},
+        [("a.xhtml", "A", ()), ("b.xhtml", "B", ())])
+    listed = [("a.xhtml#p1", "1"), ("a.xhtml#p2", "page 2"), ("b.xhtml", "3"), ("b.xhtml#p4", "4"),
+              ("b.xhtml#p5", "5"), ("book.opf#epubcfi(/6/4)", "6")]
+    nav = '<nav epub:type="page-list"><ol>' + "".join(
+        f'<li><a href="{to}">{page}</a></li>' for to, page in listed) + "</ol></nav>"
+    older = os.path.join(work, "older.epub")
+    ncx = ('<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><navMap><navPoint><navLabel>'
+           '<text>A</text></navLabel><content src="a.xhtml"/></navPoint></navMap><pageList>' + "".join(
+               f'<pageTarget type="normal"><navLabel><text>{page}</text></navLabel><content src="{to}"/>'
+               "</pageTarget>" for to, page in listed[:2]) + "</pageList></ncx>")
+    with zipfile.ZipFile(epub) as old, zipfile.ZipFile(epub + ".new", "w") as new, \
+            zipfile.ZipFile(older, "w") as two:
+        for name in old.namelist():
+            data = old.read(name)
+            new.writestr(name, data.replace(b"</body>", nav.encode() + b"</body>")
+                         if name == "nav.xhtml" else data)
+            if name == "book.opf":
+                data = re.sub(rb'<item id="nav"[^>]*>', b'<item id="ncx" href="toc.ncx" media-type='
+                              b'"application/x-dtbncx+xml"/>', data).replace(
+                                  b"<spine>", b'<spine toc="ncx">').replace(b'"3.0"', b'"2.0"')
+            two.writestr(*(("toc.ncx", ncx) if name == "nav.xhtml" else (name, data)))
+    plain = os.path.join(work, "plain.epub")
+    os.replace(epub, plain)
+    os.replace(epub + ".new", epub)
+
+    def made(name, path):
+        """(the run, where the project is, the pages its EPUB lists, [(the
+        page, the words that follow its mark)], what its package says)."""
+        built, chapters, out = rebuilt(os.path.join(work, name), path)
+        with zipfile.ZipFile(glob.glob(os.path.join(P(out).target_dir("epub"), "*.epub"))[0]) as z:
+            nav = z.read("EPUB/nav.xhtml").decode()
+            opf = z.read("EPUB/content.opf").decode()
+        found = []
+        for file, ident, page in re.findall(r'<li><a href="text/([^"#]*)#([^"]*)">([^<]*)</a></li>', nav[
+                nav.find('<nav epub:type="page-list"'):] if "page-list" in nav else ""):
+            after = chapters[file].split(f'id="{ident}"')[1]
+            found.append((page, " ".join(said_in(after[after.index(">") + 1:])[:2])))
+        return built, out, found, re.findall(r'accessibilityFeature">(page\w+)<', opf)
+    first, second, third = made("3", epub), made("2", older), made("none", plain)
+    with open(P(first[1]).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
+        report = {r["Check"]: r["Detail"] for r in csv.DictReader(fh)}
+    return [
+        ("each page the publisher lists is in the list again, at its place",
+         lambda: first[0].returncode == 0 and first[2] == [
+             ("1", "Words and"), ("2", "and words."), ("3", "Words. And"), ("4", "And words.")]
+         or print(first[0].stderr[-900:], first[2:])),
+        ("the places the pages don't mark are in page-list.csv, and the pages are as they were",
+         lambda: read(P(first[1]).source("page-list.csv")).lstrip("\ufeff").split()
+         == ["File,Place,Page", "a.html,p2,2", "b.html,,3", "b.html,p4,4", "b.html,p5,5"]
+         and '<a id="p2"></a>and' in read(P(first[1]).source("a.html"))
+         and report["printed-pages"].startswith("the navigation lists 4 printed page(s)")),
+        ("one that leads to no place of the book is said, by the unpacking and by the run",
+         lambda: report["printed-pages-elsewhere"].startswith("1 printed page(s)")
+         and "WARNING: 1 of the printed pages in page-list.csv" in first[0].stderr),
+        ("an EPUB 2's list is read too", lambda: second[2] == [("1", "Words and"), ("2", "and words.")]
+         or print(second[0].stderr[-900:], second[2:])),
+        ("and each says it has the marks and the list, which a book with neither doesn't; one with "
+         "the marks alone is given the list",
+         lambda: first[3] == second[3] == third[3] == ["pageNavigation", "pageBreakMarkers"]
+         and third[2] == [("1", "Words and")] and not os.path.exists(
+             P(third[1]).source("page-list.csv")) or print(first[3], second[3], third[2:])),
+        ("epubcheck finds nothing wrong", lambda: not epubchecked(first[1])
+         or print(epubchecked(first[1]))),
+    ]
+
+
 def case_cut_chapter(work):
     """A chapter Calibre cut into files, as it cuts one for its length, is
     one page again in every output but the publisher's EPUB given back,
@@ -3289,6 +3369,7 @@ CASES = [
     ("links to pages the EPUB doesn't hold", case_contents_linked),
     ("an EPUB's ISBN and DOI", case_registered),
     ("a chapter Calibre cut into files", case_cut_chapter),
+    ("the printed book's pages, as an EPUB lists them", case_printed_pages),
     ("notes, title pages, and the rest an EPUB's types mark", case_typed_elements),
     ("a page's title, once", case_titles_once),
     ("an older EPUB's encodings and names, and a locked one", case_older_epubs),

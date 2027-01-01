@@ -51,6 +51,7 @@ try:
     import bags
     import filekinds
     import limits
+    import pagebreaks
     import unpacking
     import epubsource
     from unpacking import (SETTINGS_NAME, Placed, add_part_option, contents_tree,
@@ -133,6 +134,11 @@ def main():
     # The pages: text as shipped, references moved. The places the
     # navigation names in each, for those that aren't where it starts.
     links_to_pages, places, inside, covers, headings = {}, {}, {}, [], {}
+    # The places the navigation says a printed page begins at, by page.
+    printed = {}
+    for called, path, place in package.page_list():
+        printed.setdefault(path, []).append((unquote(place), pagebreaks.label(called)))
+    unmarked = []
     for _depth, _title, path, fragment in outline:
         if fragment:
             places.setdefault(path, set()).add(fragment)
@@ -147,6 +153,11 @@ def main():
             inside[path] = {place for place in places[path]
                             if place in found or unquote(place) in found}
         headings[names[path]] = epubsource.headings_of(markup)
+        if path in printed:
+            has = pagebreaks.marks(markup)
+            unmarked += [(names[path] + ".html", place, number) for place, number in printed.pop(path)
+                         if number and not has.get(place)
+                         and (place or number not in has.values())]
         if package.cover and epubsource.shows_only(markup, path, package.cover):
             covers.append(names[path] + ".html")
         rewritten = epubsource.rewrite_references(markup, path, linked, package.root,
@@ -201,6 +212,17 @@ def main():
             notes.append((relative, "image-is-not-an-image",
                           f"declared {kind or 'nothing'}; begins "
                           + repr(data[:40].decode("latin-1").strip())))
+
+    # A printed page's start that its page doesn't mark, for a run to mark.
+    if unmarked and not os.path.lexists(P(out).source(pagebreaks.NAME)):
+        write_file(out, pagebreaks.NAME, pagebreaks.written(unmarked))
+        notes.append((pagebreaks.NAME, "printed-pages", f"the navigation lists {len(unmarked)} "
+                      "printed page(s) at places the pages don't mark; the run marks each in what "
+                      "it builds"))
+    if printed:
+        notes.append(("navigation", "printed-pages-elsewhere",
+                      f"{sum(map(len, printed.values()))} printed page(s) are listed at no page of the "
+                      "book, or by a kind of address no run follows, and are left out"))
 
     tree, named = contents_tree(outline, linked if wanted else names, notes,
                                 lambda path, place: place in inside.get(path, ()))

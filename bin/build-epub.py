@@ -84,6 +84,7 @@ import education  # noqa: E402
 import identifiers  # noqa: E402
 import licenses  # noqa: E402
 import lineage  # noqa: E402
+import pagebreaks  # noqa: E402
 import people  # noqa: E402
 import players  # noqa: E402
 import projectpaths  # noqa: E402
@@ -184,6 +185,10 @@ def accessibility_claims(found):
         features.append("MathML")
     if videos and played["captioned"] == videos + sounds:
         features.append("closedCaptions")
+    if found.get("pages_listed"):
+        features.append("pageNavigation")
+    if found.get("page_marks"):
+        features.append("pageBreakMarkers")
     return {
         "accessModes": modes,
         "accessModeSufficient": sufficient,
@@ -1003,6 +1008,39 @@ class EpubAssembly(Assembly):
         return out
 
 
+def list_pages(path, printed):
+    """The navigation document given the list of the printed book's pages,
+    [(a mark's id, its page)] (lib/pagebreaks.py), which Pandoc's writer
+    has none of. Returns whether it has one."""
+    if not printed:
+        return False
+    with zipfile.ZipFile(path) as archive:
+        nav_name = next((n for n in archive.namelist() if n.endswith("nav.xhtml")), None)
+        if not nav_name:
+            return False
+        nav = bags.read_member(archive, nav_name).decode("utf-8")
+        pages = pagebreaks.navigation(printed, {
+            os.path.relpath(name, os.path.dirname(nav_name)).replace(os.sep, "/"):
+            bags.read_member(archive, name).decode("utf-8")
+            for name in archive.namelist() if "/text/" in name and name.endswith(".xhtml")})
+    at = nav.rfind("</body>")
+    if not pages or at < 0:
+        return False
+    tmp = path + ".tmp"
+    with zipfile.ZipFile(path) as zin, \
+            zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = bags.read_member(zin, info.filename)
+            if info.filename == "mimetype":
+                zout.writestr(info, data, compress_type=zipfile.ZIP_STORED)
+                continue
+            if info.filename == nav_name:
+                data = (nav[:at] + pages.lstrip("\n") + "\n" + nav[at:]).encode("utf-8")
+            zout.writestr(info, data)
+    os.replace(tmp, path)
+    return True
+
+
 SECTION = re.compile(r'<section\b[^>]*\bid="([^"]+)"[^>]*>')
 SECTION_OPENING = re.compile(r"<section\b")
 BODY = re.compile(r'<body\b[^>]*>')
@@ -1756,6 +1794,9 @@ def build(paths, name, resolved, keep, intermediates=None):
     else:
         assembly.add_tree(tree)
     assembly.finish()
+    # The printed book's pages, where the pages mark them.
+    assembly.found["page_marks"], printed = pagebreaks.listed(assembly.blocks)
+    assembly.found["pages_listed"] = len(printed)
     # The captions the EPUB will hold alone: one left out (add_captions)
     # was claimed all the same, as closedCaptions and in the summary.
     readable = texreads.rule(paths)
@@ -1866,6 +1907,7 @@ def build(paths, name, resolved, keep, intermediates=None):
         add_captions(out_path, paths)
         nav_plain(out_path)
         mark_divisions(out_path, assembly.divisions(), assembly.contents_id)
+        list_pages(out_path, printed)
         # Last, as it marks the footer the notes are placed before.
         mark_page_languages(out_path, assembly, project["language"])
         mark_licenses(out_path, project, [page[0] for page in assembly.pages],

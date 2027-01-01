@@ -138,6 +138,7 @@ try:
     import presets
     import oerconfig
     import joinpages
+    import pagebreaks
     from bookcontents import (guess_contents, walk_contents, number_tree,
                               is_generated, toc_blocks, stem_title, declared_titles, declared_pages,
                               joined_pages,
@@ -5730,14 +5731,26 @@ def read_html_to_json(base, docs, env, work):
         for page, ident in htmlrepair.linked_pages(markup, name):
             if page != name:
                 HTML_LINKED_PAGES.setdefault(page, set()).add(ident)
+    printed, unplaced = pagebreaks.read(P(base).source(pagebreaks.NAME)), 0
     for name in docs:
         stem = safe_stem(name[:-5])
+        source = P(base).source(name)
+        # Where a printed page begins, which the publisher's list may say and
+        # the page not (lib/pagebreaks.py).
+        with open(source, encoding="utf-8", errors="replace") as fh:
+            as_it_is = fh.read()
+        markup, lost = pagebreaks.marked(as_it_is, printed.get(name, ()))
+        unplaced += len(lost)
+        if markup != as_it_is:
+            source = os.path.join(repaired_dir, name + ".marked")
+            with open(source, "w", encoding="utf-8") as fh:
+                fh.write(markup)
         # Pandoc reads a repaired copy -- ids moved to where its reader
         # keeps them; see lib/htmlrepair.py -- run from the book's
         # directory, so the paths the page names are still the files'.
         repaired = os.path.join(repaired_dir, name)
         held = []
-        moved = htmlrepair.repaired_copy(P(base).source(name), repaired, HTML_LINKED,
+        moved = htmlrepair.repaired_copy(source, repaired, HTML_LINKED,
                                          HTML_LINKED_PAGES.get(name, ()), held)
         spans_said(name, held)
         if moved and TRACE:
@@ -5779,6 +5792,9 @@ def read_html_to_json(base, docs, env, work):
         portable_media_paths(P(base).raw(stem), base, name)
         stems.append(stem)
         PAGE_SOURCES[stem] = ("html", name)
+    if unplaced:
+        say(f"WARNING: {unplaced} of the printed pages in {pagebreaks.NAME} name a place that isn't "
+            "in its page, or where no mark can be put, and aren't marked.")
     return stems
 
 

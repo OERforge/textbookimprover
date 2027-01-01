@@ -291,6 +291,30 @@ class Package:
             problems.append((name, str(why)))
             return None
 
+    def page_list(self):
+        """The printed book's pages as the navigation lists them, [(what it
+        calls one, archive path, fragment)], from the navigation document's
+        page-list or toc.ncx's."""
+        nav, found = self._navigation(self.nav_path, []), []
+        base = posixpath.dirname(self.nav_path or "")
+        for one in nav.iter("{%s}nav" % NS["x"]) if nav is not None else ():
+            if "page-list" in (one.get("{%s}type" % NS["epub"]) or "").split():
+                found += [("".join(a.itertext()), a.get("href")) for a in
+                          one.iter("{%s}a" % NS["x"])]
+        if not found:
+            ncx = self._navigation(self.ncx_path, [])
+            base = posixpath.dirname(self.ncx_path or "")
+            for one in ncx.iterfind("ncx:pageList/ncx:pageTarget", NS) if ncx is not None else ():
+                text, content = one.find("ncx:navLabel/ncx:text", NS), one.find("ncx:content", NS)
+                found.append((text.text or "" if text is not None else "",
+                              content.get("src") if content is not None else None))
+        out = []
+        for said, address in found:
+            if address:
+                href, fragment = urldefrag(address)
+                out.append((" ".join(said.split()), followed(base, unquote(href)), fragment))
+        return out
+
     def contents_title(self):
         """What the navigation document calls the table of contents: the
         words of its toc nav's own heading, or of the heading over it where

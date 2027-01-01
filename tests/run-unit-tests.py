@@ -26354,6 +26354,85 @@ def check_joined_pages():
     ]
 
 
+def check_page_marks():
+    """Where a printed page begins (lib/pagebreaks.py): a mark's number by
+    its title, its aria-label, or its words; a mark put at a place by what
+    is there, and a place that isn't there, or can have none, said; the
+    numbers, which are anyone's, escaped; and the list, of the marks a
+    book's blocks hold in the order they're read."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import pagebreaks
+    page = ("<html><body><h1 id='h'>One</h1><p>A<a id=\"e\"></a> <span id='v'/>b <span id='w'>some "
+            "words</span> <a name='n' href='#h'>c</a></p><ul id='u'><li id='i'>d</li></ul><table>"
+            "<tr id='r'><td>1</td></tr></table><span epub:type='pagebreak' id='m'></span><a id='t' "
+            "title='x'></a><!-- <p id='z'> --></body></html>")
+    out, lost = pagebreaks.marked(page, [("", "i"), ("h", "1"), ("e", '<2>"'), ("v", "3"), ("w", "4"),
+                                         ("n", "5"), ("u", "6"), ("i", "7"), ("r", "8"), ("m", "9"),
+                                         ("t", "10"), ("z", "11")])
+
+    def mark(number, label, tag="span"):
+        return (f'<{tag} id="printed-page-{number}" epub:type="pagebreak" role="doc-pagebreak" '
+                f'title="{label}"></{tag}>')
+    given = 'epub:type="pagebreak" role="doc-pagebreak" title='
+    wanted = (f"<html><body>{mark(1, 'i', 'div')}{mark(2, 1, 'div')}<h1 id='h'>One</h1><p>A<span id=\"e\" {given}"
+              f"\"&lt;2&gt;&quot;\"></span> <span id=\"v\" {given}\"3\"></span>b <span id='w'>{mark(3, 4)}"
+              f"some words</span> {mark(4, 5)}<a name='n' href='#h'>c</a></p>{mark(5, 6, 'div')}<ul "
+              f"id='u'><li id='i'>{mark(6, 7)}d</li></ul><table><tr id='r'><td>1</td></tr></table>"
+              "<span aria-label=\"9\" epub:type='pagebreak' id='m'></span><a id='t' title='x'>"
+              f"{mark(7, 10)}</a><!-- <p id='z'> --></body></html>")
+
+    def span(ident, attributes, words="", kind="Span"):
+        text = {"t": "Str", "c": words}
+        return {"t": kind, "c": [[ident, [], attributes], [text] if kind == "Span" else [
+            {"t": "Para", "c": [text]}]]}
+    broken, role = ["epub:type", "pagebreak"], ["role", "doc-pagebreak"]
+    blocks = [{"t": "Para", "c": [span("a", [broken], "12"), span("b", [["title", "no"]], "x")]},
+              {"t": "BlockQuote", "c": [span("", [role, ["aria-label", " page 13. "]], kind="Div")]},
+              {"t": "Para", "c": [span("c", [role], "a" * 80), {"t": "Note", "c": [
+                  {"t": "Para", "c": [span("d", [broken, ["title", "xiv"]])]}]}]}]
+    count, listed = pagebreaks.listed(blocks)
+    return [
+        ("a page's number is said in any of its ways, and nothing longer is one",
+         lambda: [pagebreaks.label(text) for text in (
+             " 12 ", "page 12.", " Page iv", "p. 7", "Cover page", "a" * 61)]
+         == ["12", "12", "iv", "7", "Cover page", ""]
+         and pagebreaks.marks('<i epub:type="x pagebreak" id="a" title="1">2</i><b role="doc-'
+                              'pagebreak" id="b">3</b><u id="c" title="4"></u>') == {"a": "1", "b": "3"}),
+        ("a mark is put where each page begins, as the place allows, its number escaped",
+         lambda: out == wanted or print(out)),
+        ("a mark that's an anchor is made one whose number the reader keeps, and no other tag is "
+         "touched", lambda: pagebreaks.marked(
+             "<p><a epub:type='pagebreak' id='a' title='1'/>x <a role=\"doc-pagebreak\" id='b'>2</a>"
+             "<a id='c'></a> <a epub:type='pagebreak' href='#a'>3</a></p>", [("b", "II")])
+         == ("<p><span epub:type='pagebreak' id='a' title='1'></span>x <span aria-label=\"II\" role="
+             "\"doc-pagebreak\" id='b'>2</span><a id='c'></a> <a epub:type='pagebreak' href='#a'>3"
+             "</a></p>", []) and pagebreaks.marked(page) == (page, [])
+         and pagebreaks.marked("<p><a id='c'></a></p>") == ("<p><a id='c'></a></p>", [])),
+        ("and a place that isn't there, in a comment, or in a row, is said",
+         lambda: sorted(lost) == [("r", "8"), ("z", "11")] or print(lost)),
+        ("the marks are listed in order, one with no id given one, and one that's no number only "
+         "counted", lambda: count == 4 and listed == [("a", "12"), ("printed-page--2", "13"),
+                                                      ("d", "xiv")]
+         and blocks[1]["c"][0]["c"][0][0] == "printed-page--2" or print(count, listed)),
+        ("the list names the file each is in, and leaves out one that's in none",
+         lambda: pagebreaks.navigation([("a", "1"), ("gone", "2"), ("b&", "<3>")], {
+             "text/1.xhtml": '<p id="a">', "text/2.xhtml": '<p id="b&amp;">'}).split("\n")[3:5]
+         == ['    <li><a href="text/1.xhtml#a">1</a></li>',
+             '    <li><a href="text/2.xhtml#b&amp;">&lt;3&gt;</a></li>']
+         and pagebreaks.navigation([("gone", "2")], {}) == ""),
+        ("and ten thousand places in a page take seconds", lambda: _seconds(lambda: pagebreaks.marked(
+            "<p id='a'></p>" + "<a id='p'>" * 20000, [(f"p{n}", "1") for n in range(10000)])) < 20),
+    ]
+
+
+def _seconds(work):
+    """The processor time work takes."""
+    import time
+    began = time.process_time()
+    work()
+    return time.process_time() - began
+
+
 def check_contents_depth_bounded():
     """The contents an unpacker writes held to unpacking.CONTENTS_DEPTH,
     and read without calling itself at each level, where each reader did
@@ -44453,6 +44532,7 @@ GROUPS = [
     ("lib/people.py, the people and organizations a book's settings name", check_people),
     ("lib/identifiers.py, a book's DOI, ISBNs, and address", check_book_identifiers),
     ("lib/joinpages.py, a page that goes on with the one before it", check_joined_pages),
+    ("lib/pagebreaks.py, where a printed page begins", check_page_marks),
     ("lib/isbnranges.py, an unhyphenated ISBN's hyphenated form, for the author",
      check_isbn_hints),
     ("lib/isbnranges.py, an ISBN's hyphens by its agency's ranges", check_isbn_ranges),
