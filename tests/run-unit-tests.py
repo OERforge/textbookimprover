@@ -23887,7 +23887,12 @@ def check_unread_settings():
     surrogate pair, refused as YAML that can't be read, which every reader
     says or passes over, where Python's own error ended each program in a
     traceback; a whole pair, as JSON writes a character past U+FFFF, read
-    as that character. And compare-projects.py on two such projects."""
+    as that character. And compare-projects.py on two such projects.
+
+    load_document must raise ConfigError for a file that the system won't
+    open (here a folder with the file's name and, unless the suite runs as
+    root, a file that nobody has permission to read), and
+    FileNotFoundError for a file that doesn't exist."""
     import oerconfig
     import yaml
     work = scratch()
@@ -23909,6 +23914,18 @@ def check_unread_settings():
     latin = read(b"project:\n  title: Caf\xe9\n")
     half = read(b'project:\n  title: "\\ud800"\n')
     pair = read(b'project:\n  title: "\\ud83d\\ude00"\n')
+    unopened = {"folder": os.path.join(work, "a-folder", "project.yaml"),
+                "no permission": os.path.join(work, "closed.yaml"),
+                "missing": os.path.join(work, "not-there.yaml")}
+    os.makedirs(unopened["folder"])
+    with open(unopened["no permission"], "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: Dummy\n")
+    os.chmod(unopened["no permission"], 0)
+    for what, path in unopened.items():
+        try:
+            unopened[what] = oerconfig.load_document(path).data
+        except (oerconfig.ConfigError, OSError) as why:
+            unopened[what] = f"{type(why).__name__}: {str(why).replace(work, '')}"
     for name, text in (("one", b"project:\n  title: Dummy\n"),
                        ("latin", b"project:\n  title: Caf\xe9\n"),
                        ("broken", b"project: 5\n  title: Dummy\n")):
@@ -23929,6 +23946,13 @@ def check_unread_settings():
         ("half of a surrogate pair is refused, and a whole one is its character",
          lambda: all("half of a surrogate pair" in said for said in half)
          and pair == [{"project": {"title": "\U0001f600"}}] * 2 or fail(ascii((half, pair)))),
+        ("load_document raises ConfigError, with the system's reason, for a file that the "
+         "system won't open, and FileNotFoundError for a file that doesn't exist",
+         lambda: unopened["folder"] == "ConfigError: /a-folder/project.yaml can't be read: "
+         "Is a directory."
+         and unopened["no permission"] in ("ConfigError: /closed.yaml can't be read: Permission "
+                                           "denied.", {"project": {"title": "Dummy"}})
+         and unopened["missing"].startswith("FileNotFoundError") or fail(repr(unopened))),
         ("compare-projects.py says which project's settings can't be read",
          lambda: all("Traceback" not in done.stderr and "project.yaml" in done.stdout + done.stderr
                      for done in compared.values())

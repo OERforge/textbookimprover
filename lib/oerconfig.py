@@ -642,7 +642,16 @@ def load_document(path, schema=None):
     odd = filekinds.special(path)
     if odd:
         raise ConfigError(f"{path} can't be read as a settings file: {odd}")
-    with open(path, encoding="utf-8") as handle:
+    try:
+        handle = open(path, encoding="utf-8")
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        # The file exists, but the system won't open it: the user may have
+        # no permission to read it. No caller catches OSError, so raise the
+        # error that every caller catches.
+        raise ConfigError(f"{path} can't be read: {exc.strerror or exc}.") from None
+    with handle:
         try:
             data = yaml.load(handle, Loader=StrictLoader)
         except yaml.YAMLError as exc:

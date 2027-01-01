@@ -1293,8 +1293,6 @@ def unread_project(base):
         return None
     except oerconfig.ConfigError as exc:
         return str(exc)
-    except OSError as exc:
-        return f"{PROJECT_NAME} can't be read: {exc.strerror or exc}."
     return None
 
 
