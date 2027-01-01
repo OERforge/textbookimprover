@@ -22010,6 +22010,34 @@ def check_log_lines_quoted():
     ]
 
 
+def check_library_loads_without_warnings():
+    """Python warns of nothing in lib/ as it loads each module. A program
+    TextbookImprover runs apart starts from lib/sandbox.py, so a warning
+    about that file would stand among the program's own messages."""
+    code = textwrap.dedent("""
+        import importlib, os, sys, warnings
+        folder = sys.argv[1]
+        sys.path.insert(0, folder)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            for name in sorted(os.listdir(folder)):
+                if name.endswith(".py"):
+                    try:
+                        importlib.import_module(name[:-3])
+                    except ImportError:     # an optional package that isn't installed
+                        pass
+        for one in caught:
+            if os.path.dirname(os.path.abspath(one.filename)) == folder:
+                print(f"{os.path.basename(one.filename)}:{one.lineno}: {one.message}")
+    """)
+    done = subprocess.run([sys.executable, "-B", "-c", code, os.path.join(ROOT, "lib")],
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return [
+        ("Python loads every module in lib/ without a warning about the module's own code",
+         lambda: (done.returncode, done.stdout) == (0, "")
+         or fail(done.stdout + done.stderr[-500:]))]
+
+
 def check_message_lines_given():
     """Every program follows the rule check_messages_one_line checks: a
     message with a line break of its own gives its lines to
@@ -44928,6 +44956,7 @@ GROUPS = [
     ("a project's files named from its folder in what a tool says", check_named_from_project),
     ("a message is one line, whatever a name in it holds", check_messages_one_line),
     ("each message of several lines gives them one by one", check_message_lines_given),
+    ("what Python warns of in the library's own code", check_library_loads_without_warnings),
     ("a log's lines are quoted two spaces in", check_log_lines_quoted),
     ("words hidden in characters that draw nothing, shown", check_unseen_words),
     ("what a filter says, shown as what a program says is", check_filter_messages),

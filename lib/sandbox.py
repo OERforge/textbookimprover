@@ -919,7 +919,11 @@ class _Ruleset(ctypes.Structure):
 
 
 class _PathBeneath(ctypes.Structure):
+    # Python 3.14 warns on standard error of a _pack_ with no _layout_,
+    # among the messages of the program run apart; "ms" is the layout that
+    # _pack_ always gave. Python before 3.14 ignores _layout_.
     _pack_ = 1
+    _layout_ = "ms"
     _fields_ = [("allowed", ctypes.c_uint64), ("fd", ctypes.c_int32)]
 
 
