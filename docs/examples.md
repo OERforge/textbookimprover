@@ -1,6 +1,6 @@
 # Worked examples
 
-Five real books taken from the files their publishers offer to a finished result, one command at a time, with what each command prints. They follow [A first run](first-run.md) on real books, so read that first; the settings it explains aren't explained again here. The output below is from running these steps as written. Your numbers may differ if a publisher has changed its files since.
+Six real books taken from the files their publishers or authors offer to a finished result, one command at a time, with what each command prints. They follow [A first run](first-run.md) on real books, so read that first; the settings it explains aren't explained again here. The output below is from running these steps as written. Your numbers may differ if a publisher has changed its files since.
 
 Each book is a project ([A project's folders](layout.md)): its settings at the top of its folder, its sources in `src/book/`, what its publisher offers in `upstream/`, the sidecars in `sidecars/book/`, and everything a run writes under `output/`. A run names a file of the project's from the project's folder.
 
@@ -1190,3 +1190,530 @@ Done: 136 of 136 exercise(s) and 9 of 9 picture(s) in the cache, which holds 2.7
 ```
 
 None was newer here, so there's nothing to do. Where some are, the pages change only when the book is unpacked again: empty `src/book/`, keeping the folder, and run `convert.py`. That replaces any correction made to a page there, so in a book you've corrected, compare the exercises that changed and edit their pages instead.
+
+## A Markdown book with its lecture decks, from its author's files to a released archive
+
+*Assets and Ambitions: Financial Literacy for Life*, by Timothy W. Droddy and edited by Robert Szarka, for OERforge: ten chapters and a glossary written in Markdown, with 49 figures, and a PowerPoint deck for each chapter. It goes from the files its author sent to HTML, an EPUB, a PDF, Word files, the decks with their design kept, and a course cartridge holding the pages and the decks, all released as version 1.0 and packed as a project archive. Its files aren't online yet, so the steps show what the files were and what was changed, rather than where to get them. Along the way Claude, Anthropic's model, drafted the sidecars' rows, and the book's editor reviewed them.
+
+Steps 1 to 6 ran on a two-processor machine running Ubuntu 24.04 with Pandoc 3.14, and steps 7 to 10 on a 20-processor desktop running Ubuntu 22.04 under WSL with Pandoc 3.15, both with TextbookImprover at commit 413ee7e (2026-12-31 and 2027-01-01). Each step's times are its own machine's.
+
+### The files as they came
+
+The author's folder was a project already, with its settings at the top and its sources in `src/`:
+
+```
+assets-ambitions/
+  project.yaml
+  conversion.yaml
+  src/book/Assets_and_Ambitions_Ch01.md … Assets_and_Ambitions_Ch10.md
+  src/book/Assets_and_Ambitions_Ch01_figures/ … Assets_and_Ambitions_Ch10_figures/
+  src/book/Assets_and_Ambitions_Glossary.md
+  src/slides/Assets_and_Ambitions_Ch01_Slides.pptx … Assets_and_Ambitions_Ch10_Slides.pptx
+```
+
+`project.yaml` named the book, its license, its publisher, its funder, the author, and the editor, and made the decks a part of their own:
+
+```yaml
+project:
+  identifier: com.oerforge.assets-ambitions
+  title: Assets and Ambitions
+  language: en
+  version: "1.0"
+  license: CC-BY-4.0
+  publisher: {name: OERforge, url: https://oerforge.com/}
+  published: 2026-12-17
+  copyright: "© 2026 Timothy Droddy."
+  funding:
+    - funder: {name: West Virginia Higher Education Policy Commission, ror: https://ror.org/01yaers16}
+      award: OER Impact Grant
+  place: {city: Shepherdstown, country: United States}
+  work_type: Book
+  education:
+    level: Undergraduate, lower division
+  authors:
+    - name: Timothy Droddy
+      given: Timothy
+      family: Droddy
+      affiliation: {name: Shepherd University, ror: 00y93ak93}
+  editors:
+    - name: Robert Szarka
+      given: Robert
+      family: Szarka
+      orcid: 0000-0002-1107-5169
+      affiliation: {name: Shepherd University, ror: 00y93ak93}
+  parts:
+    book:
+      kind: book
+    slides:
+      kind: slides
+```
+
+and `conversion.yaml` asked for five formats:
+
+```yaml
+targets:
+  html:
+    format: html
+  epub:
+    format: epub3
+  pdf:
+    format: pdf
+  docx:
+    format: docx
+  slides:
+    part: slides
+    format: pptx
+```
+
+Each chapter opened with a YAML block, written for a Pandoc command line that builds one chapter at a time:
+
+```markdown
+---
+title: "Assets and Ambitions"
+subtitle: "Financial Literacy for Life"
+author: "Timothy Droddy"
+editor: "Robert Szarka"
+lang: en-US
+---
+
+# Chapter 1. Beginning your financial journey
+```
+
+and each figure described its picture in Quarto's `fig-alt`, the caption being what the figure shows:
+
+```markdown
+![Figure 1.1. Real GDP usually grows 2% to 4% a year. It shrank in only five years between 1980 and 2025.](Assets_and_Ambitions_Ch01_figures/fig1-1_gdp_growth.png){width=6.5in fig-alt="Bar chart of U.S. real GDP growth each year from 1980 to 2025. Most years fall between 2% and 4%. Growth was negative in 1980, 1982, 1991, 2009, and 2020, with the largest drop, −2.6%, in 2009. The highest values were 7.2% in 1984 and 6.3% in 2021. Growth in 2025 was 2.3%."}
+```
+
+The decks carried the same descriptions as their charts' alt text.
+
+### 1. A first check
+
+```bash
+cd ~/books/assets-ambitions
+python3 $T/bin/convert.py --check-only --quiet
+```
+
+`--check-only` reads the sources, checks them, and writes the reports, then stops, so nothing is rendered. It took 48 seconds and exited 1:
+
+```
+Part book (src/book/):
+Converting in a sandbox (bubblewrap): the programs the run starts see the project, the system's programs and fonts, and nothing else of yours, write only output/, and have no network.
+NOTE: 49 of the part's own files carry metadata that every output is stripped of, at the default level, private: a camera's position or serial number, an editor's name, and the like (output/reports/book/source-metadata.csv). The sources keep it, and an archive packed from them would hold it; --strip-sources takes it out of them, each original kept in originals/book/. Said on a project's first run, before it's packed.
+[figures-and-tables] alt text is 273 characters (limit 120): Assets_and_Ambitions_Ch01_figures/fig1-1_gdp_growth.png
+[figures-and-tables] alt text is 331 characters (limit 120): Assets_and_Ambitions_Ch01_figures/fig1-2_cpi_inflation.png
+[figures-and-tables] alt text is 327 characters (limit 120): Assets_and_Ambitions_Ch01_figures/fig1-3_fed_funds.png
+…
+Check only: the reports are written; nothing was rendered or packaged.
+
+Part slides (src/slides/):
+Converting in a sandbox (bubblewrap): the programs the run starts see the project, the system's programs and fonts, and nothing else of yours, write only output/, and have no network.
+NOTE: 10 of the part's own files carry metadata that every output is stripped of, at the default level, private: a camera's position or serial number, an editor's name, and the like (output/reports/slides/source-metadata.csv). The sources keep it, and an archive packed from them would hold it; --strip-sources takes it out of them, each original kept in originals/slides/. Said on a project's first run, before it's packed.
+WARNING: target slides is format pptx, and nothing is written for it: a PowerPoint deck's own PowerPoint file is a format: source target's copy, the deck with the sidecars' decisions written in, which keeps its design. A pptx target rebuilds each deck on a template, which slides.reference_doc names, keeping its text, tables, pictures, equations, and notes, and losing its design (docs/slides.md).
+Every target here is format pptx, with no slides.reference_doc to rebuild the decks on; format: source is a copy of each deck with the sidecars' decisions written in, its design kept.
+```
+
+Every one of the 49 figures has alt text longer than `images.alt_max_chars`, 120 characters, which is reported so the detail can move into the text around the picture, where every reader has it ([images](conversion-settings.md#images)). The exit is the decks' target, which writes nothing as it stands: the book's part alone exits 0. The metadata the two notes count is taken out of every output, and there's nothing to do about it unless the sources themselves should lose it.
+
+### 2. Fixing the pages and the decks
+
+Three things in the sources were changed, in the sources, since they're the author's words and pictures to get right rather than settings:
+
+- **The YAML blocks came out.** A page's `title` is its title ([A page's title](formats.md#a-pages-title)), so each chapter would have been a page called "Assets and Ambitions" with the subtitle under it and the chapter's heading below that, as a build of the pages as they came shows:
+
+  ```html
+  <title>Assets and Ambitions</title>
+  <header id="title-block-header"> <h1 class="title">Assets and Ambitions</h1> <p class="subtitle">Financial Literacy for Life</p> </header> <h1 id="chapter-1.-beginning-your-financial-journey">Chapter 1. Beginning your financial journey</h1>
+  ```
+
+  With the blocks gone, each chapter's heading is its title, and the book's title, subtitle, people, and language are said once, in `project.yaml` (step 3).
+
+- **Each figure's description moved into the text,** and its alt text became a short one saying what the picture is. A reader who can't see the chart reads the same description as one who can, under the figure, and a screen reader's user hears the short one first:
+
+  ```markdown
+  ![Figure 1.1. Real GDP usually grows 2% to 4% a year. It shrank in only five years between 1980 and 2025.](Assets_and_Ambitions_Ch01_figures/fig1-1_gdp_growth.png){width=6.5in alt="Bar chart of U.S. real GDP growth each year, 1980 to 2025."}
+
+  Bar chart of U.S. real GDP growth each year from 1980 to 2025. Most years fall between 2% and 4%. Growth was negative in 1980, 1982, 1991, 2009, and 2020, with the largest drop, −2.6%, in 2009. The highest values were 7.2% in 1984 and 6.3% in 2021. Growth in 2025 was 2.3%.
+  ```
+
+  The longest alt text is now 108 characters. A `$` in a description moved into the text is written `\$`, since two of them in a paragraph would otherwise be read as a formula.
+
+- **The decks got the same short alt text,** in PowerPoint (right-click a picture, then View Alt Text), with each long description moved into the slide's speaker notes. Their check counted 51 such pictures as they came (`pptx-alt-too-long` ×51, [What's checked](slides.md#whats-checked)). Each deck's title in its properties (File, then Info) was set to the book's heading for its chapter, "Assets and Ambitions, Chapter 1: Beginning your financial journey" in place of "Assets and Ambitions, Chapter 1: Financial Literacy".
+
+The editor also wrote a foreword and the author a preface, each a page of its own in `src/book/`, `Foreword.md` and `Preface.md`, each opening with its heading (`# Foreword`, `# Preface`).
+
+### 3. The settings, and a first build
+
+`project.yaml` takes what the YAML blocks said, and a description a catalog can show. In place of `language: en`:
+
+```yaml
+  subtitle: Financial Literacy for Life
+  language: en-US
+  description: "An introduction to personal finance for undergraduates or high school students. Developed for FINC 250: Financial Literacy and Well Being at Shepherd University."
+```
+
+In `conversion.yaml`, the decks' target becomes `format: source`, a copy of each deck with the sidecars' decisions written in and its design kept ([The copy](slides.md#the-copy)); `images.compress: print` holds every picture to at most 4 times the width it's shown at and a JPEG to quality 90, a level fit to print ([images](conversion-settings.md#images)), which these figures, at most 2.9 times, already meet, as the run says below; and the EPUB and PDF get a cover, a picture at the project's top ([A cover](configuration.md#a-cover)):
+
+```yaml
+defaults:
+  images:
+    compress: print
+targets:
+  html:
+    format: html
+  epub:
+    format: epub3
+    cover:
+      image: Assets-and-Ambitions-Path-Refined.png
+      alt: "Assets and Ambitions: Financial Literacy for Life"
+  pdf:
+    format: pdf
+    cover:
+      image: Assets-and-Ambitions-Path-Refined.png
+      alt: "Assets and Ambitions: Financial Literacy for Life"
+  docx:
+    format: docx
+  slides:
+    part: slides
+    format: source
+```
+
+The first build is a draft:
+
+```bash
+python3 $T/bin/convert.py --draft --quiet
+```
+
+`--draft` says in the build record and on the colophon that this isn't the release, which matters for a book whose `version` and `published` already say 1.0. It took 11 minutes. The book's part, in part:
+
+```
+--draft: this build is a draft, not a release; the build record and the colophon say so.
+html: built, since nothing records an earlier build of it.
+epub: built, since nothing records an earlier build of it.
+pdf: built, since nothing records an earlier build of it.
+docx: built, since nothing records an earlier build of it.
+images.compress print: no image is wider than 4 times the width it's shown at, and no JPEG is saved at a quality over 90.
+Wrote output/reports/book/bare-links-new.csv (1 bare link(s) with no row in bare-links.csv).
+Copy the rows into sidecars/book/bare-links.csv; fill in a Replacement, a Title, or neither to keep a link as it is.
+WARNING: contents not specified; using guessed order. project.yaml's contents is the place to fix it.
+images.compress print: cover.image's picture needs nothing done, at 1600 by 2560 pixels.
+Wrote output/epub/com.oerforge.assets-ambitions.epub: 13 page(s), 49 image(s), 0 without alternative text.
+  Claims: accessMode textual, visual; sufficient textual; features structuralNavigation, tableOfContents, readingOrder, alternativeText, MathML.
+Wrote output/pdf/com.oerforge.assets-ambitions.pdf: 474 page(s); the book's 13 page(s) hold 49 image(s), 0 without alternative text.
+  epubcheck ran on 1 EPUB(s).
+  The Nu HTML checker ran on 13 page(s); 451 informational message(s) not listed.
+Output check: 13 page(s), 1 EPUB(s), and 1 PDF(s), nothing found.
+Wrote output/reports/book/project-sample.yaml for review.
+```
+
+and the decks':
+
+```
+Checked 10 deck(s): 1 finding(s): 1 note.
+  - `pptx-link-bare-url` ×1: a link whose text is its own address
+Wrote output/reports/slides/bare-links-new.csv (1 bare link(s), whose text is their address).
+Output check: 10 deck(s), 1 finding(s): 1 note.
+  - `pptx-link-bare-url` ×1: a link whose text is its own address
+No package includes a target of this part, so its decks aren't packaged; a package whose includes names one holds them, alone or beside a book's pages.
+```
+
+No figure is reported now. What's left is the book's order, one page per chapter, the decks' place in the cartridge, and a link, in a chapter and on a slide, whose text is its address.
+
+### 4. The contents
+
+The run guessed the order from the file names, the foreword and preface first and the glossary last, each typed by its name, and wrote it into `project-sample.yaml`, with every other setting the project takes, each explained in a comment, and the values `project.yaml` gives:
+
+```yaml
+  contents:
+  - page: Foreword
+    type: foreword
+  - page: Preface
+    type: preface
+  - Assets_and_Ambitions_Ch01
+  - Assets_and_Ambitions_Ch02
+  …
+  - Assets_and_Ambitions_Ch10
+  - page: Assets_and_Ambitions_Glossary
+    type: glossary
+```
+
+Copying it over `project.yaml` (`cp output/reports/book/project-sample.yaml project.yaml`) gives a settings file that shows what else could be set; the step below edits that copy.
+
+**A page for each section.** A chapter is long to read as one page, so `pages.split_level: 2` in `conversion.yaml` makes each `##` heading a page of its own ([Splitting pages](splitting.md)):
+
+```yaml
+defaults:
+  images:
+    compress: print
+  pages:
+    split_level: 2
+```
+
+That cuts the glossary at each letter too: 26 pages. A heading inside a div doesn't cut ([What a piece is](splitting.md#what-a-piece-is)), so the glossary's letters go in one, from the first letter's heading to the end of the page:
+
+```markdown
+# Glossary
+
+This glossary collects the key terms from every chapter. …
+
+::: glossary
+## Numbers
+…
+## Z
+…
+:::
+```
+
+The closing fence is `:::` alone: a fence with a class after it opens another div. A check then says how each chapter is cut, and names every piece:
+
+```bash
+python3 $T/bin/convert.py --check-only --quiet
+```
+
+```
+split-pages: Assets_and_Ambitions_Ch01: 14 page(s)
+split-pages: Assets_and_Ambitions_Ch02: 15 page(s)
+split-pages: Assets_and_Ambitions_Ch03: 14 page(s)
+split-pages: Assets_and_Ambitions_Ch04: 14 page(s)
+split-pages: Assets_and_Ambitions_Ch05: 14 page(s)
+split-pages: Assets_and_Ambitions_Ch06: 15 page(s)
+split-pages: Assets_and_Ambitions_Ch07: 15 page(s)
+split-pages: Assets_and_Ambitions_Ch08: 19 page(s)
+split-pages: Assets_and_Ambitions_Ch09: 15 page(s)
+split-pages: Assets_and_Ambitions_Ch10: 15 page(s)
+Wrote output/reports/book/page-names-new.csv (140 page(s) named by their headings). Edit the name column and append the rows to sidecars/book/page-names.csv to keep them.
+```
+
+The lines come twice in a build, once for the pages and once for the Word files, which are cut the same way. `page-names-new.csv` lists each piece's name, its source's name and its heading's:
+
+```
+source,parents,heading,position,name
+Assets_and_Ambitions_Ch01,,1.1 Financial literacy and financial well-being,,Assets_and_Ambitions_Ch01--1-1-financial-literacy-and-financial-well-being
+Assets_and_Ambitions_Ch01,,1.2 The economy around you,,Assets_and_Ambitions_Ch01--1-2-the-economy-around-you
+Assets_and_Ambitions_Ch01,,1.3 Human capital and social capital,,Assets_and_Ambitions_Ch01--1-3-human-capital-and-social-capital
+```
+
+Those names are fine as they are, so there's no `page-names.csv` ([Naming the pages](splitting.md#naming-the-pages)). A chapter's opening piece, its heading and what comes before its first section, keeps the source's name.
+
+**Groups, and the decks beside their chapters.** The contents, in the copy of the sample, puts the foreword and preface in a group of front matter; each chapter in a group of its own, its pieces in order and then its deck; and the glossary in a group of back matter. The run writes a title page, a verso, a table of contents, and a colophon ([Contents](configuration.md#contents)):
+
+```yaml
+  contents:
+  - generate: title
+  - generate: verso
+  - generate: toc
+  - title: Frontmatter
+    role: front
+    items:
+    - page: Foreword
+      type: foreword
+    - page: Preface
+      type: preface
+  - title: "Chapter 1. Beginning your financial journey"
+    items:
+    - Assets_and_Ambitions_Ch01
+    - Assets_and_Ambitions_Ch01--1-1-financial-literacy-and-financial-well-being
+    - Assets_and_Ambitions_Ch01--1-2-the-economy-around-you
+    - Assets_and_Ambitions_Ch01--1-3-human-capital-and-social-capital
+    - Assets_and_Ambitions_Ch01--1-4-financial-risk-tolerance
+    - Assets_and_Ambitions_Ch01--1-5-financial-goals-and-time-perspective
+    - Assets_and_Ambitions_Ch01--1-6-psychology-and-financial-decisions
+    - Assets_and_Ambitions_Ch01--chapter-summary
+    - Assets_and_Ambitions_Ch01--key-terms
+    - Assets_and_Ambitions_Ch01--check-your-understanding
+    - Assets_and_Ambitions_Ch01--practice-problems
+    - Assets_and_Ambitions_Ch01--try-it
+    - Assets_and_Ambitions_Ch01--answers-to-practice-problems
+    - Assets_and_Ambitions_Ch01--references
+    - deck: slides/Assets_and_Ambitions_Ch01_Slides
+  # … a group each for chapters 2 to 10, the same way
+  - title: Backmatter
+    role: back
+    items:
+    - page: Assets_and_Ambitions_Glossary
+      type: glossary
+  - generate: colophon
+    review: true
+```
+
+A title with a colon and a space in it, as "Chapter 10. Planning for the future: retirement and estate planning" has, must be quoted, or YAML reads it as a key; the chapters' titles are all quoted alike. `role: front` and `role: back` put the two groups in the book's front and back matter, and `type` says what a page is, which the EPUB marks ([The EPUB](epub.md)). `review: true` has the colophon say how much of the text added to make the book accessible a model drafted and a person has checked (step 5). The generated pages are kept out of the groups here, so each comes before or after them.
+
+A `deck:` entry names a deck of the part `slides` by its file's name without `.pptx`. Only a package holding that part's decks reads it, so a `packaging.yaml` at the project's top puts the decks' target beside the pages' in the cartridge ([Decks beside the book](packaging.md#decks-beside-the-book)):
+
+```yaml
+targets:
+  cartridge:
+    format: common-cartridge
+    includes: [html, slides]
+```
+
+### 5. The sidecars
+
+The one link whose text is its address is the same in chapter 7 and on slide 64 of its deck. The build wrote a row for each, `output/reports/book/bare-links-new.csv`:
+
+```
+URL,Replacement,Title,Source,Context,Drafted by,Reviewed
+https://reportfraud.ftc.gov/,,,Assets_and_Ambitions_Ch07,"Report it. If you’re scammed, contact your bank right away, and report the scam at",,
+```
+
+and `output/reports/slides/bare-links-new.csv`:
+
+```
+URL,Replacement,Title,Source,Context,Drafted by,Reviewed
+https://reportfraud.ftc.gov/,,,Assets_and_Ambitions_Ch07_Slides.pptx slide 64,Report scams at,,
+```
+
+A screen reader reads such a link letter by letter, or as its address, so the row gives it words to be read as: a `Replacement` for its text, and a `Title`, its tooltip, which here is the address as the FTC writes it ([Bare links](bare-links.md)). For this example, Claude was given the two reports and drafted both rows, each marked `Claude Opus 5.5` in its `Drafted by` column, in `sidecars/book/bare-links.csv` and `sidecars/slides/bare-links.csv`:
+
+```
+URL,Replacement,Title,Source,Context,Drafted by,Reviewed
+https://reportfraud.ftc.gov/,the FTC’s fraud reporting site,ReportFraud.ftc.gov,Assets_and_Ambitions_Ch07,"Report it. If you’re scammed, contact your bank right away, and report the scam at",Claude Opus 5.5,
+```
+
+```
+URL,Replacement,Title,Source,Context,Drafted by,Reviewed
+https://reportfraud.ftc.gov/,the FTC’s fraud reporting site,ReportFraud.ftc.gov,Assets_and_Ambitions_Ch07_Slides.pptx slide 64,Report scams at,Claude Opus 5.5,
+```
+
+A drafted value is used as it stands, and every run counts what isn't reviewed yet. A draft build with the contents, `packaging.yaml`, and these two rows took 11 minutes and said so for each part:
+
+```
+slides: 1 bare link(s) given a ScreenTip and 1 a replacement, as bare-links.csv says.
+1 value(s) in the sidecars were drafted by TextbookImprover or a model and not yet reviewed (bare-links.csv 1); they're used as they stand. Put a name or initials in a row's Reviewed column once a person has checked it.
+```
+
+and its colophon: "Of the text added to make this book accessible, Claude Opus 5.5 drafted the text of 1 link, not yet checked by a person."
+
+**Reviewing the drafts.** The editor read each row against its context, the sentence before the link in the chapter and the words before it on the slide: "report the scam at the FTC’s fraud reporting site" and "Report scams at the FTC’s fraud reporting site" both read right. Accepting a draft is filling in `Reviewed`, here with his initials, and changing nothing else ([Who drafted a value](sidecars.md#who-drafted-a-value-and-whether-its-been-reviewed)):
+
+```
+URL,Replacement,Title,Source,Context,Drafted by,Reviewed
+https://reportfraud.ftc.gov/,the FTC’s fraud reporting site,ReportFraud.ftc.gov,Assets_and_Ambitions_Ch07,"Report it. If you’re scammed, contact your bank right away, and report the scam at",Claude Opus 5.5,RS
+```
+
+and the same in the slides' row. A row changed in review keeps `Drafted by` where the draft was only touched up and clears it where the value is now the reviewer's. A sidecar edited in a spreadsheet is saved as "CSV UTF-8" ([Sidecar files](sidecars.md#sidecar-files)).
+
+### 6. The release's settings
+
+What's left is what only the book's people know, set in `project.yaml` before the release: the author's name as he gives it, in his entry and in the copyright line; the day the book is published; words a catalog finds it by; and where a reader writes about a mistake ([Project settings](project-settings.md)):
+
+```yaml
+  keywords: [financial literacy, personal finance]
+  contact: "rszarka@shepherd.edu"
+  published: 2026-12-31
+  copyright: "© 2026 Timothy W. Droddy."
+  authors:
+    - name: Timothy W. Droddy
+      given: Timothy W.
+      family: Droddy
+      affiliation: {name: Shepherd University, ror: 00y93ak93}
+```
+
+The rest is as the sample gave it, among them `metadata_license: CC0-1.0`, which lets a catalog copy the book's record freely, and `numbering: false`, since the chapters' headings carry their own numbers.
+
+### 7. A last check
+
+A build made for the release starts from nothing, so a check first says whether anything would stop it:
+
+```bash
+rm -rf output
+python3 $T/bin/convert.py --check-only --quiet
+```
+
+It took 43 seconds and exited 0. The decks' part checks the decks as they are, before the sidecars' replacement is written into the copies, so the link is still there to see:
+
+```
+Checked 10 deck(s): 1 finding(s): 1 note.
+  - `pptx-link-bare-url` ×1: a link whose text is its own address
+```
+
+The book's part split the chapters as in step 4 and ended "Check only: the reports are written; nothing was rendered or packaged." With both rows reviewed, the decks' part no longer counts a drafted value not yet reviewed, as it did with them blank.
+
+### 8. The release build
+
+```bash
+python3 $T/bin/convert.py --wcag --zip --quiet
+```
+
+This is the build the archive records, so it has no `--draft`. `--wcag` adds axe-core's checks of each page and the EPUB, Ace's of the EPUB, and veraPDF's of the PDF ([Checking the output](checking.md)); `--zip` writes the cartridge as one file. Nothing needs activating for `--wcag`: the Python the run starts with has no Playwright, so the run starts again under the environment [Installation](installation.md#optional-playwright-and-its-chromium) makes for it, `~/.local/opt/textbookimprover-venv`, and says so. It took 11 minutes, and began:
+
+```
+--wcag: running under the virtual environment at ~/.local/opt/textbookimprover-venv, which has Playwright.
+```
+
+The decks' part:
+
+```
+slides: 10 deck(s) written, 1 of them changed: 0 picture(s) and object(s) given alt text and 0 marked decorative, 0 header row(s) and 0 header column(s) marked, 0 slide(s) given the heading they show as their title, in place, 0 title(s) added above their slides, 0 deck(s) given their language as their default, and 0 given a title in the file's properties, their first slide's.
+slides: 1 bare link(s) given a ScreenTip and 1 a replacement, as bare-links.csv says.
+Output check: 10 deck(s), nothing found.
+The decks are packaged with a book's pages, in cartridge, when that part is built.
+```
+
+and the book's:
+
+```
+docx: 156 Word file(s), compatibility mode 15; 1 ScreenTip(s), 0 decorative image(s) marked, 0 header column(s) flagged, 570 bookmark(s) no link goes to removed.
+Wrote output/epub/com.oerforge.assets-ambitions.epub: 157 page(s), 49 image(s), 0 without alternative text.
+  Claims: accessMode textual, visual; sufficient textual; features structuralNavigation, tableOfContents, readingOrder, alternativeText, MathML.
+Fitted 4 table(s), formula(s), and block(s) of code too wide for their lines to them: 4 in smaller type, the smallest at 80% of its size.
+WARNING: 1 line(s) of the PDF are more than 3 points wider than the text or table column they're set in, so they run into the margin, past the page's edge, or into the next column: 1 line(s) of text; the widest is a line of text on Assets_and_Ambitions_Ch10--references, 46 points too wide; on 1 page(s), widest first: Assets_and_Ambitions_Ch10--references.
+Wrote output/pdf/com.oerforge.assets-ambitions.pdf: 473 page(s); the book's 156 page(s) hold 49 image(s), 0 without alternative text.
+  epubcheck ran on 1 EPUB(s).
+  The Nu HTML checker ran on 157 page(s); 1623 informational message(s) not listed.
+Output check: 157 page(s), 1 EPUB(s), and 1 PDF(s), nothing found.
+  axe-core 4.14.1 ran its 63 rules for WCAG 2.1 AA on 157 page(s) and 161 content document(s) of 1 EPUB(s), in Playwright 1.63.0's Chromium 153, sandboxed and off the network, with each page's own scripts blocked: what it finds is a note, never a failure.
+  328 symbol(s) in formulas on 81 page(s), whose contrast axe-core doesn't measure since they aren't text, are left out: each takes the colors of the text around its formula.
+  axe-review:color-contrast, 1.4.3 Contrast (Minimum) (AA): 2 element(s) on 1 page(s) axe-core couldn't decide, for a person to judge, the first in output/html/Assets_and_Ambitions_Ch02--2-5-budgets-and-cash-flow-statements.html at tr:nth-child(5) > td:nth-child(2) > math[display="inline"] > semantics > mrow > mn; 2 because Element's background color could not be determined because it is overlapped by another element
+  Each rule's elements are counted, not listed: run again with --verbose for each one, with its markup.
+  Ace by DAISY 1.4.6 checked 1 EPUB(s): 0 finding(s) of its own, a note each, as axe-core's are.
+  veraPDF 1.30.4's WCAG 2.2 machine checks ran on 1 PDF(s) for WCAG 2.1 AA, with its WCAG modules from /home/you/tools/verapdf-wcag: veraPDF's WCAG checks are experimental and may be wrong, so what they find is a note, never a failure.
+  com.oerforge.assets-ambitions.pdf: verapdf-wcag:1.3.1-1, 1.3.1 Info and Relationships (A): 1 failed check(s), page 183: Text should not contain repeated non space characters. https://www.w3.org/WAI/WCAG22/Understanding/info-and-relationships.html
+Wrote output/packages/cartridge/imsmanifest.xml: 157 page(s), 49 asset(s), and 10 deck(s).
+Wrote output/packages/cartridge/com.oerforge.assets-ambitions.imscc (16.5 MB, 217 entries).
+Build record: output/ti-build.yaml.
+```
+
+The colophon now reads "Of the text added to make this book accessible, Claude Opus 5.5 drafted the text of 1 link, checked by a person." In the pages, the link reads as its replacement, with its tooltip:
+
+```html
+report the scam at <a href="https://reportfraud.ftc.gov/" title="ReportFraud.ftc.gov">the FTC’s fraud reporting site</a>
+```
+
+### 9. Reading the notes
+
+What the checks found is a note each, for a person to judge. The PDF's is a line of repeated characters on page 183, which `check-output.py` shows with `--verbose` on that PDF alone (2 minutes 41 seconds on the two-processor machine):
+
+```bash
+python3 $T/bin/check-output.py --wcag --verbose --pdf output/pdf/com.oerforge.assets-ambitions.pdf
+```
+
+```
+    com.oerforge.assets-ambitions.pdf#page=183: Text contains 5 repeated non space characters (on the line "… … … … …")
+```
+
+It's the row of section 5.3's loan table that stands for the months the table leaves out, each cell `...`, which a reader takes as meant. axe-core's two contrast notes are numbers in a formula in a table cell of section 2.5, whose background it couldn't find because something overlaps them; a formula takes the colors of the text around it, as the line before says, so a look at the table settles them. The line 46 points too wide is in chapter 10's references, whose longest addresses run past 100 characters, and the PDF's page for it is the place to judge whether it matters.
+
+### 10. Packing and checking
+
+```bash
+python3 $T/bin/pack-project.py --with-outputs --built-by "Robert Szarka" --built-by-orcid 0000-0002-1107-5169
+python3 $T/bin/unpack-project.py --check output/archives/assets-ambitions-1.0.tiproj
+```
+
+Packing took 6 seconds:
+
+```
+NOTE: It holds the build's record, output/ti-build.yaml, as a copy made to travel.
+NOTE: It holds the build's 385 output(s) and report(s), and its crate describes the build as a Process Run Crate.
+Packed 463 file(s) of com.oerforge.assets-ambitions version 1.0 into output/archives/assets-ambitions-1.0.tiproj (77.7 MB); ti-archive.yaml at the project's top records them.
+```
+
+and the check 3:
+
+```
+assets-ambitions-1.0.tiproj is a valid project archive of com.oerforge.assets-ambitions version 1.0, 463 file(s).
+At --trust-latex onlysafe, a PDF's build would refuse none of its LaTeX.
+```
+
+The archive holds the settings, the cover, the sidecars, both parts' sources, the build's record, and everything the build made ([Project archives](archives.md)). The book supplies no LaTeX of its own but its formulas, so a replication at `onlysafe`, an archive's default, builds it as recorded. `ti-archive.yaml` at the project's top now fixes version 1.0 to these inputs: a run with any of them changed stops, and a correction is a new version, as [the sociology example](#10-a-new-version) shows. To start over instead, before anyone has the archive, delete `ti-archive.yaml` and `output/` and build again.
