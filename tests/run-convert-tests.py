@@ -8798,10 +8798,10 @@ def case_two_parts(work):
           "  numbering: true\n  contents:\n    - chapter\n")
     write("conversion.yaml", settings)
     unnamed = build()
-    # Four versions of project.yaml that list the same folders but can't be
+    # Five versions of project.yaml that list the same folders but can't be
     # read: an unquoted title with a colon in it, an unclosed brace, two
-    # project: blocks (the second with no parts), and bytes that aren't
-    # UTF-8.
+    # project: blocks (the second with no parts), settings at the top level
+    # instead of under project:, and bytes that aren't UTF-8.
     parts_named = "  parts:\n    book:\n      kind: book\n    slides:\n      kind: slides\n"
     unread = {}
     for fault, text in (
@@ -8810,6 +8810,8 @@ def case_two_parts(work):
             ("while parsing a flow mapping", "project:\n  title: {Two\n" + parts_named),
             ("'project' is set twice",
              "project:\n  title: Two\n" + parts_named + "project:\n  language: en\n"),
+            ("parts is a project setting, under project:",
+             ("  title: Two\n" + parts_named).replace("\n  ", "\n")[2:]),
             ("isn't UTF-8", b"project:\n  title: Caf\xe9\n" + parts_named.encode())):
         with open(os.path.join(work, "project.yaml"), "wb") as fh:
             fh.write(text if isinstance(text, bytes) else text.encode("utf-8"))
