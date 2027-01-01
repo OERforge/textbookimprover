@@ -1244,10 +1244,29 @@ local function drop_title_block(meta)
   -- its metadata, where it has one (a deck with no title slide, from its
   -- properties or its first slide's title: pptxsource.py), else by its
   -- file's name, which Pandoc would give it anyway, saying so.
+  -- Pandoc also names a page after the intermediate file if the page has a
+  -- title that Pandoc can't make a <title> from: a title with no text (a
+  -- picture or a note alone), a list, true, or several paragraphs. For
+  -- several paragraphs, use their words as the <title>. For the others, use
+  -- the page's own file name.
   local named = meta['title-meta'] and pandoc.utils.stringify(meta['title-meta']) or ''
-  if meta.title == nil and meta.pagetitle == nil and named:match('%S') then
+  local untitled = true
+  for _, title in ipairs({ meta.pagetitle or '', meta.title or '' }) do
+    local kind = pandoc.utils.type(title)
+    local several = kind == 'Blocks'
+      and not (#title == 1 and (title[1].t == 'Para' or title[1].t == 'Plain'))
+    if several then title = pandoc.utils.blocks_to_inlines(title, { pandoc.Space() }) end
+    local words = (kind == 'Inlines' or kind == 'Blocks' or kind == 'string')
+      and pandoc.utils.stringify(title) or ''
+    if several and not named:match('%S') then
+      named = words
+    elseif not several and words:match('%S') then
+      untitled = false
+    end
+  end
+  if untitled and named:match('%S') then
     meta.pagetitle = pandoc.MetaString(named)
-  elseif meta.title == nil and meta.pagetitle == nil and own_name() ~= '' then
+  elseif untitled and own_name() ~= '' then
     meta.pagetitle = pandoc.MetaString(own_name())
     if TITLE_BLOCK then return meta end
   end

@@ -1202,6 +1202,7 @@ targets:
 def case_folder(work):
     work = folder(work, PAGES)
     shutil.copy(place(work, "README.md"), place(work, "notes.adoc"))
+    write(place(work, "wordless.md"), "---\ntitle:\n---\n\n" + UNTITLED)
     write(place(work, "image-alt.csv"), "Image,Alt\nimg/chart,A line rising to the right\n")
     # The picture named in another case than its file's, which stops the
     # run until media.fix_names is set.
@@ -1225,7 +1226,7 @@ def case_folder(work):
     return [
         ("a folder project.kind says is slides makes each Markdown file a deck",
          lambda: result.returncode == 0
-         and "Slides: 3 deck(s) written in Markdown (project.kind)" in out),
+         and "Slides: 4 deck(s) written in Markdown (project.kind)" in out),
         ("a README isn't a deck, and a file of another kind is left out and named",
          lambda: not os.path.exists(place(work, "pages", "README.html"))
          and "left out (notes.adoc)" in out),
@@ -1264,10 +1265,11 @@ def case_folder(work):
          and "names an image img/Chart.PNG, and the file is img/chart.png" in out),
         ("the alt-text sidecar reaches a deck's picture",
          lambda: 'alt="A line rising to the right"' in flat),
-        ("the run names the slide with no title, the language: key, and the untitled deck",
+        ("the run names the slide with no title, the language: key, and both decks with no "
+         "title, including the one whose title: is empty",
          lambda: "1 slide(s) in 1 deck(s) have no title (Flat Deck.md 1)" in out
          and "1 deck(s) name their language language: (Flat Deck.md)" in out
-         and "1 deck(s) have no title (untitled.md)" in out),
+         and "2 deck(s) have no title (untitled.md, wordless.md)" in out),
         ("the markdown target keeps the notes and the title, and no slide level of ours",
          lambda: "::: notes" in md and 'title: "Demand: A Short Deck"' in md
          and "slide-level" not in md),
@@ -1280,8 +1282,9 @@ def case_folder(work):
         ("a package naming the pages target is a course of the decks' pages alone, each its "
          "page with its picture, titled by its <title>, in their names' order",
          lambda: packaged.returncode == 0
-         and re.findall(r"<title>([^<]*)</title>", course)[-4:] == [
-             "The Decks (1.0)", "Demand: A Short Deck", "Sections and Slides", "untitled"]
+         and re.findall(r"<title>([^<]*)</title>", course)[-5:] == [
+             "The Decks (1.0)", "Demand: A Short Deck", "Sections and Slides", "untitled",
+             "wordless"]
          and "/slides/Flat-Deck.html" in course and "/slides/img/chart.png" in course),
     ]
 

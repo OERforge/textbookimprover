@@ -5497,7 +5497,7 @@ def settle_markdown(path, base, name, decks=False, report=True):
             DECK_FINDINGS["untitled"].append((name, untitled))
         if report and decklib.language_key(meta):
             DECK_FINDINGS["language"].append(name)
-        if report and not meta.get("title"):
+        if report and not (meta.get("title") or {}).get("c"):
             DECK_FINDINGS["no_title"].append(name)
         hidden = decklib.hidden_slides(doc.get("blocks", []), level)[1]
         if report and hidden:

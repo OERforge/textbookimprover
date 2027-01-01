@@ -3214,28 +3214,39 @@ function Pandoc(doc)
         :format(source_stem(), table.concat(own, ', ')))
     end
   end
-  -- A declared title that holds nothing a reader would see is no title: an
-  -- empty <title>, one of a non-breaking space, a title: with no words
-  -- after it. It's taken out before anything asks for one. Left in, it
-  -- kept the page's H1 from being the title, named the page in <title> by
-  -- the run's own file ("two.filtered"), and, where it was a space, was a
-  -- heading of its own over the page's. A picture, a formula, or raw
-  -- markup is something. Here and not a function of its own, since this
-  -- file has as many locals at its top as Lua allows.
+  -- Remove a declared title that has no visible text: an empty <title>, a
+  -- title of spaces or invisible characters, a title: with nothing after
+  -- it, or title: false. If such a title stays, the page's H1 isn't used as
+  -- the title, Pandoc names the page in <title> after the intermediate file
+  -- ("two.filtered"), and a title of spaces becomes an empty heading above
+  -- the page's own. Keep a title that holds a picture, a formula, a note,
+  -- or raw markup, even if it has no other text.
+  --
+  -- pagetitle: is Pandoc's variable for the text of <title> alone. Remove a
+  -- pagetitle: with no visible text too. If the page has a pagetitle: with
+  -- text and a title: with none, set the title to an empty one instead of
+  -- removing it: with no title at all, the H1 would replace the pagetitle:.
+  --
+  -- This code is inside Pandoc() because this file has almost as many local
+  -- variables at its top level as Lua allows (200).
   do
-    local title = doc.meta.title
-    local kind = pandoc.utils.type(title)
-    local seen = kind ~= 'Inlines' and kind ~= 'Blocks' and kind ~= 'string'
-    if kind == 'Inlines' or kind == 'Blocks' then
-      local function found() seen = true end
-      title:walk({ Image = found, Math = found, RawInline = found, RawBlock = found })
-    end
-    if not seen then
-      local words = pandoc.utils.stringify(title)
-      for _, blank in ipairs({ '\u{A0}', '\u{AD}', '\u{200B}', '\u{2060}', '\u{FEFF}' }) do
-        words = words:gsub(blank, '')
+    local blank = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                            'messages.lua' })).blank
+    local function wordless(value)
+      local kind = pandoc.utils.type(value)
+      if value == false or (kind == 'List' and #value == 0) then return true end
+      if kind ~= 'Inlines' and kind ~= 'Blocks' and kind ~= 'string' then return false end
+      local seen = false
+      if kind ~= 'string' then
+        local function found() seen = true end
+        value:walk({ Image = found, Math = found, Note = found, RawInline = found,
+                     RawBlock = found })
       end
-      if not words:find('%S') then doc.meta.title = nil end
+      return not seen and blank(pandoc.utils.stringify(value))
+    end
+    if wordless(doc.meta.pagetitle) then doc.meta.pagetitle = nil end
+    if wordless(doc.meta.title) then
+      doc.meta.title = doc.meta.pagetitle and pandoc.Inlines({}) or nil
     end
   end
   doc = doc:walk({ Inlines = bare_links })

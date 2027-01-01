@@ -12239,25 +12239,39 @@ def case_group_heads(work):
 
 
 def case_wordless_titles(work):
-    """A page whose declared title has no words: an empty <title>, one of a
-    non-breaking space, and a title: with nothing after it. Each comes out
-    as the page with no title does, in HTML and in Markdown: its H1 its
-    title, or, with no H1, its own name, never the intermediate's; and a
-    title that is a formula is one."""
+    """A page whose declared title has no visible text: an empty <title>, a
+    <title> that holds only a non-breaking space, an ideographic space, or
+    an invisible character, a title: with nothing after it, and title:
+    false. In HTML and in Markdown, such a page must come out like a page
+    with no title. Its title is its H1, or its own file name if it has no
+    H1, and never the name of the intermediate file.
+
+    A title that is only a formula or a note must stay. If Pandoc can't
+    make a <title> from the title (a picture with no description, a note, a
+    list, two paragraphs), the page's <title> must be the title's words or
+    the page's file name. A pagetitle: must stay if the title is empty, and
+    must be ignored if it is empty itself."""
     os.makedirs(work)
     page = ('<!DOCTYPE html><html lang="en"><head>{}</head><body>{}'
             "<p>Words.</p></body></html>\n")
     texts = {}
     for name, title in (("none", ""), ("empty", "<title></title>"),
-                        ("space", "<title>&#160;</title>")):
+                        ("space", "<title>&#160;</title>"), ("wide", "<title>&#x3000;</title>"),
+                        ("unseen", "<title>&#x200d;</title>")):
         texts[name + "-headed.html"] = page.format(title, "<h1>Costs</h1>")
         texts[name + "-bare.html"] = page.format(title, "")
     texts["yaml-headed.md"] = '---\ntitle: ""\n---\n\n# Costs\n\nWords.\n'
     texts["yaml-bare.md"] = "---\ntitle:\n---\n\nWords.\n"
+    texts["false-headed.md"] = "---\ntitle: false\n---\n\n# Costs\n\nWords.\n"
+    for name, title in (("note", "'^[A dummy note.]'"), ("picture", "'![](dot.png)'"),
+                        ("list", "[One, Two]"), ("paragraphs", "|\n  One.\n\n  Two."),
+                        ("given", "''\npagetitle: Given"), ("ungiven", "Named\npagetitle: ''")):
+        texts[name + "-other.md"] = f"---\ntitle: {title}\n---\n\n# Costs\n\nWords.\n"
     texts["formula.md"] = "---\ntitle: $x$\n---\n\n# Costs\n\nWords.\n"
     for name, text in texts.items():
         with open(place(work, name), "w", encoding="utf-8") as fh:
             fh.write(text)
+    solid_png(place(work, "dot.png"))
     with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  html:\n    format: html\n  md:\n    format: markdown\n")
     stems = [name.rsplit(".", 1)[0] for name in texts]
@@ -12275,6 +12289,7 @@ def case_wordless_titles(work):
                 re.findall(r"^(?:page)?title:.*", front.group(1) if front else "", re.M))
     headed = {stem: told(stem) for stem in stems if stem.endswith("-headed")}
     bare = {stem: told(stem) for stem in stems if stem.endswith("-bare")}
+    other = {stem[:-6]: told(stem)[0] for stem in stems if stem.endswith("-other")}
     return [
         ("a page whose title has no words in it is titled by its H1, the one heading it shows, "
          "as a page with no title is",
@@ -12283,6 +12298,14 @@ def case_wordless_titles(work):
         ("and with no H1, by its own name, and not by the intermediate's",
          lambda: all(said == ([stem], [], [f"pagetitle: {stem}"]) for stem, said in bare.items())
          or fail(repr(bare))),
+        ("if Pandoc can't make a <title> from the declared title, the page's <title> is the "
+         "title's words or the page's file name, not the intermediate file's name, and a "
+         "note in the title stays on the page",
+         lambda: other == {"note": ["note-other"], "picture": ["picture-other"],
+                           "list": ["list-other"], "paragraphs": ["One. Two."],
+                           "given": ["Given"], "ungiven": ["Named"]}
+         and "A dummy note." in read(work, "html", "note-other.html")
+         and [h for h in told("given-other")[1]] == ["Costs"] or fail(repr(other))),
         ("a title that is a formula stays the page's title",
          lambda: "title: $x$" in told("formula")[2] and len(told("formula")[1]) == 2
          or fail(repr(told("formula")))),

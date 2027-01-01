@@ -22115,12 +22115,17 @@ def check_filter_messages():
     character that lib/projectpaths.py's streams show as its escape, and
     no other: they're one rule written twice, in Lua and in Python, for a
     character alone and for one written three times over. And bytes that
-    aren't UTF-8 are shown one by one."""
+    aren't UTF-8 are shown one by one.
+
+    messages.blank must return true only for text made of spaces (by
+    Python's str.isspace), characters that are shown as escapes, and
+    characters that draw nothing."""
     import projectpaths
     work = scratch()
     characters = [chr(code) for first, last in (
-        (0x0, 0x37f), (0x600, 0x6ff), (0x1100, 0x11ff), (0x1780, 0x18ff), (0x2000, 0x20ff),
-        (0x3100, 0x31ff), (0xd7f0, 0xd7ff), (0xe000, 0xe00f), (0xfe00, 0xffff),
+        (0x0, 0x37f), (0x600, 0x6ff), (0x1100, 0x11ff), (0x1680, 0x169f), (0x1780, 0x18ff),
+        (0x2000, 0x20ff), (0x3000, 0x300f), (0x3100, 0x31ff), (0xd7f0, 0xd7ff),
+        (0xe000, 0xe00f), (0xfe00, 0xffff),
         (0x1bc90, 0x1bcaf), (0x1d160, 0x1d18f), (0x1f600, 0x1f60f), (0xdfff0, 0xe01ff),
         (0xe0ff0, 0xe100f)) for code in range(first, last + 1)]
     # Each alone, by twos, and by threes, and two that draw nothing on
@@ -22136,7 +22141,9 @@ def check_filter_messages():
             os.path.join(ROOT, "bin", "messages.lua"), ensure_ascii=False)
             + "local fh = io.open(%s)\n" % json.dumps(given, ensure_ascii=False)
             + "local given, said = pandoc.json.decode(fh:read('a')), {}\nfh:close()\n"
-            "for i, text in ipairs(given) do said[i] = messages.one_line(text) end\n"
+            "for i, text in ipairs(given) do\n"
+            "  local inside = text:gsub('^a(.*)b$', '%1')\n"
+            "  said[i] = { messages.one_line(text), messages.blank(inside) }\nend\n"
             + "fh = io.open(%s, 'w')\n" % json.dumps(out, ensure_ascii=False)
             + "fh:write(pandoc.json.encode(said))\nfh:close()\n"
             "messages.say('one\\ntwo')\nmessages.say('a\\155b\\27')\n")
@@ -22147,12 +22154,19 @@ def check_filter_messages():
             said = json.load(fh)
     except (OSError, ValueError):
         said = []
-    wrong = [ascii(text) for text, told in zip(texts, said)
+    wrong = [ascii(text) for text, (told, _) in zip(texts, said)
              if told != projectpaths.shown(text).replace("\n", "\\x0a")]
+    unblank = [ascii(text) for text, (_, blank) in zip(texts, said)
+               if blank != all(c.isspace() or c * 3 != projectpaths.shown(c * 3)
+                               for c in re.sub(r"(?s)^a(.*)b$", r"\1", text))]
     return [
         ("a filter shows the characters a program does, and leaves the rest",
          lambda: len(said) == len(texts) > 7000 and not wrong
          or fail(repr(done.stderr[-300:]) + " ".join(wrong[:20]))),
+        ("messages.blank returns true for text of spaces, control characters, or invisible "
+         "characters, and false for text with any other character",
+         lambda: len(said) == len(texts) and not unblank
+         and sum(blank for _, blank in said) > 300 or fail(" ".join(unblank[:20]))),
         ("a message of a filter's is a line, and a byte that isn't UTF-8 is shown as its "
          "escape",
          lambda: done.stderr == b"one\\x0atwo\na\\x9bb\\x1b\n" or fail(repr(done.stderr))),

@@ -82,6 +82,24 @@ function M.one_line(text)
   return table.concat(said)
 end
 
+-- The characters that a reader sees as a space or a line break: every
+-- character for which Python's str.isspace returns true.
+local SPACE = { {0x9, 0xd}, {0x1c, 0x20}, {0x85, 0x85}, {0xa0, 0xa0}, {0x1680, 0x1680},
+                {0x2000, 0x200a}, {0x2028, 0x2029}, {0x202f, 0x202f}, {0x205f, 0x205f},
+                {0x3000, 0x3000} }
+
+-- Return true if text, which must be UTF-8, has no visible character:
+-- only spaces, characters that one_line always shows as escapes (SHOWN),
+-- and characters that draw nothing (UNSEEN).
+function M.blank(text)
+  for _, code in utf8.codes(text) do
+    if not (among(code, SPACE) or among(code, SHOWN) or among(code, UNSEEN)) then
+      return false
+    end
+  end
+  return true
+end
+
 function M.say(text)
   io.stderr:write(M.one_line(text), '\n')
 end
