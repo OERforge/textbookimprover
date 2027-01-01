@@ -47,6 +47,7 @@ from bookcontents import (
     expand_split_sources, is_generated, numbered_title, toc_blocks, opener_types,
     entry_language, edition_of, edition_notes, edition_link_note, links_to,
     page_audiences, generated_kinds, titled_pages, review_asked, PART_NUMBER,
+    quotation,
 )
 import editions
 
@@ -129,10 +130,12 @@ def api_problem(pages_dir, stems):
 
 def stringify(node, texts=None):
     """The text of an inline tree, as Pandoc's stringify would give it: a
-    formula's TeX, or, given texts (formula_texts), its text where they
-    have it."""
+    quotation in its marks, and a formula's TeX, or, given texts
+    (formula_texts), its text where they have it."""
     if isinstance(node, dict):
         kind = node.get("t")
+        if kind == "Quoted":
+            return quotation(node, lambda held: stringify(held, texts))
         if kind == "Str":
             return node["c"]
         if kind in ("Space", "SoftBreak", "LineBreak"):

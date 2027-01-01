@@ -1120,6 +1120,68 @@ def case_check_only_reports(work):
     ]
 
 
+def case_quoted_titles(work):
+    """A title's quotation marks, which Pandoc reads straight ones in
+    Markdown and LaTeX's as, are there wherever the title is shown, and a
+    split page's name and its sidecar's key are the words alone."""
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def build(folder):
+        return subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet",
+             "-d", os.path.join(work, folder)], capture_output=True, text=True,
+            stdin=subprocess.DEVNULL)
+
+    def shown(folder, name):
+        """The words of a page's links, its title, and its headings."""
+        with open(os.path.join(work, folder, "output", "html", name), encoding="utf-8") as fh:
+            return [" ".join(html_lib.unescape(re.sub("<[^>]+>", "", words)).split()) for _tag, words in
+                    re.findall(r"(?s)<(a|title|h1)\b[^>]*>(.*?)</\1>", fh.read())]
+    for folder, split in (("whole", ""), ("split", "    pages:\n      split_level: 2\n")):
+        write(f"{folder}/project.yaml", "project:\n  identifier: org.example.quoted\n"
+              "  title: Quoted\n  contents:\n    - generate: toc\n    - a\n    - b\n")
+        write(f"{folder}/conversion.yaml", "targets:\n  html:\n    format: html\n"
+              "    menu: on\n" + split)
+        write(f"{folder}/src/book/a.md", '# "Free" trade\n\nText.\n\n'
+              "## A 'small' case\n\nText.\n\n## \"One\" more\n\nText.\n")
+        write(f"{folder}/src/book/b.md", "# Smith's \"pin 'factory'\"\n\nText.\n")
+    write("split/sidecars/book/page-names.csv", "source,parents,heading,position,name\n"
+          "a,,A small case,,small\n")
+    runs = build("whole"), build("split")
+    trade, pins = "\u201cFree\u201d trade", "Smith\u2019s \u201cpin \u2018factory\u2019\u201d"
+    small, more = "A \u2018small\u2019 case", "\u201cOne\u201d more"
+    write("tex/src/book/m.tex", "\\documentclass{book}\n\\title{The ``Free'' Market}\n"
+          "\\begin{document}\n\\chapter{One}\nText.\n\\end{document}\n")
+    build("tex")
+    return [
+        ("a title's quotation marks are in the menu, the next page's and the last one's links, "
+         "and the generated contents, as they are on the page",
+         lambda: runs[0].returncode == 0 and {trade, pins, f"Next: {pins}"}
+         <= set(shown("whole", "a.html")) and {trade, pins, f"Previous: {trade}"}
+         <= set(shown("whole", "b.html")) and {trade, pins} <= set(shown("whole", "toc.html"))
+         and not [words for name in ("a.html", "b.html", "toc.html")
+                  for words in shown("whole", name) if "Free trade" in words or "pin f" in words
+                  and "\u2018" not in words]
+         or fail(repr([shown("whole", n) for n in ("a.html", "b.html", "toc.html")])
+                 + runs[0].stderr[-600:])),
+        ("and a page cut from another has its heading's, its name and its sidecar's row going by "
+         "the words without them",
+         lambda: runs[1].returncode == 0 and {trade, small, more}
+         <= set(shown("split", "small.html")) and {trade, small, more, pins}
+         <= set(shown("split", "a--one-more.html"))
+         or fail(repr(sorted(os.listdir(os.path.join(work, "split", "output", "html"))))
+                 + runs[1].stderr[-600:])),
+        ("a LaTeX title is proposed for project.yaml with them",
+         lambda: re.search("(?m)^  title: .*The \u201cFree\u201d Market", open(os.path.join(
+             work, "tex", "output", "reports", "book", "project-sample.yaml"),
+             encoding="utf-8").read()) or fail("no such title")),
+    ]
+
+
 def case_build_record_kept(work):
     """A run that stops having put nothing in place leaves the last
     build's record as it was, since output/ is as that build left it: one
@@ -22519,6 +22581,7 @@ CASES = [
     ("the build record, of what a run built and with what", case_build_record),
     ("the last build's record kept by a run that puts nothing in place", case_build_record_kept),
     ("a check-only run's reports", case_check_only_reports),
+    ("a title with quotation marks in it", case_quoted_titles),
     ("the build record, of what LaTeX built a PDF with", case_build_record_latex),
     ("the build record, of a PDF Pandoc builds itself", case_build_record_pandoc_route),
     ("the build record, of how a package's pages were placed", case_build_record_packages),

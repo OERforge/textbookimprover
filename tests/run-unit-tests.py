@@ -22664,7 +22664,7 @@ def check_formula_titles():
     filters, from what title-formulas.lua noted of the page's headings (a
     formula's TeX to its text): an EPUB chapter's <title> (build-epub.py's
     retitle_chapters), whose heading has the formula as MathML with its
-    TeX as an annotation; a piece's title (split-pages.py's heading_text),
+    TeX as an annotation; a piece's title (split-pages.py's shown_text),
     whose name and sidecar keys keep the TeX; and the run's note of those
     kept as TeX (convert.py's say_title_formulas), of headings, of titles a
     source declared, or of both. A page's title as text, a declared one's
@@ -22774,7 +22774,7 @@ def check_formula_titles():
          lambda: titles[1] == "Less x &lt; y"),
         ("a piece's title has a formula's text, and the words its name and sidecar keys "
          "are made from, the TeX, as before",
-         lambda: split.heading_text(heading, texts) == "The √x part"
+         lambda: split.shown_text(heading, texts) == "The √x part"
          and split.heading_text(heading) == "The \\sqrt{x} part"),
         ("the run says once which formulas are their TeX in titles, each page's counted "
          "once, a line it can't read passed over",

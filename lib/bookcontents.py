@@ -86,6 +86,18 @@ BACK_MATTER_ORDER = [
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
+# The marks Pandoc's writers put round a quotation, which it makes of straight
+# ones in Markdown, of LaTeX's, and of HTML's <q>; typed curly, they're text.
+MARKS = {"DoubleQuote": "\u201c\u201d", "SingleQuote": "\u2018\u2019"}
+
+
+def quotation(node, text):
+    """A Quoted inline as words, in its marks; text makes them of what it
+    holds."""
+    opens, closes = MARKS[node["c"][0]["t"]]
+    return opens + text(node["c"][1]) + closes
+
+
 def slugify(text):
     """Filename form of an outline title.
 

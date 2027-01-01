@@ -69,6 +69,7 @@ import shutil
 import struct
 import subprocess
 
+from bookcontents import quotation
 import linematch
 from names import case_match
 import pandocversion
@@ -11799,6 +11800,8 @@ def stringify(inlines):
                 out.append(" ")
             elif kind == "Math":
                 out.append(node["c"][1])
+            elif kind == "Quoted":
+                out.append(quotation(node, stringify))
             elif kind == "Note":
                 return
             elif "c" in node:

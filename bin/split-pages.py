@@ -87,6 +87,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 from bookcontents import slugify, stem_title, PIECE_SEPARATOR, SAFE_NAME  # noqa: E402
+import bookassembly  # noqa: E402
 from bookassembly import formula_texts  # noqa: E402
 import filekinds  # noqa: E402
 import projectpaths  # noqa: E402
@@ -104,9 +105,10 @@ ANCHOR_CLASS = "page-title-anchor"
 # inlines and metadata
 # --------------------------------------------------------------------------
 
-def stringify(node, texts=None):
-    """The text of inlines: a formula's TeX, or, given texts (formula_texts),
-    its text where they have it."""
+def stringify(node):
+    """The words of inlines as a page's name and its sidecar's key have
+    them: a formula's TeX, and a quotation without its marks, as they were
+    before either was told apart. What's shown is bookassembly.stringify's."""
     if isinstance(node, dict):
         kind = node.get("t")
         if kind == "Str":
@@ -114,19 +116,24 @@ def stringify(node, texts=None):
         if kind in ("Space", "SoftBreak", "LineBreak"):
             return " "
         if kind == "Math":
-            return (texts or {}).get(node["c"][1], node["c"][1])
+            return node["c"][1]
         if kind == "Code":
             return node["c"][1]
         if kind in ("RawInline", "Note"):
             return ""
-        return stringify(node.get("c", []), texts)
+        return stringify(node.get("c", []))
     if isinstance(node, list):
-        return "".join(stringify(child, texts) for child in node)
+        return "".join(stringify(child) for child in node)
     return ""
 
 
-def heading_text(inlines, texts=None):
-    return " ".join(stringify(inlines, texts).split())
+def heading_text(inlines):
+    return " ".join(stringify(inlines).split())
+
+
+def shown_text(inlines, texts):
+    """A heading's words as a contents list shows them."""
+    return " ".join(bookassembly.stringify(inlines, texts).split())
 
 
 def holds_note(node):
@@ -142,13 +149,13 @@ def meta_string(text):
     return {"t": "MetaString", "c": str(text)}
 
 
-def meta_text(meta, key, texts=None):
+def meta_text(meta, key):
     value = meta.get(key)
     if not value:
         return ""
     if value.get("t") == "MetaString":
         return value["c"]
-    return heading_text(value.get("c", []), texts)
+    return heading_text(value.get("c", []))
 
 
 def html_escape(text):
@@ -445,8 +452,12 @@ def split_document(doc, stem, level, names, taken, problems):
         return []                       # nothing at that level to cut at
     texts = formula_texts(doc.get("meta", {}))
     # The source's title as text, its formulas as theirs, as a piece's is.
-    source_title = meta_text(doc.get("meta", {}), "title", texts) \
+    source_title = bookassembly.meta_text(doc.get("meta", {}), "title", texts) \
         or stem_title(stem)
+    # Each heading cut at, by its key's words and those of the headings over
+    # it, as it's shown: a group's name in the contents is one of these.
+    shown = {(*parents, heading_text(head["c"][2])): shown_text(head["c"][2], texts)
+             for head, parents, *_rest in parts if head is not None}
     out = []
     paths = {}                      # default name -> parents it was given
     pending = []                    # ids of group headings, for the next page
@@ -535,15 +546,15 @@ def split_document(doc, stem, level, names, taken, problems):
             meta.pop("title-id", None)
             meta.pop("page-type", None)
         # Its title, for its <title> and its entry in the contents, is
-        # its heading's words with each formula as its text, where its name
-        # and its sidecars' keys are the words with the formula's TeX, as
-        # they were before the formulas had a text.
-        shown = heading_text(head["c"][2], texts) if head is not None else title
+        # its heading's words with each formula as its text and each
+        # quotation in its marks, where its name and its sidecars' keys are
+        # the words alone (stringify), as they were before.
+        name = shown_text(head["c"][2], texts) if head is not None else title
         meta["title"] = {"t": "MetaInlines", "c": [{"t": "Str", "c": w}
                                                     if i % 2 == 0 else
                                                     {"t": "Space"}
                                                     for i, w in enumerate(
-                                                        interleave(shown))]}
+                                                        interleave(name))]}
         # The piece's heading is its title heading: the HTML shows it as the
         # piece's own H1 (target-blocks.lua), as a whole page's, as it was
         # written, its footnote, its emphasis, and its formula with it,
@@ -554,8 +565,8 @@ def split_document(doc, stem, level, names, taken, problems):
         meta["source-page"] = meta_string(stem)
         meta["source-title"] = meta_string(source_title)
         meta["page-part"] = meta_string(f"{index}/{total}")
-        meta["page-parents"] = {"t": "MetaList",
-                                "c": [meta_string(t) for t in parents]}
+        over = [shown.get(tuple(parents[:n + 1]), t) for n, t in enumerate(parents)]
+        meta["page-parents"] = {"t": "MetaList", "c": [meta_string(t) for t in over]}
         meta["page-position"] = meta_string(position)
         if role:
             meta["page-role"] = meta_string(role)
@@ -564,7 +575,7 @@ def split_document(doc, stem, level, names, taken, problems):
                              ("page-part", f"{index}/{total}"),
                              ("page-position", position)]
                       + ([("page-role", role)] if role else [])
-                      + [("page-parent", t) for t in parents])
+                      + [("page-parent", t) for t in over])
         pieces.append((piece, title, key, parents, position, {
             "pandoc-api-version": doc["pandoc-api-version"],
             "meta": meta, "blocks": body}))

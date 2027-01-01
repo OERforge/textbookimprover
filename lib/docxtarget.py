@@ -56,6 +56,7 @@ import shutil
 import zipfile
 
 import bags
+from bookcontents import quotation
 import pandocversion
 import projectpaths
 
@@ -2069,6 +2070,8 @@ def _meta_text(node, texts):
             return node["c"]
         if kind == "Math":
             return texts.get(node["c"][1], node["c"][1])
+        if kind == "Quoted":
+            return quotation(node, lambda held: _meta_text(held, texts))
         return _meta_text(node.get("c"), texts)
     return ""
 

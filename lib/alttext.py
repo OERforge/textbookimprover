@@ -302,8 +302,8 @@ def reason(kind, rule):
 
 def compared(text):
     """An alt text as doubted gives each: its spacing aside, and its
-    quotation marks, which a report has and a builder's reading of the same
-    words leaves out (bookassembly.stringify)."""
+    quotation marks, which the filter that writes the report and a builder
+    that reads the same words need not shape alike."""
     return " ".join(re.sub("[\"'\u2018\u2019\u201c\u201d]", "", text or "").split()) \
         or (text or "").strip()
 

@@ -142,7 +142,7 @@ try:
                               flatten_pages, leave_out, passage_problems, edition_of,
                               edition_notes, edition_link_note, links_to, passage_wants,
                               page_audiences, generated_kinds, titled_pages,
-                              PART_NUMBER)
+                              PART_NUMBER, quotation)
     import editions
     from names import safe_path, safe_stem, is_safe, output_path, by_url
     import sidecars
@@ -10811,6 +10811,8 @@ def inlines_text(node, texts=None):
             return node["c"][1]
         if kind in ("RawInline", "Note"):
             return ""
+        if kind == "Quoted":
+            return quotation(node, lambda held: inlines_text(held, texts))
         return inlines_text(node.get("c", []), texts)
     if isinstance(node, list):
         return "".join(inlines_text(child, texts) for child in node)
