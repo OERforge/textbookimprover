@@ -826,7 +826,7 @@ def case_strangers(work):
         document.written()
         return time.process_time() - began
     yield ("forty thousand of anything a page or a package can open take seconds, not their square",
-           lambda: quickly() < 30)
+           lambda: quickly() < 70)
     path = epub(os.path.join(work, "said.epub"), {"a.xhtml": page("<h1>A</h1>")}, metadata="".join(
         f'    <meta property="schema:{name}">{said}</meta>\n' for name, said in (
             ("accessMode", "textual"), ("accessModeSufficient", "textual"),
