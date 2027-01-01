@@ -114,6 +114,40 @@ CHAPTER_CLASSES = ("memoir", "book", "report", "scrreprt", "scrreport", "scrbook
 # rest.
 OPEN_FRONT = "\\AddToHook{begindocument/end}{\\frontmatter}\n"
 
+# A numbered book's front and back matter have no numbers. The book class
+# leaves them off a chapter there and counts a section all the same, from
+# a chapter 0 or the last one numbered: "0.1 Foreword", "9.1 Glossary". So
+# the depth headings are numbered to (secnumdepth) is none there, and what
+# it was, the book's own where it sets one, in the main matter and the
+# appendices. In LaTeX 3's syntax, since Pandoc reads a latex target's
+# preamble again and stops on a conditional it can't follow.
+NUMBERS = r"""\ExplSyntaxOn
+\int_new:N \g__oer_secnumdepth_int
+\int_gset_eq:NN \g__oer_secnumdepth_int \c_max_int
+\cs_new_protected:Npn \OERNumbersOff
+  {
+    \int_compare:nNnT { \value { secnumdepth } } > { -2 }
+      { \int_gset:Nn \g__oer_secnumdepth_int { \value { secnumdepth } } }
+    \setcounter { secnumdepth } { -2 }
+  }
+\cs_new_protected:Npn \OERNumbersOn
+  {
+    \int_compare:nNnF { \g__oer_secnumdepth_int } = { \c_max_int }
+      { \setcounter { secnumdepth } { \int_use:N \g__oer_secnumdepth_int } }
+  }
+\ExplSyntaxOff
+"""
+# Where a class has the commands for its divisions, they do it, an author's
+# own added to a latex target's book among them; a class with none is told
+# in the text, where the role changes (PdfAssembly.numbers). An appendix
+# after the back matter is numbered as one before it is, where the class,
+# still in the back matter, gave it no letter and its sections none ("1").
+NUMBERS_BY_DIVISION = (r"\AddToHook{cmd/frontmatter/after}{\OERNumbersOff}" "\n"
+                       r"\AddToHook{cmd/backmatter/after}{\OERNumbersOff}" "\n"
+                       r"\AddToHook{cmd/mainmatter/after}{\OERNumbersOn}" "\n"
+                       r"\AddToHook{cmd/appendix/after}{\csname @mainmattertrue\endcsname"
+                       r"\OERNumbersOn}" "\n")
+
 # The page every book's PDF has unless its pdf.metadata file says
 # otherwise, a field at a time, or it's a LaTeX book, whose own layout it
 # keeps (book_layout): Pandoc's LaTeX variables, and ragged-right.
@@ -905,7 +939,7 @@ class PdfAssembly(Assembly):
     def __init__(self, *args, title_page=None, book_title="",
                  divisions=True, toc_depth=2, mark_files=False, contents=True,
                  book_language=None, chapters=True, toc_color=None, toc_title=None,
-                 **kwargs):
+                 numbers=False, **kwargs):
         super().__init__(*args, **kwargs)
         # The contents' link color (contents_color), as the template gives
         # its own contents; None for the links' own.
@@ -948,6 +982,10 @@ class PdfAssembly(Assembly):
         # What generates the top-level entry before this one and this one,
         # for a verso after the title page (add_generated).
         self.previous_top = self.current_top = None
+        # Whether the headings being placed are numbered, for a numbered
+        # book in a class with no divisions of its own, whose text says so
+        # where a role changes it (NUMBERS); None where nothing need be.
+        self.numbers = True if numbers else None
         # The entry last placed at each depth, the groups around the next
         # one among them; and what generates the entry just placed inside
         # a group, which what follows doesn't share a page with (own_page).
@@ -1064,6 +1102,10 @@ class PdfAssembly(Assembly):
                                                           and self.mark_files):
             return
         role = role_of(entry)
+        if self.numbers is not None and self.numbers != (role in ("main", "appendix")):
+            self.numbers = not self.numbers
+            self.blocks.append(raw_latex("\\OERNumbersOn" if self.numbers
+                                         else "\\OERNumbersOff"))
         if role == self.division:
             return
         if self.divisions or role == "appendix":
@@ -1618,7 +1660,10 @@ def book_metadata(project, resolved, base, numbered, labeled=True):
             raw_latex(FALLBACK + "".join(faces))]})
     elif any(faces):
         ours += FALLBACK + "".join(faces)
-    if document_class(meta) in FRONTMATTER_CLASSES:
+    divisions = document_class(meta) in FRONTMATTER_CLASSES
+    if template_set(meta.get("numbersections")):
+        ours += NUMBERS + (NUMBERS_BY_DIVISION if divisions else "")
+    if divisions:
         meta["has-frontmatter"] = meta_bool(False)
         ours += OPEN_FRONT
     # A heading below a subsection is run in to the text that follows it in
@@ -1997,6 +2042,9 @@ LIST_DEPTHS = ("itemize",) * 4 + ("enumerate",) * 2
 # numbers starts its notes from 1 again (measure-page.lua's notes), which
 # the filter counts each table's notes' numbers by.
 NOTE_MARKS = (
+    # The front matter's headings have no number (NUMBERS), and the chapters
+    # asked about are the main matter's.
+    "\\ifdefined\\OERNumbersOn\\OERNumbersOn\\fi"
     "\\directlua{oer_measure.notes()}\\makeatletter{\\normalfont"
     + "".join("\\setcounter{footnote}{%d}\\protected@xdef\\@thefnmark{\\thefootnote}"
               "\\setbox0\\hbox{\\@makefnmark}\\directlua{oer_measure.note(\\number\\wd0)}"
@@ -2850,6 +2898,8 @@ def build(base, name, resolved, keep, intermediates=None, latex_only=False,
         notes_title=" ".join(str(resolved["notes.title"] or "").split()) or "Notes",
         book_title=meta_plain(meta.get("title")),
         divisions=document_class(meta) in FRONTMATTER_CLASSES,
+        numbers=template_set(meta.get("numbersections"))
+        and document_class(meta) not in FRONTMATTER_CLASSES,
         chapters=document_class(meta) in CHAPTER_CLASSES,
         toc_depth=toc_depth, mark_files=as_latex, contents=contents,
         book_language=meta_plain(meta.get("lang")), toc_color=contents_color(meta),

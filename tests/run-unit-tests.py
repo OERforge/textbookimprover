@@ -31512,7 +31512,8 @@ def check_note_numbers():
     from 1 again at each top-level heading in the main matter, an
     appendix's among them, but an unnumbered one, the book opening in its
     front matter where has-frontmatter is false, a chapter there or in the
-    back matter starting nothing; counted through without it, as an
+    back matter starting nothing, nor one where a class with no divisions
+    of its own has its numbers off; counted through without it, as an
     earlier version's OER_MEASURES says nothing of it, which errs wide. A
     table inside a table given the outer's number, its notes among it."""
     with open(os.path.join(ROOT, "bin", "pdf-target.lua"), encoding="utf-8") as fh:
@@ -31540,6 +31541,8 @@ print(table.concat(out, ' ') .. ' widest ' .. NOTES)
             + table % ("c1", "c2", "c1", "c2")
             + "```{=latex}\n\\backmatter\n```\n\n# Index\n\n" + notes("d", 1)
             + table % ("d1", "d2", "d1", "d2"))
+    switched = book.replace("# Preface", "```{=latex}\n\\OERNumbersOff\n```\n\n# Preface") \
+        .replace("\\mainmatter", "\\OERNumbersOn").replace("\\backmatter", "\\OERNumbersOff")
     measures = ("line=39.146278;gap=1.000000;lower=0.520000;space=0.232000;points=469.755000;"
                 "mono=0.600000;lists=2.5,4.7,6.57,8.27,9.27,10.27;chars="
                 + ",".join(["0.5"] * 95) + ";labelsep=0.500000;bold=" + ",".join(["0.52"] * 95)
@@ -31552,11 +31555,13 @@ print(table.concat(out, ' ') .. ' widest ' .. NOTES)
             fh.write(script)
         for name, front, given in (("chapter", True, ";notes=chapter"),
                                    ("through", True, ";notes=through"),
-                                   ("unsaid", True, ""), ("open", False, ";notes=chapter")):
+                                   ("unsaid", True, ""), ("open", False, ";notes=chapter"),
+                                   ("switched", False, ";notes=chapter")):
             meta = "---\nhas-frontmatter: false\n---\n\n" if front else ""
             done = subprocess.run(["pandoc", "-f", "markdown", "-t", "json", "-o",
                                    os.path.join(folder, "book.json")],
-                                  input=meta + book, capture_output=True, text=True)
+                                  input=meta + (switched if name == "switched" else book),
+                                  capture_output=True, text=True)
             environment = dict(os.environ, OER_MEASURES=measures + given)
             done = subprocess.run(["pandoc", "lua", "numbers.lua"], cwd=folder,
                                   env=environment, capture_output=True, text=True,
@@ -31581,6 +31586,8 @@ print(table.concat(out, ' ') .. ' widest ' .. NOTES)
         ("a book that doesn't open in its front matter starts its notes from 1 again at its "
          "first chapter too, which the class numbers",
          lambda: said["open"] == "5 10 2 4 7 widest 11"),
+        ("in a class with no divisions, a chapter where the numbers are off starting nothing",
+         lambda: said["switched"] == said["chapter"]),
         ("a table inside a table given the outer's last number, the inner's notes counted "
          "among the outer's",
          lambda: said["nested"] == "3 3 widest 3"),

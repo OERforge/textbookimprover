@@ -1248,9 +1248,11 @@ end
 
 -- The commands build-pdf.py writes where a book's part changes
 -- (DIVISIONS), and the part each begins: \appendix is the main matter's,
--- where a chapter is numbered too.
+-- where a chapter is numbered too. A class with no such commands has the
+-- numbers switched where the part changes, to the same end.
 local DIVISION = { ['\\frontmatter'] = 'front', ['\\mainmatter'] = 'main',
-                   ['\\appendix'] = 'main', ['\\backmatter'] = 'back' }
+                   ['\\appendix'] = 'main', ['\\backmatter'] = 'back',
+                   ['\\OERNumbersOff'] = 'back', ['\\OERNumbersOn'] = 'main' }
 
 -- Each note's number as LaTeX gives it, in turn through the book, and from
 -- 1 again at a chapter it numbers where the class starts the notes again

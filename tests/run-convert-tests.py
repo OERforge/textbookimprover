@@ -5448,6 +5448,96 @@ def case_contents_place_and_style(work):
     ]
 
 
+def case_front_and_back_numbers(work):
+    """A numbered book's PDF with no number on a page or a heading of its
+    front and back matter, in a group or not, as the other formats have
+    it, where LaTeX's book class had counted their sections (0.1, 1.1) and
+    its report class their chapters: in each class, the main matter and
+    the appendices numbered as before, an appendix after the back matter
+    too, to the depth the book's own LaTeX sets. A book with no numbers
+    has nothing of it in its LaTeX."""
+    def fail(message):
+        raise AssertionError(message)
+    if shutil.which("lualatex") is None or shutil.which("pdftotext") is None:
+        print("  skip  lualatex or pdftotext not installed; the PDF's numbers aren't checked")
+        return []
+
+    def build(name, document_class, contents, numbering="true", own="", pdf=True):
+        base = work + "-" + name
+        os.makedirs(os.path.join(base, "src", "book"), exist_ok=True)
+        settings = "{format: %s, pdf: {metadata: layout.yaml}}"
+        for path, text in (
+                ("project.yaml", "project:\n  identifier: org.example.numbers\n"
+                 "  title: Principles of Economics\n  language: en\n  numbering: " + numbering
+                 + "\n  contents:\n    - {page: preface, role: front}\n" + contents),
+                ("layout.yaml", f"documentclass: {document_class}\n" + own),
+                ("conversion.yaml", "targets:\n" + ("  pdf: " + settings % "pdf" + "\n" if pdf
+                                                   else "") + "  tex: " + settings % "latex"
+                 + "\n"),
+                *((f"src/book/{n}.md", f"# The {n}\n\nWords.[^1]\n\n## In the {n}\n\nMore."
+                   f"\n\n### Deep in the {n}\n\nStill more.\n\n[^1]: A note.\n")
+                  for n in ("preface", "foreword", "one", "two", "tables", "glossary"))):
+            with open(os.path.join(base, path), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        done = subprocess.run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox",
+                               "--quick", "--quiet"], cwd=base, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL,
+                              env=dict(os.environ, SOURCE_DATE_EPOCH="1764115200"))
+        made = os.path.join(base, "output", "pdf", "org.example.numbers.pdf")
+        words = subprocess.run(["pdftotext", made, "-"], capture_output=True, text=True,
+                               ).stdout if os.path.isfile(made) else ""
+        source = os.path.join(base, "output", "tex", "org.example.numbers.tex")
+        # A page's end marked, its number before it being no heading's.
+        return done, " ".join(words.replace("\f", " | ").split()), (
+            open(source, encoding="utf-8").read() if os.path.isfile(source) else "")
+
+    def headings(words):
+        """What stands before each heading where it's set, its last place,
+        by its words: a number, or the word before it."""
+        found = {}
+        for m in re.finditer(r"(\S+) ((?:The|In the|Deep in the) (?:preface|foreword|one|two|"
+                             r"tables|glossary)|Front Group|Part Two|Back Group|Appendices)\b",
+                             words):
+            found[m.group(2)] = m.group(1)
+        return found
+
+    def numbers(words):
+        return {k: v for k, v in headings(words).items()
+                if re.fullmatch(r"[0-9A-Z](?:\.\d+)*", v)}
+    grouped = ("    - {title: Front Group, role: front, items: [foreword]}\n    - one\n"
+               "    - {title: Part Two, items: [two]}\n")
+    before = "    - {title: Appendices, role: appendix, items: [tables]}\n"
+    back = "    - {title: Back Group, role: back, items: [glossary]}\n"
+    book = build("book", "book", grouped + back + before,
+                 own="header-includes:\n  - \\setcounter{secnumdepth}{1}\n")
+    report = build("report", "report", grouped + before + back)
+    plain = build("plain", "book", grouped, numbering="false", pdf=False)
+    main = {"The one": "1", "In the one": "1.1", "Part Two": "2", "The two": "2.1",
+            "Appendices": "A", "The tables": "A.1"}
+    return [
+        ("each run succeeds",
+         lambda: all(r[0].returncode == 0 for r in (book, report, plain))
+         or fail("\n".join(r[0].stderr[-800:] for r in (book, report, plain)))),
+        ("in the book class, no number in the front and back matter, the rest numbered to the "
+         "depth the book's own LaTeX sets, an appendix after the back matter among them",
+         lambda: len(headings(book[1])) == 20 and numbers(book[1]) == main
+         or fail((headings(book[1]), book[1][:1500]))),
+        ("in the report class, which has no divisions, the same, to the depth of a page's "
+         "own headings",
+         lambda: len(headings(report[1])) == 20 and numbers(report[1]) == dict(
+             main, **{"Deep in the one": "1.1.1", "In the two": "2.1.1",
+                      "Deep in the two": "2.1.1.1", "In the tables": "A.1.1",
+                      "Deep in the tables": "A.1.1.1"})
+         or fail((headings(report[1]), report[1][:1500]))),
+        ("the notes still counted from 1 at each numbered chapter",
+         lambda: all("notes numbered by chapter," in r[2] for r in (book, report))
+         or fail([r[2][:300] for r in (book, report)])),
+        ("nothing of it in the LaTeX of a book with no numbers",
+         lambda: "OERNumbers" in book[2] and plain[2] and "OERNumbers" not in plain[2]
+         or fail(len(plain[2]))),
+    ]
+
+
 def case_generated_in_groups(work):
     """The pages a run writes, inside groups of contents, in the PDF: a
     title page, a verso, and the contents that open a group come before
@@ -22406,6 +22496,7 @@ CASES = [
     ("the PDF's contents after the title page and verso, as the template writes its own",
      case_contents_place_and_style),
     ("the PDF's generated pages inside groups", case_generated_in_groups),
+    ("the PDF's front and back matter without numbers", case_front_and_back_numbers),
     ("an ISBN's hyphens checked against its agency's ranges", case_isbn_hyphens),
     ("a page's author in each target's metadata, its byline shown or not", case_author_byline),
     ("every file a run reads, in the inventory of inputs", case_inputs_traced),
