@@ -1304,9 +1304,10 @@ def project_parts(base):
     that names none has one, the folder src/ holds, which is a book or
     slides as project.kind or its sources say. If project.yaml names no
     parts and src/ holds more than one folder, this function stops the run
-    and prints the parts: lines to add to project.yaml. If project.yaml
-    can't be read, it prints the reason instead (unread_project). A part of
-    kind files travels with the project and is never built."""
+    and prints the parts: lines to add to project.yaml, or to create
+    project.yaml with if the project has none. If project.yaml can't be
+    read, it prints the reason instead (unread_project). A part of kind
+    files travels with the project and is never built."""
     import yaml
     try:
         with open(P(base).project_file(), encoding="utf-8") as fh:
@@ -1342,10 +1343,14 @@ def project_parts(base):
                     else "book"
             named = [line for name in found
                      for line in (f"    {name}:", f"      kind: {looks(name)}")]
+            folders = f"src/ holds {len(found)} folders ({', '.join(found)}), but "
+            todo = (f"{PROJECT_NAME} doesn't list each folder and its kind under parts:. Add "
+                    f"the parts: lines below to the project: block in {PROJECT_NAME}:"
+                    if os.path.exists(P(base).project_file()) else
+                    f"the project has no {PROJECT_NAME} to list each folder and its kind. Create "
+                    f"{PROJECT_NAME} in the project's folder, with these lines:")
             die(projectpaths.lines(
-                f"src/ holds {len(found)} folders ({', '.join(found)}), but {PROJECT_NAME} "
-                "doesn't list each folder and its kind under parts:. Add the parts: lines "
-                f"below to the project: block in {PROJECT_NAME}:", "",
+                folders + todo, "",
                 "project:", "  parts:", *named, "",
                 "TextbookImprover guessed each kind from the folder's name and files. Correct "
                 "any kind that is wrong: book for a book's pages, slides for slide decks, or "

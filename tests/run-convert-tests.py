@@ -8798,6 +8798,8 @@ def case_two_parts(work):
           "  numbering: true\n  contents:\n    - chapter\n")
     write("conversion.yaml", settings)
     unnamed = build()
+    os.remove(os.path.join(work, "project.yaml"))
+    no_settings = build()
     # Five versions of project.yaml that list the same folders but can't be
     # read: an unquoted title with a colon in it, an unclosed brace, two
     # project: blocks (the second with no parts), settings at the top level
@@ -8940,6 +8942,13 @@ def case_two_parts(work):
          and "    slides:\n      kind: slides" in unnamed.stderr
          and "Nothing was converted" in unnamed.stderr
          or fail(str(unnamed.returncode) + unnamed.stderr[-400:])),
+        ("if there is no project.yaml, the message tells the reader to create it with those lines",
+         lambda: no_settings.returncode != 0
+         and "the project has no project.yaml" in no_settings.stderr
+         and "Create project.yaml in the project's folder" in no_settings.stderr
+         and "    slides:\n      kind: slides" in no_settings.stderr
+         and "to the project: block" not in no_settings.stderr
+         or fail(str(no_settings.returncode) + no_settings.stderr[-400:])),
         ("if project.yaml can't be read, the run prints the reason, with the line number of a "
          "YAML error, and doesn't print that project.yaml lists no parts",
          lambda: all(run.returncode != 0 and fault in run.stderr
