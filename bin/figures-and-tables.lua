@@ -3214,6 +3214,30 @@ function Pandoc(doc)
         :format(source_stem(), table.concat(own, ', ')))
     end
   end
+  -- A declared title that holds nothing a reader would see is no title: an
+  -- empty <title>, one of a non-breaking space, a title: with no words
+  -- after it. It's taken out before anything asks for one. Left in, it
+  -- kept the page's H1 from being the title, named the page in <title> by
+  -- the run's own file ("two.filtered"), and, where it was a space, was a
+  -- heading of its own over the page's. A picture, a formula, or raw
+  -- markup is something. Here and not a function of its own, since this
+  -- file has as many locals at its top as Lua allows.
+  do
+    local title = doc.meta.title
+    local kind = pandoc.utils.type(title)
+    local seen = kind ~= 'Inlines' and kind ~= 'Blocks' and kind ~= 'string'
+    if kind == 'Inlines' or kind == 'Blocks' then
+      local function found() seen = true end
+      title:walk({ Image = found, Math = found, RawInline = found, RawBlock = found })
+    end
+    if not seen then
+      local words = pandoc.utils.stringify(title)
+      for _, blank in ipairs({ '\u{A0}', '\u{AD}', '\u{200B}', '\u{2060}', '\u{FEFF}' }) do
+        words = words:gsub(blank, '')
+      end
+      if not words:find('%S') then doc.meta.title = nil end
+    end
+  end
   doc = doc:walk({ Inlines = bare_links })
   if SPACER_LIMIT == 0 and spacers_seen > 0 then
     warn(('%d image(s) narrower than %gin look like spacers; set '

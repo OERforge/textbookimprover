@@ -12238,6 +12238,57 @@ def case_group_heads(work):
     ]
 
 
+def case_wordless_titles(work):
+    """A page whose declared title has no words: an empty <title>, one of a
+    non-breaking space, and a title: with nothing after it. Each comes out
+    as the page with no title does, in HTML and in Markdown: its H1 its
+    title, or, with no H1, its own name, never the intermediate's; and a
+    title that is a formula is one."""
+    os.makedirs(work)
+    page = ('<!DOCTYPE html><html lang="en"><head>{}</head><body>{}'
+            "<p>Words.</p></body></html>\n")
+    texts = {}
+    for name, title in (("none", ""), ("empty", "<title></title>"),
+                        ("space", "<title>&#160;</title>")):
+        texts[name + "-headed.html"] = page.format(title, "<h1>Costs</h1>")
+        texts[name + "-bare.html"] = page.format(title, "")
+    texts["yaml-headed.md"] = '---\ntitle: ""\n---\n\n# Costs\n\nWords.\n'
+    texts["yaml-bare.md"] = "---\ntitle:\n---\n\nWords.\n"
+    texts["formula.md"] = "---\ntitle: $x$\n---\n\n# Costs\n\nWords.\n"
+    for name, text in texts.items():
+        with open(place(work, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    with open(place(work, "conversion.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n  md:\n    format: markdown\n")
+    stems = [name.rsplit(".", 1)[0] for name in texts]
+    run_in(work, "  contents:\n" + "".join(f"    - {stem}\n" for stem in stems))
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def told(stem):
+        """A page's <title>, its H1s' words, and its Markdown's front matter."""
+        text, md = read(work, "html", stem + ".html"), read(work, "md", stem + ".md")
+        front = re.match(r"---\n(.*?)\n---\n", md, re.S)
+        return (re.findall(r"<title>([^<]*)", text),
+                [re.sub(r"<[^>]+>", "", h) for h in re.findall(r"<h1[^>]*>(.*?)</h1>", text, re.S)],
+                re.findall(r"^(?:page)?title:.*", front.group(1) if front else "", re.M))
+    headed = {stem: told(stem) for stem in stems if stem.endswith("-headed")}
+    bare = {stem: told(stem) for stem in stems if stem.endswith("-bare")}
+    return [
+        ("a page whose title has no words in it is titled by its H1, the one heading it shows, "
+         "as a page with no title is",
+         lambda: all(said == (["Costs"], ["Costs"], ["title: Costs"]) for said in headed.values())
+         or fail(repr(headed))),
+        ("and with no H1, by its own name, and not by the intermediate's",
+         lambda: all(said == ([stem], [], [f"pagetitle: {stem}"]) for stem, said in bare.items())
+         or fail(repr(bare))),
+        ("a title that is a formula stays the page's title",
+         lambda: "title: $x$" in told("formula")[2] and len(told("formula")[1]) == 2
+         or fail(repr(told("formula")))),
+    ]
+
+
 # Headings the page gives no id, whose ids Pandoc makes from their words:
 # one over a table with the same id, which a link names, and one inside a
 # div with its own. And headings given an id of the page's: by a section,
@@ -22885,6 +22936,7 @@ CASES = [
     ("videos and sounds in each target", case_players),
     ("raw code in a Markdown source, as written", case_markdown_raw_code),
     ("a note in a link's text, after the link", case_note_in_link),
+    ("a declared title with no words in it", case_wordless_titles),
     ("title rows and bands, split and grouped", case_bands),
     ("the ids of bands, and cells that name their headers", case_band_ids),
     ("a group's own header row, split", case_group_heads),
