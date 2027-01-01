@@ -582,6 +582,68 @@ def case_contents_linked(work):
     ]
 
 
+def case_registered(work):
+    """An EPUB's ISBN and DOI, told by how each is written or by the type
+    the package gives it, are project.yaml's, the one that's the package's
+    own identifier first, and its identifier an XML name as before; the
+    EPUB built again holds them as they were. Another ISBN, and one whose
+    check digit is wrong, are said, and a number of no type that's no
+    ISBN is neither."""
+    import yaml
+    os.makedirs(work)
+
+    def unpacked(name, given):
+        """(project.yaml's project, the report's rows on identifiers) of a
+        book whose package gives these."""
+        epub = os.path.join(work, name + ".epub")
+        small_book(epub, {"one.xhtml": ("One", "<h1>One</h1><p>Words.</p>")},
+                   [("one.xhtml", "One", ())])
+        with zipfile.ZipFile(epub) as old, zipfile.ZipFile(epub + ".new", "w") as new:
+            for one in old.namelist():
+                new.writestr(one, old.read(one).replace(
+                    b'<dc:identifier id="id">small-book</dc:identifier>', given.encode()))
+        os.replace(epub + ".new", epub)
+        out = os.path.join(work, name)
+        tool("unpack-epub.py", epub, "-o", out)
+        with open(P(out).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
+            rows = [(r["Check"], r["Detail"]) for r in csv.DictReader(fh)
+                    if r["Where"] == "identifiers"]
+        return yaml.safe_load(read(P(out).project_file()))["project"], rows
+    one, said = unpacked("one", '<dc:identifier id="id">urn:isbn:9781234567897</dc:identifier>'
+                         "<dc:identifier>https://doi.org/10.5281/zenodo.1234567</dc:identifier>")
+    out = os.path.join(work, "one")
+    with open(P(out).config_file(), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  epub:\n    format: epub3\n")
+    built, opf = tool("convert.py", "-d", out, "--quick"), ""
+    for path in glob.glob(os.path.join(P(out).target_dir("epub"), "*.epub")):
+        with zipfile.ZipFile(path) as z:
+            opf = next(z.read(n).decode() for n in z.namelist() if n.endswith(".opf"))
+    several = unpacked("several", (
+        '<dc:identifier xmlns:opf="http://www.idpf.org/2007/opf" opf:scheme="ISBN">0-306-40615-2'
+        '</dc:identifier><dc:identifier id="n">9781234567898</dc:identifier><meta refines="#n" '
+        'property="identifier-type" scheme="onix:codelist5">15</meta><dc:identifier id="id">'
+        "978-1-2345678-9-7</dc:identifier>"))
+    neither = unpacked("neither", '<dc:identifier id="id">9781234567898</dc:identifier>')
+    return [
+        ("the ISBN and the DOI are the project's", lambda: one["isbn"] == {"epub": "9781234567897"}
+         and one["doi"] == "10.5281/zenodo.1234567" and one["identifier"] == "isbn-9781234567897"
+         and said == [] or print(one, said)),
+        ("and the EPUB built again has the ISBN as the publisher's has it, typed",
+         lambda: built.returncode == 0 and re.search(
+             r'<dc:identifier id="(epub-id-\d)">urn:isbn:9781234567897</dc:identifier>\s*<meta '
+             r'refines="#\1" property="identifier-type" scheme="onix:codelist5">15</meta>', opf)
+         or print(built.stderr[-600:], opf[:1500])),
+        ("the package's own identifier is the ISBN of several, wherever its hyphens are; another is "
+         "said, and so is one that isn't what the package says it is",
+         lambda: several[0]["isbn"] == {"epub": "9781234567897"}
+         and [check for check, _detail in several[1]] == ["more-than-one-isbn", "not-what-it-says"]
+         and "9781234567897, 9780306406157" in several[1][0][1]
+         and "9781234567898" in several[1][1][1] or print(several)),
+        ("13 digits that are no ISBN, of no type, aren't taken for one",
+         lambda: "isbn" not in neither[0] and neither[1] == [] or print(neither)),
+    ]
+
+
 def small_book(path, pages, entries, pictures=()):
     """An EPUB of pages, {file: (title, body)} in the order they're read,
     whose navigation has entries, [(file, title, entries under it)], with
@@ -3128,6 +3190,7 @@ CASES = [
     ("pages the navigation doesn't name", case_unnamed_pages),
     ("entries of the navigation that name a place inside a page", case_places_inside),
     ("links to pages the EPUB doesn't hold", case_contents_linked),
+    ("an EPUB's ISBN and DOI", case_registered),
     ("notes, title pages, and the rest an EPUB's types mark", case_typed_elements),
     ("a page's title, once", case_titles_once),
     ("an older EPUB's encodings and names, and a locked one", case_older_epubs),

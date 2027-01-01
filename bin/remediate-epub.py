@@ -69,6 +69,7 @@ sys.path.insert(0, os.path.join(BIN, "..", "lib"))
 try:
     import filekinds
     import frontend
+    import isbnranges
     import limits
     import projectpaths
     import tiversion
@@ -688,6 +689,9 @@ def main():
     # What this reads itself, a run's reports and the pages it read, is made
     # of the book's words, so it's held to what a run's programs are.
     limits.Limits.given().apply(count_processes=False)
+    # A book's ISBN isn't a reason to ask its agency's site where the hyphens
+    # go: nothing this does is to reach the network.
+    os.environ.setdefault(isbnranges.VARIABLE, "off")
     if args.front_end:
         if args.epub:
             parser.error("--front-end takes the EPUB on standard input, not as an argument")

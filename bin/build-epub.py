@@ -239,9 +239,10 @@ def book_metadata(project, resolved, found, paths, edition=None):
     others = [(scheme, value) for scheme, value in (
         ("DOI", project.get("doi")), ("ISBN-13", isbn))
         if str(value or "").strip()]
-    # An ISBN as its 13 digits, as ONIX has it, the setting's hyphens
-    # being for a reader (the colophon).
-    others = [(scheme, identifiers.isbn(value) if scheme == "ISBN-13" else value)
+    # An ISBN as the URN of its 13 digits, as a PDF has it: EPUB 3.3 asks for
+    # an address or a URN, and Calibre takes bare digits for no ISBN. The
+    # setting's hyphens are for a reader (the colophon).
+    others = [(scheme, "urn:isbn:" + identifiers.isbn(value) if scheme == "ISBN-13" else value)
               for scheme, value in others]
     if others:
         meta["identifier"] = {"t": "MetaList", "c": [meta_string(identifier)] + [

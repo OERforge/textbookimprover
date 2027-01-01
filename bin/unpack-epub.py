@@ -254,6 +254,18 @@ def main():
 
     meta = dict(package.metadata)
     meta["people"] = sort_people(package.people, notes)
+    # The numbers an agency gave the book, which an EPUB built again carries
+    # as they are; the identifier is the run's own, and an XML name.
+    meta.update(package.registered)
+    for kind, name in (("isbn", "ISBN"), ("doi", "DOI")):
+        if len(meta[kind]) > 1:
+            notes.append(("identifiers", "more-than-one-" + kind,
+                          f"the package gives {', '.join(meta[kind])}; the first is the book's "
+                          f"{name} in project.yaml"))
+    for value in package.misnumbered:
+        notes.append(("identifiers", "not-what-it-says", f"{value[:200]} isn't an ISBN or a DOI, which "
+                      "the package says it is (its form, or its check digit, is wrong), so it isn't "
+                      "in project.yaml"))
     title = (meta["title"] or [os.path.basename(out)])[0]
     placed.write_project(project_yaml("unpack-epub.py from "
                                       + os.path.basename(args.epub), meta, tree,

@@ -1722,6 +1722,18 @@ def case_by_hand(work):
     yield ("rebuilt, in the same project, its cover the cover",
            lambda: again.returncode == 0 and 'image: "src/book/a.png"' in settings
            and "EPUB/text/cover.xhtml" in members(out) or fail(again.stdout + again.stderr))
+    cached = os.path.join(work, "cache")
+    alone = {name: value for name, value in os.environ.items()
+             if name != "TEXTBOOKIMPROVER_ISBN_RANGES"}
+    with_isbn = epub(os.path.join(work, "With ISBN.epub"), {"a.xhtml": page("<h1>A</h1>")}, metadata=(
+        "    <dc:identifier>urn:isbn:9780306406157</dc:identifier>\n"))
+    took = quiet([sys.executable, PROGRAM, with_isbn, "--form", "rebuilt", "-o", out, "--projects",
+                  os.path.join(work, "projects")], env=dict(alone, XDG_CACHE_HOME=cached))
+    yield ("a book with an ISBN has it still, and its agency's site isn't asked where its hyphens go",
+           lambda: took.returncode == 0 and b">urn:isbn:9780306406157</dc:identifier>"
+           in members(out)["EPUB/content.opf"] and not os.path.exists(
+               os.path.join(cached, "textbookimprover", "isbn")) and "hyphenate" not in took.stdout
+           or fail(took.stdout + took.stderr))
     numbered = epub(os.path.join(work, "Numbered.epub"), {
         "0001.xhtml": page('<p><img src="a.png"/></p>'), "0010.xhtml": page("<h1>Ten</h1>")},
         files={"a.png": GRAY}, properties={"a.png": "cover-image"})

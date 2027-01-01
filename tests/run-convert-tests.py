@@ -4322,7 +4322,7 @@ def case_colophon(work):
     naming TextbookImprover's version and commit, Pandoc's, and the day of
     SOURCE_DATE_EPOCH as ISO 8601 writes it, an ISBN hyphenated as its
     setting is; in the EPUB its own back matter, typed colophon with its
-    DPUB-ARIA role, saying the same, the ISBN its 13 digits in the
+    DPUB-ARIA role, saying the same, the ISBN a URN's digits in the
     package; in the Word target a file of its own; none in an HTML or
     an EPUB target whose colophon is off; in the PDF the same, and the
     TeX Live LaTeX ran from and the faces it set the pages in, named as
@@ -4428,8 +4428,8 @@ def case_colophon(work):
          and re.search(r'<section id="page-colophon"[^>]*epub:type="colophon"'
                        r'[^>]*role="doc-colophon"', chapter)
          and credits in flat(chapter) and made in flat(chapter) or fail(flat(chapter)[-900:])),
-        ("the ISBN its 13 digits in the EPUB's package, as ONIX has it",
-         lambda: ">9780306406157</dc:identifier>" in opf or fail(opf[:2000])),
+        ("the ISBN a URN's 13 digits in the EPUB's package",
+         lambda: ">urn:isbn:9780306406157</dc:identifier>" in opf or fail(opf[:2000])),
         ("the Word target's a file of its own, saying the same",
          lambda: os.path.isfile(os.path.join(work, "output", "word", "one.docx"))
          and credits in word_text

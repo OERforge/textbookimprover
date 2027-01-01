@@ -48,7 +48,7 @@ The table shows where each project setting is written in each book-level output.
 | `language` | `dc:language`, and each file's `lang` | the document's language | `language` |
 | `description` | `dc:description` | — | `description`, with the package's version after it |
 | `doi` | `dc:identifier`, ONIX type 06 | `prism:doi` | `identifier`, catalog DOI |
-| `isbn.epub` | `dc:identifier`, ONIX type 15, as 13 digits | — | — |
+| `isbn.epub` | `dc:identifier`, ONIX type 15, as `urn:isbn:` and its 13 digits | — | — |
 | `isbn.pdf` | — | `dc:identifier`, as `urn:isbn:` | — |
 | `series` | `belongs-to-collection`, a series, with `group-position` | — | a relation, `ispartof`, "name, position" |
 | `url` | — | `prism:url` | `identifier`, catalog URI |

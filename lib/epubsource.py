@@ -48,6 +48,7 @@ from urllib.parse import quote, unquote
 
 import bags
 import filekinds
+import identifiers
 import projectpaths
 import xmltext
 from addresses import urldefrag
@@ -129,6 +130,56 @@ def people(meta):
     return found
 
 
+# What an identifier's type is called: by an EPUB 2's opf:scheme, or by an
+# EPUB 3's refinement, in words or as ONIX's code list 5 has it.
+_IDENTIFIER_TYPES = {"doi": "doi", "06": "doi", "isbn": "isbn", "isbn-13": "isbn", "isbn13": "isbn",
+                     "isbn-10": "isbn", "isbn10": "isbn", "15": "isbn", "02": "isbn"}
+
+
+def registered(meta, unique=None):
+    """({"isbn": [each of the package's ISBNs, as its 13 digits], "doi":
+    [each DOI, bare]}, [each identifier that says it's one and isn't]): the
+    package's own identifier (the one whose id is unique) first. One is told
+    by how it's written (urn:isbn:, doi:, a DOI's address, 13 digits that
+    are an ISBN's) or by the type the package gives it. Anyone may have
+    written it, so each is checked as a setting's is (lib/identifiers.py),
+    and an ISBN's hyphens, which needn't be where its agency puts them, are
+    taken out."""
+    types = {}
+    for item in meta.findall("opf:meta", NS):
+        target = item.get("refines") or ""
+        if target.startswith("#") and item.get("property") == "identifier-type":
+            types.setdefault(target[1:], (item.text or "").strip().lower())
+    given = sorted(meta.findall("dc:identifier", NS),
+                   key=lambda one: unique is None or one.get("id") != unique)
+    found, wrong = {"isbn": [], "doi": []}, []
+    for one in given:
+        value = "".join((one.text or "").split())
+        said = (one.get("{%s}scheme" % NS["opf"]) or types.get(one.get("id") or "") or "")
+        kind = _IDENTIFIER_TYPES.get(said.strip().lower())
+        bare = re.sub(r"^urn:(?=(?:isbn|doi):)", "", value, flags=re.I)
+        prefix = re.match(r"isbn(?:-1[03])?(?::|(?=[\dX-]+$))", bare, re.I)
+        if prefix:
+            kind, bare = "isbn", bare[prefix.end():]
+        elif identifiers.DOI_RE.match(bare):
+            kind = "doi"
+        try:
+            if kind == "doi":
+                taken = identifiers.doi(bare)
+            elif kind == "isbn" or re.fullmatch(r"97[89][\d-]{10,14}", bare):
+                taken = identifiers.isbn(bare.replace("-", ""))
+            else:
+                continue
+        except ValueError:
+            if kind:
+                wrong.append(value)
+            continue
+        kind = kind or "isbn"
+        if taken not in found[kind]:
+            found[kind].append(taken)
+    return found, wrong
+
+
 class Package:
     """What the package document says: metadata, manifest, spine, and
     where the navigation is. Paths are as the archive names them."""
@@ -162,6 +213,7 @@ class Package:
                          ("title", "language", "creator", "identifier",
                           "publisher", "description", "rights", "date")}
         self.people = people(meta)
+        self.registered, self.misnumbered = registered(meta, opf.get("unique-identifier"))
 
         self.manifest = {}                 # id -> (archive path, type, props)
         for item in manifest:

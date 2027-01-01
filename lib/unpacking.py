@@ -1359,7 +1359,7 @@ def sort_people(found, notes):
 
 def project_yaml(source, meta, tree, flagged, unnamed, title):
     """project.yaml's text. meta holds lists under title, language,
-    identifier, publisher, description, and rights, whose first Creative
+    identifier, isbn (the EPUB's), doi, publisher, description, and rights, whose first Creative
     Commons deed's address is the license's (lib/licenses.py); the
     authors' names under creator; or, in place of creator, people: the
     settings sort_people gives."""
@@ -1367,7 +1367,9 @@ def project_yaml(source, meta, tree, flagged, unnamed, title):
              "  identifier: " + xml_name((meta.get("identifier") or [title])[0]),
              "  title: " + yaml_string(title),
              "  language: " + yaml_string((meta.get("language") or ["en"])[0])]
-    for key in ("description", "publisher"):
+    if meta.get("isbn"):
+        lines += ["  isbn:", "    epub: " + yaml_string(meta["isbn"][0])]
+    for key in ("doi", "description", "publisher"):
         if meta.get(key):
             lines.append(f"  {key}: " + yaml_string(meta[key][0]))
     spdx = next((s for s in map(licenses.from_address, meta.get("rights") or []) if s), None)

@@ -1120,7 +1120,7 @@ def case_identified(work):
     """The book's subtitle, identifiers, series, and keywords as the EPUB
     records them: a second title typed subtitle, on the title page a
     paragraph and not a second h1; the book's own identifier the package's
-    unique one, then the DOI bare and the EPUB's ISBN as its 13 digits,
+    unique one, then the DOI bare and the EPUB's ISBN as a URN's 13 digits,
     each typed by its ONIX code; the series with its position; each
     keyword a subject; the rights; and a mistyped ISBN stopping the
     build."""
@@ -1148,7 +1148,7 @@ def case_identified(work):
          and re.search(r'<dc:identifier id="epub-id-2">10\.5281/zenodo\.1234567</dc:identifier>'
                        r'\s*<meta refines="#epub-id-2" property="identifier-type" '
                        r'scheme="onix:codelist5">06</meta>', out.opf)
-         and re.search(r'<dc:identifier id="epub-id-3">9781234567897</dc:identifier>\s*'
+         and re.search(r'<dc:identifier id="epub-id-3">urn:isbn:9781234567897</dc:identifier>\s*'
                        r'<meta refines="#epub-id-3" property="identifier-type" '
                        r'scheme="onix:codelist5">15</meta>', out.opf)
          and "9780306406157" not in out.opf or raised(out.opf[:3000])),
