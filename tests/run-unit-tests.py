@@ -26274,6 +26274,86 @@ def check_pages_depth_bounded():
     ]
 
 
+def check_joined_pages():
+    """contents' continues: which page each goes on with, one with none
+    before it and one that isn't yes or no said, and an entry of a page
+    that's joined already passed over; and the join itself
+    (lib/joinpages.py), a piece's id that its page has already given
+    another name, and every link of the book to a piece, whole, by a
+    place in it, from its own page, and in raw HTML, led to where it is
+    now, with nothing else of the book touched."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import bookcontents
+    import joinpages
+    joined, problems = bookcontents.joined_pages([
+        {"page": "x", "continues": True}, {"generate": "toc"}, {"page": "y", "continues": True},
+        {"title": "G", "items": ["a", {"page": "b.html", "continues": True},
+                                 {"page": "c", "continues": True}]},
+        {"page": "d", "continues": True}, {"page": "e", "continues": "so"}, {"page": "f"}])
+    said = []
+    tree = bookcontents.walk_contents(
+        ["a", {"page": "b", "continues": True}, {"page": "c", "continues": True}], {"a", "c"},
+        set(), said)
+
+    def text(words):
+        return {"t": "Str", "c": words}
+
+    def link(to):
+        return {"t": "Link", "c": [["", [], []], [text("to")], [to, ""]]}
+
+    def para(*inlines, ident=""):
+        return {"t": "Div", "c": [[ident, [], []], [{"t": "Para", "c": list(inlines)}]]}
+    folder, suffix = scratch("joined-"), ".filtered.json"
+    pages = {
+        "a": [para(link("#p"), link("b.html#p"), link("b.html"), ident="p")],
+        "b": [para(link("#p"), link("a.html#p"), link("c.html#q"), link("a.html"), ident="p")],
+        "c": [para(link("b.html#p"), link("#q"), ident="q")],
+        "d": [para(link("b.html#p"), link("c.html"), link("c.html#q"), link("a.html#p"),
+                   link("https://example.org/b.html"), {"t": "RawInline", "c": [
+                       "html", "<a href='b.html#p'>x</a> b.html"]})],
+        "e": [para(link("a.html"))]}
+    paths = []
+    for name, blocks in pages.items():
+        paths.append(os.path.join(folder, name + suffix))
+        meta = {"title-heading": {"t": "MetaInlines", "c": [text("Own")]},
+                "title-id": {"t": "MetaString", "c": "own"}} if name == "c" else {}
+        with open(paths[-1], "w", encoding="utf-8") as fh:
+            json.dump({"pandoc-api-version": [1, 23], "meta": meta, "blocks": blocks}, fh)
+    with open(paths[4], encoding="utf-8") as fh:
+        before = fh.read()
+    left = joinpages.join(paths, [("b", "a"), ("c", "a"), ("gone", "a")], suffix)
+
+    def blocks_of(name):
+        with open(os.path.join(folder, name + suffix), encoding="utf-8") as fh:
+            return json.load(fh)["blocks"]
+
+    def links(blocks):
+        return re.findall(r'\["([^"]*)", ""\]', json.dumps(blocks))
+    return [
+        ("each goes on with the page before it, in a group and out of it, and one that has none, "
+         "or isn't yes or no, is one of its own and said",
+         lambda: joined == [("b", "a"), ("c", "a"), ("d", "a")] and len(problems) == 3
+         and problems[0].startswith("x says") and problems[1].startswith("y says")
+         and problems[2].startswith("continues on e")),
+        ("one that's in its page already is no page that's missing, and one that isn't is a page",
+         lambda: [entry[1] for entry in tree] == ["a", "c"] and said == []),
+        ("the pieces are the end of their page, whose files go, one's own H1 a heading there",
+         lambda: [os.path.basename(path) for path in left] == [n + suffix for n in "ade"]
+         and sorted(os.listdir(folder)) == [n + suffix for n in "ade"]
+         and [(b["t"], b["c"][0][0] if b["t"] == "Div" else b["c"][1][0]) for b in blocks_of("a")]
+         == [("Div", "p"), ("Div", "b"), ("Div", "b--p"), ("Div", "c"), ("Header", "own"),
+             ("Div", "q")]),
+        ("a link to a piece, in its page or out of it, leads to where that is",
+         lambda: links(blocks_of("a")) == ["#p", "#b--p", "#b", "#b--p", "#p", "#q", "a.html",
+                                           "#b--p", "#q"]
+         and links(blocks_of("d")) == ["a.html#b--p", "a.html#c", "a.html#q", "a.html#p",
+                                       "https://example.org/b.html"]
+         and "<a href='a.html#b--p'>x</a> b.html" in json.dumps(blocks_of("d"))),
+        ("and a page with none isn't written again", lambda: open(
+            paths[4], encoding="utf-8").read() == before),
+    ]
+
+
 def check_contents_depth_bounded():
     """The contents an unpacker writes held to unpacking.CONTENTS_DEPTH,
     and read without calling itself at each level, where each reader did
@@ -44372,6 +44452,7 @@ GROUPS = [
      check_sandbox_proc),
     ("lib/people.py, the people and organizations a book's settings name", check_people),
     ("lib/identifiers.py, a book's DOI, ISBNs, and address", check_book_identifiers),
+    ("lib/joinpages.py, a page that goes on with the one before it", check_joined_pages),
     ("lib/isbnranges.py, an unhyphenated ISBN's hyphenated form, for the author",
      check_isbn_hints),
     ("lib/isbnranges.py, an ISBN's hyphens by its agency's ranges", check_isbn_ranges),

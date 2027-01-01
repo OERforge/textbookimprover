@@ -77,7 +77,7 @@ from bookcontents import (  # noqa: E402
     guess_contents, walk_contents, flatten_pages, flatten_decks, contents_from_tree,
     is_generated, generated_kinds,
     leave_out, generated_entries, audience_problems, page_audiences, hidden_from_learners,
-    edition_of, audience_words, declared_pages,
+    edition_of, audience_words, declared_pages, joined_pages,
     expand_split_sources, page_title, page_provenance, page_role,
     typed_by_title, TITLE_RE, META_RE,
     stem_title, slugify, clean_title, number_tree, numbered_title, opener_types,
@@ -1933,7 +1933,8 @@ def main():
     if edition and config.get("contents"):
         every = walk_contents(
             expand_split_sources(config["contents"], stems, TITLES, PARTS, ROLES),
-            available | declared_pages(config["contents"]), set(), [])
+            available | declared_pages(config["contents"]) - {
+                page for page, _whole in joined_pages(config["contents"])[0]}, set(), [])
         available |= set(flatten_pages(edition_of(every, edition.audience)[1]))
     find_deck = packagedecks.lookup(DECKS) if DECKS else None
     if config.get("contents") and not DECKS and deck_entries(config["contents"]):

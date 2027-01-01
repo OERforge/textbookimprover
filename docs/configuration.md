@@ -288,6 +288,8 @@ A title is the words you write, and a page's name the word, in quotes or not, he
 
 A page `contents` names that isn't among the part's pages is named in a warning and left out. Contents that name none of the part's pages stop the run before any target is built, since every target would hold no page of the book and its cartridge none; the message names the pages there are. A second book part with no `contents` of its own takes the project's ([Parts](layout.md#parts)), and so stops in the same way when its pages have other names.
 
+A page entry with `continues: true` is the rest of the page the entry before it names, a chapter a program cut into several files: every target has the two as one page, under that one's name and title, and the book's links to the piece lead to where its words are now. Several in a row continue one page. Each file is still a source of its own, so the sidecars' rows and the reports name the one a table or an image is in, and a `source` target gives each back. `unpack-epub.py` writes it for the chapters Calibre cut ([EPUB input](epub-input.md)).
+
 An entry `deck: <part>/<deck>` places a deck of a part of slides, which only a package holding that part's decks reads; the book's own targets pass over it ([Decks beside the book](packaging.md#decks-beside-the-book)).
 
 A group is a container only. In Common Cartridge an item pointing at a page should be a leaf, so a unit with its own introduction lists that page as its first child rather than pointing at it directly. Three levels of nesting are supported; deeper is accepted with a warning, since LMS support for deep hierarchies is uneven.

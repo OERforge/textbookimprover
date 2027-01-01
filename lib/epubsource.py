@@ -558,6 +558,44 @@ def places_inside(markup):
     return found
 
 
+def headings_of(markup):
+    """(the level of a page's first heading, whether it opens the page, no
+    word being before it, whether any of them is an h1), the first None in
+    a page with none."""
+    first, opens, top, words = None, False, False, 0
+    last = None if "<body" in markup.lower() else 0
+    for start, end, name in tags(markup):
+        if last is None:
+            last = end if name == "body" else None
+            continue
+        words += len(markup[last:start].split())
+        last = end
+        if name in _HEADINGS:
+            if first is None:
+                first, opens = int(name[1]), not words
+            top = top or name == "h1"
+    return first, opens, top
+
+
+# What Calibre calls the files it cuts one into: the file's name, and the
+# piece's number.
+_CUT = re.compile(r"(.+_split_)(\d+)\Z")
+
+
+def cut_from(piece, before, headings):
+    """Whether the page piece is the rest of a chapter in a file Calibre
+    cut, the last of it being the page before: its name is the next
+    number's, and it begins in the middle of what that one's about, with no
+    h1 in it nor a heading at its start as high as that one's first.
+    headings is {page: headings_of it}."""
+    ours, theirs = _CUT.match(piece), _CUT.match(before)
+    if not ours or not theirs or ours[1] != theirs[1] or int(ours[2]) != int(theirs[2]) + 1:
+        return False
+    level, opens, top = headings[piece]
+    above = headings[before][0]
+    return not top and not (opens and (above is None or level <= above))
+
+
 def shows_only(markup, path, picture):
     """Whether a page, path, shows a picture of the package and nothing
     else: no other picture, and no word but the names of its drawing."""

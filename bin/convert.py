@@ -45,6 +45,7 @@ THE RUN
   2.   check every media reference resolves       (the gate)
   3.   render header and footer fragments         (per target)
   4.   filter the .json -> .filtered.json         (once per filter stage)
+  4.4  join a page that goes on with another      (once per filter stage)
   4.5  cut sources into pages, when asked         (once per filter stage)
   4.7  render .filtered.json -> .html             (per html target)
   5.   write the reports                          (once per book)
@@ -136,8 +137,10 @@ try:
     import playwrightenv
     import presets
     import oerconfig
+    import joinpages
     from bookcontents import (guess_contents, walk_contents, number_tree,
                               is_generated, toc_blocks, stem_title, declared_titles, declared_pages,
+                              joined_pages,
                               expand_split_sources, contents_from_tree, opener_types,
                               flatten_pages, leave_out, passage_problems, edition_of,
                               edition_notes, edition_link_note, links_to, passage_wants,
@@ -7155,7 +7158,7 @@ def filter_env(target, base, paths, env, reads=None):
     return out
 
 
-def filter_pages(base, stems, target, env, raw=None, variants=None, pages_dir=None):
+def filter_pages(base, stems, target, env, raw=None, variants=None, pages_dir=None, joined=()):
     """Two Pandoc runs per page rather than one. The filter writes its
     result back out as JSON -- <page>.filtered.json -- and the HTML writer
     reads that. The extra run costs a fraction of a second per page and
@@ -7169,11 +7172,19 @@ def filter_pages(base, stems, target, env, raw=None, variants=None, pages_dir=No
     whose filter is told the file's own name (SOURCE_FILE_STEM) and where
     the page's reading is (PAGE_SOURCE), for the rows a remediated copy is
     written from and the variant's own sidecar keys. pages_dir: where the
-    filtered pages go, the target's own unless given."""
+    filtered pages go, the target's own unless given. joined: [(page, the
+    page it goes on with)], each filtered after the one it follows, and
+    told the headings open where that one ends."""
     pages_dir = pages_dir or target.pages_dir
     os.makedirs(pages_dir, exist_ok=True)
-    written = []
-    for stem in stems:
+    written = {}
+    follows, last = {}, {}
+    for page, whole in joined:
+        follows[page], last[whole] = last.get(whole, whole), page
+
+    def headings(stem):
+        return os.path.join(pages_dir, stem + ".headings")
+    for stem in [s for s in stems if s not in follows] + [s for s in follows if s in stems]:
         # Pieces this source was cut into by an earlier run are this run's
         # to replace: the separator marks them as generated from it.
         for old in glob.glob(os.path.join(pages_dir, stem + "--*")):
@@ -7185,12 +7196,18 @@ def filter_pages(base, stems, target, env, raw=None, variants=None, pages_dir=No
         if stem in (variants or {}):
             page_env = dict(env, SOURCE_FILE_STEM=variants[stem],
                             PAGE_SOURCE=P(base).raw(stem))
+        if stem in follows or stem in last:
+            page_env = dict(page_env, HEADINGS_AFTER=headings(stem),
+                            HEADINGS_BEFORE=headings(follows[stem]) if stem in follows else "")
         run([*pandocrun.PANDOC, "-f", "json", "-t", "json", source, "-o", out,
              "--lua-filter=" + FIGURE_FILTER,
              "--lua-filter=" + MATH_FILTER,
              "--lua-filter=" + TITLE_FILTER], env=page_env, cwd=P(base).run_dir())
-        written.append(out)
-    return written
+        written[stem] = out
+    for stem in {*follows, *last}:
+        if os.path.exists(headings(stem)):
+            os.remove(headings(stem))
+    return [written[stem] for stem in stems]
 
 
 def active_pages(pages, base):
@@ -12758,9 +12775,15 @@ def main():
                 die(f"Target {target.name} writes its pages beside the "
                     "sources, which would overwrite the .html sources. Give "
                     "it an output_dir of its own.")
+        # A chapter a program cut into files, each but the first said to go
+        # on with the page before it (contents' continues).
+        joined, problems = joined_pages(project.get("contents"))
+        for problem in [] if DECK_RUN else problems:
+            say(f"WARNING: {problem}.")
         # For html-source.lua, here and where a page's variant is read.
-        env["BOOK_PAGES"] = str(len(declared_pages(project.get("contents")))
-                                or len(stems) + len(hand) + len(web))
+        env["BOOK_PAGES"] = str(
+            len(declared_pages(project.get("contents")) - {page for page, _whole in joined})
+            or len(stems) + len(hand) + len(web))
         html_stems = read_html_to_json(base, web, env, work)
         stems += html_stems
 
@@ -12866,6 +12889,12 @@ def main():
             fh.write("<style>\n" + css.read() + "</style>\n")
         pages_by_dir = {}
         source_variants = []
+        joined = [] if DECK_RUN else [pair for pair in joined if {*pair} <= {*stems}]
+        if joined:
+            say(f"{len(joined)} page(s) made the end of the page each goes on with, as contents "
+                "has it (continues): " + ", ".join(
+                    f"{page} ({whole})" for page, whole in joined[:5])
+                + (f", and {len(joined) - 5} more" if len(joined) > 5 else ""))
         for target in targets:
             if target.pages_dir in pages_by_dir:
                 continue
@@ -12880,7 +12909,8 @@ def main():
             variant_languages(base, target, raw, project)
             variant_stems = [s for s in raw if s not in stems]
             pages = filter_pages(base, stems + variant_stems, target, fenv,
-                                 raw, {s: variant_key(target.variants[s]) for s in raw})
+                                 raw, {s: variant_key(target.variants[s]) for s in raw},
+                                 joined=joined)
             active_pages(pages, base)
             if not DECK_RUN and any(t.format == "source" and not t.current
                                     and t.pages_dir == target.pages_dir for t in targets):
@@ -12888,6 +12918,7 @@ def main():
                                                          fenv, work, env)
             if target["links.rewrite_publisher"]:
                 rewrite_publisher_links(pages)
+            pages = joinpages.join(pages, joined, INTERMEDIATE)
             pages_by_dir[target.pages_dir] = split_pages(
                 target, pages, paths, reports,
                 splitting=any(int(t["pages.split_level"]) > 0 for t in targets))

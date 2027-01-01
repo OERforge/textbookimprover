@@ -3831,6 +3831,17 @@ local function close_heading_gaps(doc)
   end
   local titled = doc.meta['title-heading'] ~= nil or doc.meta.title ~= nil
   local open = {}              -- { the source's level, the level now }
+  -- A page that goes on with another (contents' continues) is under the
+  -- headings open where that one ends, which its own filter wrote to a
+  -- file: HEADINGS_BEFORE names the last page's, HEADINGS_AFTER this one's.
+  local before = os.getenv('HEADINGS_BEFORE') or ''
+  local handle = before ~= '' and io.open(before, 'r')
+  if handle then
+    for source, now in handle:read('a'):gmatch('(%d+) (%d+)\n') do
+      open[#open + 1] = { tonumber(source), tonumber(now) }
+    end
+    handle:close()
+  end
   local moved, example = 0, nil
   doc = doc:walk({
     traverse = 'topdown',
@@ -3853,6 +3864,14 @@ local function close_heading_gaps(doc)
       return heading
     end,
   })
+  local after = os.getenv('HEADINGS_AFTER') or ''
+  handle = after ~= '' and io.open(after, 'w')
+  if handle then
+    for _, one in ipairs(open) do
+      handle:write(('%d %d\n'):format(one[1], one[2]))
+    end
+    handle:close()
+  end
   local found = os.getenv('HEADINGS_MOVED')
   if moved > 0 and found and found ~= '' then
     local handle = io.open(found, 'a')

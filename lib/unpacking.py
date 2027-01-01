@@ -1264,6 +1264,29 @@ def place_unnamed(tree, order, named):
     return [node["page"] for run in runs.values() for node in run]
 
 
+def going_on(tree, goes_on):
+    """Each page of the tree that the navigation didn't name (place_unnamed)
+    and that goes_on(page, the page before it) says is the rest of it marked
+    as one that continues it, where that one is named, or is such a page
+    itself. Returns [(page, the page before it)]."""
+    marked, before = [], None       # the page before: (its name, whether it's in a chapter)
+    waiting = list(reversed(tree))
+    while waiting:
+        node = waiting.pop()
+        page = node.get("page")
+        if page is not None:
+            rest = node.get("title") is None and bool(
+                before and before[1] and goes_on(page, before[0]))
+            if rest:
+                node["continues"] = True
+                marked.append((page, before[0]))
+            before = page, rest or node.get("title") is not None
+        elif node.get("generate"):
+            before = None
+        waiting += reversed(node["items"])
+    return marked
+
+
 def generated_contents(tree, name, title=None):
     """The entry of the tree that's the page called name made one that a run
     writes, the book's contents: with the title the navigation gives it, else
@@ -1319,6 +1342,8 @@ def write_contents(nodes, lines, indent, flagged, top=True):
             # One the navigation didn't name has no title (place_unnamed).
             if node.get("title") is not None:
                 lines.append(f"{pad}  title: {yaml_string(node['title'])}")
+            if node.get("continues"):
+                lines.append(f"{pad}  continues: true")
             lines += extra
 
 

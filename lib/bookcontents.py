@@ -449,6 +449,39 @@ def declared_pages(nodes):
     return found
 
 
+def joined_pages(nodes):
+    """([(page, the page it's joined to)], problems) of contents' entries
+    that say continues: true, a page that goes on with the one the entry
+    before it names, or that one goes on with (lib/joinpages.py): a chapter
+    a program cut into several files."""
+    joined, problems = [], []
+    whole = None                # the last page that isn't one's going on
+    waiting = list(reversed(nodes or []))
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, str):
+            node = {"page": node}
+        if not isinstance(node, dict):
+            continue
+        if isinstance(node.get("items"), list):
+            waiting += reversed(node["items"])
+            continue
+        page = str(node.get("page") or "").strip().removesuffix(".html")
+        goes_on = node.get("continues", False)
+        if goes_on not in (True, False):
+            problems.append(f"continues on {page or 'an entry'} is true or false, not {goes_on!r}")
+            goes_on = False
+        if goes_on and not (page and whole):
+            problems.append(f"{page or 'an entry with no page'} says it continues a page, and no "
+                            "page is before it, so it's one of its own")
+            goes_on = False
+        if goes_on:
+            joined.append((page, whole))
+        else:
+            whole = page or None
+    return joined, problems
+
+
 def expand_split_sources(contents, stems, titles=None, parts=None,
                          roles=None):
     """A declared page that the split cut into pieces stands for them:
@@ -861,6 +894,9 @@ def walk_contents(nodes, available, used, problems, depth=0,
             stem = stem[:-5]           # a config may name the file, not the stem
         if not stem:
             problems.append("contents entry has no page name")
+            continue
+        if node.get("continues") is True and stem not in available:
+            used.add(stem)          # in the page before it (lib/joinpages.py)
             continue
         if stem not in available:
             problems.append(f"page listed in contents but not on disk: "

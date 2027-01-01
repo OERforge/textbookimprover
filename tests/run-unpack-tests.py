@@ -582,6 +582,103 @@ def case_contents_linked(work):
     ]
 
 
+def case_cut_chapter(work):
+    """A chapter Calibre cut into files, as it cuts one for its length, is
+    one page again in every output but the publisher's EPUB given back,
+    where each piece is its own: contents says the rest of it continues it
+    (continues: true). Its headings are placed under those open where the
+    piece before ends, its tables known by the file each is in, and the
+    book's links to it lead to where things are now. A piece that begins
+    with a heading as high as the one before's first, one with an h1, and
+    one the navigation names a place in aren't the rest of it, and neither
+    is a page before the first the navigation names."""
+    import yaml
+    os.makedirs(work)
+    table = "<table><tr><td>Year</td><td>Sales</td></tr><tr><td>2001</td><td>5</td></tr></table>"
+    pages = {
+        "b_split_000.xhtml": ("The Book", "<p>By someone.</p>"),
+        "b_split_001.xhtml": ("The Book", "<p>For someone.</p>"),
+        "b_split_002.xhtml": ("The Book", '<h1 id="one">Chapter 1</h1><p>See <a href="b_split_003.'
+                              'xhtml#mid">below</a>.</p><h3>First</h3><p>Words.</p><h4>Detail</h4>'
+                              f"<p>Words.</p>{table}"),
+        "b_split_003.xhtml": ("The Book", '<p id="mid">In the middle.</p><h4>More detail</h4>'
+                              f'<p>Words.</p><h3>Second</h3><p id="one">Words.</p>{table}'),
+        "b_split_004.xhtml": ("The Book", '<p>The <a href="b_split_002.xhtml#one">end</a>, <a href='
+                              '"b_split_003.xhtml#one">second</a>.</p>'),
+        "b_split_005.xhtml": ("The Book", "<h2>Chapter 2</h2><p>See <a href='b_split_003.xhtml'>the "
+                              "middle</a>.</p>"),
+        "b_split_006.xhtml": ("The Book", "<h2>About Us</h2><p>Words.</p>"),
+        "b_split_007.xhtml": ("The Book", "<p>Words.</p><h1>Appendix</h1><p>Words.</p>"),
+        "b_split_008.xhtml": ("The Book", f'<p>{"Words. " * 30}</p><h3 id="in">Inside</h3><p>Words.</p>'),
+        "b_split_009.xhtml": ("The Book", "<h2>Chapter 3</h2><p>Words.</p>"),
+        "c_split_010.xhtml": ("The Book", "<p>Of another file.</p>")}
+    epub = os.path.join(work, "small.epub")
+    small_book(epub, pages, [("b_split_002.xhtml", "Chapter 1", ()),
+                             ("b_split_005.xhtml", "Chapter 2", ()),
+                             ("b_split_008.xhtml#in", "Inside", ()),
+                             ("b_split_009.xhtml", "Chapter 3", ())])
+    targets = ("  html:\n    format: html\n  epub:\n    format: epub3\n  copy:\n    format: source\n"
+               "  cut:\n    format: html\n    pages:\n      split_level: 2\n")
+    out = os.path.join(work, "project")
+    os.makedirs(os.path.join(out, "sidecars", "book"))
+    with open(os.path.join(out, "sidecars", "book", "table-captions.csv"), "w",
+              encoding="utf-8") as fh:
+        fh.write("Table,Caption\nb_split_002#table-1,Sales one\nb_split_003#table-1,Sales two\n")
+    built, chapters, out = rebuilt(work, epub, targets)
+    contents = yaml.safe_load(read(P(out).project_file()))["project"]["contents"]
+    with open(P(out).report("unpack-report.csv"), encoding="utf-8-sig") as fh:
+        report = {(r["Where"][:-5], r["Check"]) for r in csv.DictReader(fh)}
+
+    def page(name, target="html"):
+        return read(P(out).target_dir(target), name + ".html")
+
+    def headed(markup):
+        return [(tag, said_in(words)[-1]) for tag, words in re.findall(
+            r"(?s)<(h[1-6]|figcaption|caption)\b[^>]*>(.*?)</\1>", markup)]
+    chapter = [("h1", "1"), ("h2", "First"), ("h3", "Detail"), ("caption", "one"), ("h3", "detail"),
+               ("h2", "Second"), ("caption", "two")]
+    copied = {}
+    for path in glob.glob(os.path.join(P(out).target_dir("copy"), "*.epub")):
+        with zipfile.ZipFile(path) as z:
+            copied = {name: z.read(name).decode() for name in z.namelist() if name.endswith(".xhtml")}
+    return [
+        ("the rest of a chapter Calibre cut is said to continue it, and no other page is",
+         lambda: [entry["page"] for entry in contents if entry.get("continues")]
+         == ["b_split_003", "b_split_004"] and len(contents) == len(pages)
+         and {name for name, check in report if check == "cut-from-the-page-before"}
+         == {"b_split_003", "b_split_004"}
+         and {name for name, check in report if check == "not-in-navigation"}
+         == {"b_split_000", "b_split_001", "b_split_006", "b_split_007", "b_split_008",
+             "c_split_010"} or print(contents, report)),
+        ("in a website it's one page, each heading under the one it was under, each table with its "
+         "own file's caption", lambda: built.returncode == 0
+         and headed(page("b_split_002")) == chapter
+         and not os.path.exists(P(out).target_dir("html") + "/b_split_003.html")
+         or print(built.stdout[-900:], built.stderr[-900:], headed(page("b_split_002")))),
+        ("with every link to a piece of it leading to where that is, and an id two pieces share the "
+         "first one's", lambda: re.findall(r'href="(#?[^"]*)"', page("b_split_002").split("<h1")[1])[:3]
+         == ["#mid", "#one", "#b_split_003--one"]
+         and 'id="b_split_003--one"' in page("b_split_002")
+         and 'href="b_split_002.html#b_split_003"' in page("b_split_005")
+         and 'id="b_split_003"' in page("b_split_002") or print(page("b_split_002"))),
+        ("in the EPUB it's one chapter, with no link that leads nowhere",
+         lambda: len(chapters) == len(pages) - 2 and not dead_links(chapters)
+         and [headed(body) for body in chapters.values()][2] == chapter
+         or print(len(chapters), dead_links(chapters))),
+        ("cut at its headings, each section is whole, across the files",
+         lambda: [words for _tag, words in headed(page("b_split_002--first", "cut"))]
+         == ["First", "Detail", "one", "detail"]
+         and "In the middle." in page("b_split_002--first", "cut")
+         or print(sorted(os.listdir(P(out).target_dir("cut"))))),
+        ("and the publisher's EPUB given back has its files as they were, with each table's caption",
+         lambda: set(pages) < set(copied) and "<caption>Sales one</caption>" in copied[
+             "b_split_002.xhtml"] and copied["b_split_003.xhtml"].replace(
+                 "<caption>Sales two</caption>", "") == XHTML.format(
+                     title="The Book", body=pages["b_split_003.xhtml"][1])
+         or print(copied.get("b_split_003.xhtml"))),
+    ]
+
+
 def case_registered(work):
     """An EPUB's ISBN and DOI, told by how each is written or by the type
     the package gives it, are project.yaml's, the one that's the package's
@@ -3191,6 +3288,7 @@ CASES = [
     ("entries of the navigation that name a place inside a page", case_places_inside),
     ("links to pages the EPUB doesn't hold", case_contents_linked),
     ("an EPUB's ISBN and DOI", case_registered),
+    ("a chapter Calibre cut into files", case_cut_chapter),
     ("notes, title pages, and the rest an EPUB's types mark", case_typed_elements),
     ("a page's title, once", case_titles_once),
     ("an older EPUB's encodings and names, and a locked one", case_older_epubs),

@@ -54,7 +54,8 @@ try:
     import unpacking
     import epubsource
     from unpacking import (SETTINGS_NAME, Placed, add_part_option, contents_tree,
-                           generated_contents, lost_pages, note_unread, outside_part, place_unnamed,
+                           generated_contents, going_on, lost_pages, note_unread,
+                           outside_part, place_unnamed,
                            project_yaml, say_lost, settings_names, sort_people,
                            write_file, write_report, summarize, zip_problem)
 except ImportError:
@@ -131,7 +132,7 @@ def main():
 
     # The pages: text as shipped, references moved. The places the
     # navigation names in each, for those that aren't where it starts.
-    links_to_pages, places, inside, covers = {}, {}, {}, []
+    links_to_pages, places, inside, covers, headings = {}, {}, {}, [], {}
     for _depth, _title, path, fragment in outline:
         if fragment:
             places.setdefault(path, set()).add(fragment)
@@ -145,6 +146,7 @@ def main():
             found = epubsource.places_inside(markup)
             inside[path] = {place for place in places[path]
                             if place in found or unquote(place) in found}
+        headings[names[path]] = epubsource.headings_of(markup)
         if package.cover and epubsource.shows_only(markup, path, package.cover):
             covers.append(names[path] + ".html")
         rewritten = epubsource.rewrite_references(markup, path, linked, package.root,
@@ -219,8 +221,16 @@ def main():
         # A page links to it, and the spine hasn't got it: first, or after
         # the cover.
         order.insert(int(order[0] + ".html" in covers), contents)
-    for page in place_unnamed(tree, dict.fromkeys(order), named):
-        if page == contents:
+    unnamed = place_unnamed(tree, dict.fromkeys(order), named)
+    # The rest of a chapter Calibre cut is the chapter's.
+    rest = dict(going_on(tree, lambda page, before: page not in inside and epubsource.cut_from(
+        page, before, headings)))
+    notes += [(page + ".html", "cut-from-the-page-before",
+               f"Calibre cut it and {before}.html from one file, and the navigation doesn't name it: "
+               "contents has it continue that page (continues: true), so they're one again")
+              for page, before in rest.items()]
+    for page in unnamed:
+        if page == contents or page in rest:
             continue
         notes.append((page + ".html", "not-in-navigation",
                       ("in the spine, and the navigation names only places inside it; in "
@@ -229,7 +239,7 @@ def main():
 
     if wanted:
         called = package.contents_title()
-        if called and called.lower() == " ".join((package.metadata["title"] or [""])[0].split()).lower():
+        if (called or "").lower() == (package.metadata["title"] or [""])[0].lower():
             called = None
         generated_contents(tree, contents, called)
         notes.append((contents + ".html", "contents-page",
