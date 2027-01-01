@@ -1465,7 +1465,20 @@ class _Markup(HTMLParser):
 # an element, a declared value is a finding unjudged.
 DEFAULTED = ("attributes a document type gives an element a value for (<!ATTLIST), which no "
              "tag shows")
-_DEFAULTED = re.compile(r"""<!ATTLIST\b[^>]*["']""")
+_DECLARING = re.compile(r"""<!ATTLIST\b|[>"']""")
+
+
+def _declares_value(text):
+    """Whether a <!ATTLIST in text has a quotation mark before the ">"
+    that ends it. Read through once: a pattern that read on from each
+    <!ATTLIST for the mark cost a file of them, none ended, the square of
+    their number, 54 s for 400 KB (measured, 2027-01-01)."""
+    opened = False
+    for piece in _DECLARING.finditer(text):
+        if opened and piece.group() in "\"'":
+            return True
+        opened = len(piece.group()) > 1
+    return False
 
 
 def _tag_read(found, tag, attrs, written):
@@ -1514,7 +1527,7 @@ def _xml_reading(data, text, written):
             whole = xmltext.elements(data, opened, declared=declared)[1] is None
         except Exception:      # whatever a parser raises: it read no further
             pass
-    if not began and DEFAULTED not in found and _DEFAULTED.search(text):
+    if not began and DEFAULTED not in found and _declares_value(text):
         found.add(DEFAULTED)
     if not whole:
         every = _EveryTag(written)

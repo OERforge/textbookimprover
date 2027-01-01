@@ -1529,6 +1529,12 @@ def check_active_xml_read():
          and kinds(stops) == kinds(goes_on) == kinds(wide) == kinds(other) == ["scripts"]
          or fail(repr((parsed(stops), parsed(goes_on), kinds(stops), kinds(goes_on),
                        kinds(wide), kinds(other))))),
+        ("one of forty thousand attribute lists, none of them ended, is read through once",
+         lambda: timed(lambda: kinds(b"<!DOCTYPE x [" + b"<!ATTLIST " * 40000), 5) is not None
+         and kinds(b"<!DOCTYPE x [<!ATTLIST a b CDATA <!ATTLIST c 'd'")
+         == [activecontent.DEFAULTED] and activecontent.DEFAULTED not in kinds(
+             b"<!DOCTYPE x [<!ATTLIST a b CDATA #IMPLIED> 'd'")
+         or fail("not read once, or read otherwise")),
         ("a document type that gives an attribute a value is a finding, as one that declares "
          "an entity is; one that only names an attribute isn't, nor one whose value is a "
          "namespace's name, as an old drawing program's files give xmlns:xlink, unless it's "
