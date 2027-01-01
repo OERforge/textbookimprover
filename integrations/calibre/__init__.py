@@ -38,7 +38,7 @@ class TextbookImproverPlugin(InterfaceActionBase):
                    "TextbookImprover itself, installed apart.")
     supported_platforms = ["windows", "osx", "linux"]
     author = "Robert Szarka"
-    version = (0, 1, 1)
+    version = (0, 1, 2)
     minimum_calibre_version = (6, 0, 0)
     actual_plugin = "calibre_plugins.textbookimprover.action:RemediateAction"
 

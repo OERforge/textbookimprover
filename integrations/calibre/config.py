@@ -11,7 +11,7 @@ import threading
 
 from calibre.gui2 import error_dialog, info_dialog, sanitize_env_vars
 from calibre.utils.config import JSONConfig
-from calibre_plugins.textbookimprover import talk
+from calibre_plugins.textbookimprover import TextbookImproverPlugin, talk
 from qt.core import (QApplication, QCheckBox, QComboBox, QFormLayout, QLabel, QLineEdit,
                      QPushButton, Qt, QWidget, pyqtSignal)
 
@@ -179,6 +179,9 @@ class Settings(QWidget):
         if not found.get("epubcheck"):
             said.append("epubcheck isn't installed there. A book is remediated without it, but "
                         "its check is a shorter one.")
+        newer = talk.plug_in_said(found.get("plug_in"), TextbookImproverPlugin.version)
+        if newer:
+            said.append(newer)
         problems = [str(one) for one in found.get("problems") or ()]
         self.state.setText("\n".join(said + problems))
         QApplication.alert(self)

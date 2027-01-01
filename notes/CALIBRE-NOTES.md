@@ -8,6 +8,8 @@ What Calibre does with a plug-in, a book's formats, and the programs it starts, 
 
 **A job in a thread is told to stop by an event, and what its function raises after that is a traceback of Calibre's own.** `ThreadedJob.kill` sets the event, marks the job killed, and drops the job's log at once, and the function goes on till it looks at the event. Where it then raises, `start_work` writes the exception to a log that's gone: `AttributeError: 'NoneType' object has no attribute 'exception'` on the console (measured). So the plug-in's returns. The callback is called either way, so it looks at `killed` first.
 
+**A plug-in loaded from a zip stays as it was when it was loaded.** Calibre copies the zip into its own settings and looks no further, and its plug-in updater knows only those of its own index, so nothing tells a person that TextbookImprover has a newer one. The set-up's check does: `remediate-epub.py` says the version that's in its folder (`plug_in`), and the plug-in compares it with its own (`talk.plug_in_said`).
+
 **What a job reports is read as markup.** The text given `proceed_question`, `error_dialog`, and `info_dialog` goes into a `QLabel` that takes HTML, and the log into a viewer that does. A title with `<img src=...>` in it is a picture there, so the plug-in escapes everything that isn't its own words (`talk.as_html`), and its own window's labels are set to plain text.
 
 **Calibre's pop-up for a finished job can't be reached by keyboard** (`gui.proceed_question`, `gui2/proceed.py`, read at 9.21.0). It's a part of the main window, and it and each thing in it is set to take no focus (`NoFocus`), so Tab passes it by and a screen reader says nothing when it comes. The plug-in asked its question there at first, and someone trying it with NVDA on Windows couldn't get to it (Rob, 2026-12-31). It opens a window of its own now (`done.py`), on its words. Where another program is in use when a job ends, the window only shows, and has the focus once the person comes back to Calibre; over another of Calibre's windows that's modal it waits, since one opened then can be seen and not used (each tried in 9.21, under a window manager, 2026-12-31).
@@ -28,7 +30,9 @@ What Calibre does with a plug-in, a book's formats, and the programs it starts, 
 
 **A cover is an SVG that frames the picture**, in a page of its own, `titlepage.xhtml`, with `width="100%"` and `height="100%"`, and nothing names the picture: no `alt`, no `<title>`. `htmlrepair.svg_pictures` finds one.
 
-**A chapter over 260 KB is cut into several files**, `<name>_split_000.html` and on, and the contents name the first alone ([PANDOC-NOTES](PANDOC-NOTES.md) has what that did to a book's order; `unpacking.place_unnamed`).
+**A chapter over 260 KB is cut into several files**, `<name>_split_000.html` and on, and the contents name the first alone ([PANDOC-NOTES](PANDOC-NOTES.md) has what that did to a book's order; `unpacking.place_unnamed`). It cuts where a page break comes in the styles, too, and then the pieces are often chapters, each named (`epub_output.py`, `flow_size` and `dont_split_on_page_breaks`, read at 9.21.0). A piece the contents don't name is joined to the one before it unless it begins as a chapter would (`epubsource.cut_from`). Measured on a book of three chapters cut into five files (9.21, 2026-12-31): the two cut for their length, each in the middle of a section, came back whole.
+
+**An ISBN is one to Calibre only as `urn:isbn:`, `isbn:`, or under EPUB 2's `opf:scheme`**: it doesn't look at the type an EPUB 3 gives an identifier by a refinement, so bare digits typed ISBN-13 are no ISBN (`parse_identifier`, `ebooks/metadata/opf3.py`, read at 9.21.0). `build-epub.py` writes the URN.
 
 ## Through WSL
 

@@ -73,7 +73,7 @@ os.environ.pop("PANDOC_DATA_DIRS", None)
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin")
-PLUGIN = os.path.join(ROOT, "plugins", "calibre")
+PLUGIN = os.path.join(ROOT, "integrations", "calibre")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, HERE)
 import bags  # noqa: E402
@@ -1654,6 +1654,17 @@ def case_plugin(work):
                     "images/icon.png", "LICENSE"} <= set(names)
            and not [name for name in names if "__pycache__" in name or name.endswith(".svg")]
            and open(zips[0], "rb").read() == open(zips[1], "rb").read() or fail(repr(names)))
+    yield ("the zip in the repository is what the plug-in's files make",
+           lambda: builder.up_to_date() or fail("run util/build-calibre-plugin.py"))
+    ours = tuple(map(int, builder.version().split(".")))
+    later, earlier = (ours[0], ours[1], ours[2] + 1), (0, 0, 9)
+    yield ("the set-up's check says when TextbookImprover's folder has another version of the "
+           "plug-in, and nothing of the same one or of what's no version",
+           lambda: talk.plug_in_said(".".join(map(str, later)), ours).startswith("A newer plug-in, ")
+           and "textbookimprover-calibre.zip" in talk.plug_in_said("9.0.0", ours)
+           and talk.plug_in_said(".".join(map(str, earlier)), ours).startswith("This plug-in, ")
+           and [talk.plug_in_said(one, ours) for one in (
+               builder.version(), "", None, "1.2", "1.2.x", "1.2.\u0663", 7)] == [""] * 7)
 
 
 def case_metadata(work):

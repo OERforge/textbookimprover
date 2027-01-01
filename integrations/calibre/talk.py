@@ -130,6 +130,26 @@ def distributions(run=subprocess.run):
     return [one for one in names if one and not one.startswith("docker-desktop")]
 
 
+def plug_in_said(theirs, ours):
+    """What to say of the plug-in that's in TextbookImprover's folder, of
+    version theirs, as it says it, beside this one, ours, (0, 1, 2), or ""
+    where they're the same or the other's isn't known."""
+    numbers = str(theirs or "").split(".")
+    if len(numbers) != len(ours) or not all(one.isascii() and one.isdigit() and len(one) < 9
+                                            for one in numbers):
+        return ""
+    theirs = tuple(map(int, numbers))
+    names = [".".join(map(str, one)) for one in (theirs, ours)]
+    if theirs > ours:
+        return (f"A newer plug-in, {names[0]}, is in TextbookImprover's folder; this is {names[1]}. "
+                "Load integrations/calibre/textbookimprover-calibre.zip from there as you loaded "
+                "this one.")
+    if theirs < ours:
+        return (f"This plug-in, {names[1]}, is newer than TextbookImprover's own, {names[0]}, so "
+                "update TextbookImprover if something's wrong.")
+    return ""
+
+
 def as_html(text):
     """Text as one of Calibre's message windows takes it, which reads what
     it's given as markup: a book's title or a program's words are neither

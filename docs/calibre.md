@@ -15,14 +15,17 @@ Neither one is a certificate. Whether each description is a good one, and whethe
 ## Setting it up
 
 1. Install TextbookImprover, with Pandoc, Python, and PyYAML, as [Installation](installation.md) has it, and epubcheck if you can, which checks the book before and after. Where that page has you put `export T=...` in your shell's startup file, do: it's how the plug-in finds TextbookImprover without being told.
-2. Make the plug-in's zip, in TextbookImprover's folder. On Windows, this is in the Ubuntu terminal, and the zip is then in your Windows Downloads folder with `/mnt/c/Users/you/Downloads` for the folder:
+2. Find the plug-in's zip, `integrations/calibre/textbookimprover-calibre.zip` in TextbookImprover's folder. On Windows, copy it from the Ubuntu terminal to where Calibre can open it, with your own name in place of `you`:
 
    ```bash
-   python3 $T/util/build-calibre-plugin.py -o ~/Downloads
+   cp $T/integrations/calibre/textbookimprover-calibre.zip /mnt/c/Users/you/Downloads/
    ```
 
-3. In Calibre, open **Preferences**, then **Plugins**, and **Load plugin from file**, and choose `textbookimprover-calibre-0.1.1.zip`. Calibre warns that a plug-in can be a security risk, as it does for any it didn't come with. Let it put the button on the main toolbar, and restart Calibre.
+   The one for the newest TextbookImprover can also be [downloaded](https://github.com/OERforge/textbookimprover/raw/main/integrations/calibre/textbookimprover-calibre.zip), but the two go together, so one from TextbookImprover's own folder is the safer choice.
+3. In Calibre, open **Preferences**, then **Plugins**, and **Load plugin from file**, and choose the zip. Calibre warns that a plug-in can be a security risk, as it does for any it didn't come with. Let it put the button on the main toolbar, and restart Calibre.
 4. Choose **Settings…** from the arrow beside the **Remediate EPUB** button, and press **Check the set-up**. It says which version of TextbookImprover, Pandoc, and Python it found, or what's missing.
+
+The plug-in may change between TextbookImprover's releases. After you update TextbookImprover, press **Check the set-up** again: it says when a newer plug-in is in TextbookImprover's folder, which you load as you did the first. Your settings are kept.
 
 The plug-in needs Calibre 6.0 or later. It has been used on Windows 11 with Calibre 9.21 and Ubuntu 22.04 in WSL 3.0.5 (Rob, 2026-12-31), and tried in Calibre 6.0, 7.0, and 9.21 on Linux. **It hasn't been tried on macOS**, though it was written for it. Calibre from Flathub runs in a sandbox of its own and can't start a program outside it, so there it won't work; Calibre's own installer for Linux has no such limit.
 
@@ -113,7 +116,7 @@ The request is the front end's own. `sandbox` and `active_content` decide how fa
 | An event | What it says |
 |---|---|
 | `ready` | The program is there, and its `version` |
-| `setup` | For `hello`: what's installed, and what's missing (`problems`) |
+| `setup` | For `hello`: what's installed, what's missing (`problems`), and the version of the Calibre plug-in in TextbookImprover's folder (`plug_in`) |
 | `step`, `said` | What it's doing now, and each line a program of TextbookImprover's prints |
 | `changed` | Each file and statement changed in a copy, as `epub-copy.csv` has them |
 | `checked` | What the output check found in the EPUB `before` and `after`, which is `null` where the check didn't finish |

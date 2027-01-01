@@ -227,7 +227,7 @@ The project is a box of tools that happen to work together. Conversion turns sou
 | `settings-reference.py` | Writes the settings reference pages under `docs/` from the schemas. |
 | `man-pages.py` | Writes each manual page's SYNOPSIS and OPTIONS (`man/*.md`) from the program's own argument parser, read by starting the program with the parsing replaced, and builds the pages `man` reads with Pandoc. |
 | `remediate.py` | Writes remediated copies of a book's Word files, Markdown files, and hand-maintained HTML pages, and of PowerPoint decks, as a `format: source` target does. |
-| `build-calibre-plugin.py` | Writes the Calibre plug-in as the zip Calibre loads. |
+| `build-calibre-plugin.py` | Writes the Calibre plug-in as the zip Calibre loads, beside its files, or checks that the zip there is what they make. |
 | `strip-metadata.py` | Strips pictures, videos, sounds, PDFs, and Office files of their people's metadata outside a project, in the sandbox: `lib/metastrip.py` through `lib/sourcestrip.py`'s sandboxed program. |
 | `write-manifest.py` | Writes a project's manifest, `ti-archive.yaml`, without packing the project. |
 | `fetch-isbn-ranges.py` | Fetches the International ISBN Agency's range message into the cache, for a machine without the network, or to have the newest. |
@@ -239,7 +239,7 @@ The project is a box of tools that happen to work together. Conversion turns sou
 | `make-import-tests.py` | Three cartridges differing in one way each, to see what an LMS does on re-import. |
 | `make-role-tests.py` | Two cartridges whose pages carry each set of roles, to see which an LMS hides from learners and which a learner can open from a link. |
 
-**`plugins/calibre/`** is the [Calibre plug-in](calibre.md): `__init__.py`, what Calibre reads of it; `action.py`, its button, its jobs, and what goes into the library; `done.py`, the window that says what came of a book; `review.py`, the one where a person answers; `config.py`, its settings; and `talk.py` and `book.py`, which need neither Calibre nor Qt, its end of the talk with `remediate-epub.py` and what it says of a book. It imports nothing of TextbookImprover's, since it may be on the other side of WSL from it.
+**`integrations/`** holds what puts TextbookImprover in another program, a folder for each. **`integrations/calibre/`** is the [Calibre plug-in](calibre.md): `__init__.py`, what Calibre reads of it; `action.py`, its button, its jobs, and what goes into the library; `done.py`, the window that says what came of a book; `review.py`, the one where a person answers; `config.py`, its settings; and `talk.py` and `book.py`, which need neither Calibre nor Qt, its end of the talk with `remediate-epub.py` and what it says of a book. `textbookimprover-calibre.zip` is the zip of them that Calibre loads, which `util/build-calibre-plugin.py` writes. It imports nothing of TextbookImprover's, since it may be on the other side of WSL from it.
 
 **`tests/`** holds the test suites, the small books and decks they convert, and `run-all.sh`, which runs them all. See [Testing](testing.md).
 

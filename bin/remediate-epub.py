@@ -519,6 +519,18 @@ class Job:
         return made
 
 
+def plug_in():
+    """The version of the Calibre plug-in that goes with this
+    TextbookImprover, from its own file, or "" where it isn't here."""
+    try:
+        with open(os.path.join(BIN, "..", "integrations", "calibre", "__init__.py"),
+                  encoding="utf-8") as fh:
+            found = re.search(r"^    version = \((\d+), (\d+), (\d+)\)$", fh.read(), re.M)
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return ".".join(found.groups()) if found else ""
+
+
 def setup():
     """What a front end's set-up needs told: what's here, and what isn't."""
     import outputcheck
@@ -538,7 +550,7 @@ def setup():
         problems.append(f"There's no sandbox: {why}, and this system has no Landlock. A book "
                         "is converted only where you choose to go without one.")
     return {"version": tiversion.VERSION, "python": ".".join(map(str, sys.version_info[:3])),
-            "pandoc": ".".join(map(str, pandoc)), "sandbox": kind or "",
+            "pandoc": ".".join(map(str, pandoc)), "sandbox": kind or "", "plug_in": plug_in(),
             "epubcheck": bool(outputcheck.find_validator("epubcheck")), "problems": problems}
 
 
