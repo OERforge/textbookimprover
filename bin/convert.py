@@ -12905,7 +12905,15 @@ def main():
             fh.write("<style>\n" + css.read() + "</style>\n")
         pages_by_dir = {}
         source_variants = []
-        joined = [] if DECK_RUN else [pair for pair in joined if {*pair} <= {*stems}]
+        here, asked, joined = {*stems}, [] if DECK_RUN else joined, []
+        for page, whole in asked:
+            if {page, whole} <= here:
+                joined.append((page, whole))
+            elif whole in here:
+                # No builder says so, since one that isn't there is most often
+                # in its page by then.
+                say(f"WARNING: page listed in contents but not on disk: {page}, which continues "
+                    f"{whole}.")
         if joined:
             say(f"{len(joined)} page(s) made the end of the page each goes on with, as contents "
                 "has it (continues): " + ", ".join(

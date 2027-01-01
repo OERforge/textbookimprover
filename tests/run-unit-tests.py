@@ -26283,7 +26283,10 @@ def check_pages_depth_bounded():
 def check_joined_pages():
     """contents' continues: which page each goes on with, one with none
     before it and one that isn't yes or no said, and an entry of a page
-    that's joined already passed over; and the join itself
+    that's joined already passed over; one for other readers than the page
+    before it, which would have been in their edition, one named twice, and
+    one that would go on with itself kept apart and said, and one after a
+    page named again joined where that one is; and the join itself
     (lib/joinpages.py), a piece's id that its page has already given
     another name, and every link of the book to a piece, whole, by a
     place in it, from its own page, and in raw HTML, led to where it is
@@ -26300,6 +26303,18 @@ def check_joined_pages():
     tree = bookcontents.walk_contents(
         ["a", {"page": "b", "continues": True}, {"page": "c", "continues": True}], {"a", "c"},
         set(), said)
+
+    def goes_on(page, **more):
+        return {"page": page, "continues": True, **more}
+    apart = [bookcontents.joined_pages(contents) for contents in (
+        ["a", goes_on("b", audience="instructors"), goes_on("c", audience="instructors"),
+         goes_on("d")],
+        [{"title": "G", "audience": "instructors", "items": ["a", goes_on("b")]}, goes_on("c")],
+        ["a", goes_on("a"), goes_on("b"), goes_on("b"), "c", goes_on("b")],
+        ["a", {"page": "b", "continues": 1}],
+        ["a", goes_on("b"), "b", goes_on("c")],
+        ["a", "x", {"page": "a", "audience": "instructors"}, goes_on("c", audience="instructors")],
+        ["a", "x", {"page": "a", "audience": "instructors"}, goes_on("d")])]
 
     def text(words):
         return {"t": "Str", "c": words}
@@ -26341,6 +26356,19 @@ def check_joined_pages():
          lambda: joined == [("b", "a"), ("c", "a"), ("d", "a")] and len(problems) == 3
          and problems[0].startswith("x says") and problems[1].startswith("y says")
          and problems[2].startswith("continues on e")),
+        ("one for other readers than the page before it, by its own audience or its group's, is "
+         "one of its own, and said", lambda: apart[0][0] == [("c", "b")]
+         and [words.split(",")[0] for words in apart[0][1]]
+         == ["b says it continues a", "d says it continues b"]
+         and apart[1][0] == [("b", "a")] and len(apart[1][1]) == 1 and "audience" in apart[1][1][0]
+         or fail(repr(apart[:2]))),
+        ("one that contents names twice is joined once, where it's named first, and none to itself; "
+         "and 1 isn't yes", lambda: apart[2][0] == [("b", "a")] and len(apart[2][1]) == 3
+         and apart[3][0] == [] and len(apart[3][1]) == 1 or fail(repr(apart[2:]))),
+        ("what goes on with a page that contents named before goes on with it there, in the page "
+         "it's joined to, which its readers are told by", lambda: apart[4] == (
+             [("b", "a"), ("c", "a")], []) and apart[5][0] == [] and len(apart[5][1]) == 1
+         and apart[6] == ([("d", "a")], []) or fail(repr(apart[4:]))),
         ("one that's in its page already is no page that's missing, and one that isn't is a page",
          lambda: [entry[1] for entry in tree] == ["a", "c"] and said == []),
         ("the pieces are the end of their page, whose files go, one's own H1 a heading there",

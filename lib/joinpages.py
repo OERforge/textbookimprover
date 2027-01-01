@@ -111,7 +111,7 @@ def join(pages, joined, suffix):
     # another name; and the place a piece starts at has one of its own, if
     # a link leads to the piece as a whole.
     taken = {whole: {_title_id(docs[whole]), *_ids(docs[whole]["blocks"])}
-             for _page, whole in joined}
+             for whole in set(to.values())}
 
     def free(name, whole):
         while name in taken[whole]:

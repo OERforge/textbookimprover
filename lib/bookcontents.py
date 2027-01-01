@@ -453,32 +453,55 @@ def joined_pages(nodes):
     """([(page, the page it's joined to)], problems) of contents' entries
     that say continues: true, a page that goes on with the one the entry
     before it names, or that one goes on with (lib/joinpages.py): a chapter
-    a program cut into several files."""
+    a program cut into several files. The two have to be for the same
+    readers (audience): joined to a page for everyone, one for instructors
+    alone was in the learners' edition, with nothing said. And a page that
+    contents names twice is joined where it's named first, or not at all:
+    joined twice its words were in the book twice, and one that went on
+    with itself was in none of it."""
     joined, problems = [], []
-    whole = None                # the last page that isn't one's going on
-    waiting = list(reversed(nodes or []))
+    whole = readers = None      # the last page that isn't one's going on, and who it's for
+    named = {}                  # a page's two, where contents names it first
+    waiting = [(node, None) for node in reversed(nodes or [])]
     while waiting:
-        node = waiting.pop()
+        node, audience = waiting.pop()
         if isinstance(node, str):
             node = {"page": node}
         if not isinstance(node, dict):
             continue
+        try:
+            own = audience_of(node.get("audience"))
+        except ValueError:
+            own = None          # audience_problems says so, and the run stops
+        audience = own if own is not None else audience
         if isinstance(node.get("items"), list):
-            waiting += reversed(node["items"])
+            waiting += [(one, audience) for one in reversed(node["items"])]
             continue
         page = str(node.get("page") or "").strip().removesuffix(".html")
         goes_on = node.get("continues", False)
-        if goes_on not in (True, False):
+        if not isinstance(goes_on, bool):
             problems.append(f"continues on {page or 'an entry'} is true or false, not {goes_on!r}")
             goes_on = False
+        if page in named:       # the book has it where it's named first (walk_contents)
+            if goes_on:
+                problems.append(f"{page} says it continues a page, and contents names it before, "
+                                "so it's where it's named first")
+            whole, readers = named[page]
+            continue
         if goes_on and not (page and whole):
             problems.append(f"{page or 'an entry with no page'} says it continues a page, and no "
                             "page is before it, so it's one of its own")
             goes_on = False
+        if goes_on and audience != readers:
+            problems.append(f"{page} says it continues {whole}, and the two aren't for the same "
+                            "readers (audience), so it's one of its own")
+            goes_on = False
         if goes_on:
             joined.append((page, whole))
         else:
-            whole = page or None
+            whole, readers = page or None, audience
+        if page:
+            named[page] = whole, readers
     return joined, problems
 
 

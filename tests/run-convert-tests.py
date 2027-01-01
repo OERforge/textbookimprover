@@ -1182,6 +1182,60 @@ def case_quoted_titles(work):
     ]
 
 
+def case_continued_readers(work):
+    """A page contents says continues the one before is joined to it only
+    where the two are for the same readers: one for instructors, after one
+    for everyone, is no part of the default edition's pages or its EPUB,
+    which it was with nothing said. And one that isn't there is said."""
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    write("project.yaml", "project:\n  identifier: org.example.readers\n  title: Readers\n"
+          "  editions:\n    teach: {audience: instructors, title: Teaching}\n  contents:\n"
+          "    - one\n    - {page: more, continues: true}\n"
+          "    - {page: key, continues: true, audience: instructors}\n"
+          "    - {page: gone, continues: true}\n    - two\n    - {page: lost, continues: true}\n")
+    write("conversion.yaml", "targets:\n  html:\n    format: html\n  epub:\n    format: epub3\n"
+          "  teach:\n    format: html\n    edition: teach\n")
+    for name, words in (("one", "# One\n\nFor everyone."), ("more", "More of one."),
+                        ("key", "## Key\n\nThe answer is seven."), ("two", "# Two\n\nText.")):
+        write(f"src/book/{name}.md", words + "\n")
+    done = subprocess.run(
+        ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet"], cwd=work,
+        capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def pages(target):
+        folder = os.path.join(work, "output", target)
+        found = {}
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+            if name.endswith(".html"):
+                with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                    found[name[:-5]] = fh.read()
+        return found
+
+    def in_epub():
+        for path in glob.glob(os.path.join(work, "output", "epub", "*.epub")):
+            with zipfile.ZipFile(path) as z:
+                return "".join(z.read(n).decode() for n in z.namelist() if n.endswith(".xhtml"))
+        return ""
+    learners, teachers, book = pages("html"), pages("teach"), in_epub()
+    return [
+        ("the page for instructors is in none of the default edition's, and its own in theirs",
+         lambda: done.returncode == 0 and set(learners) == {"one", "two"}
+         and "More of one." in learners["one"] and "More of one." in book
+         and "seven" not in "".join(learners.values()) + book
+         and set(teachers) == {"one", "key", "two"} and "seven" in teachers["key"]
+         and "seven" not in teachers["one"]
+         or fail(repr((sorted(learners), sorted(teachers), "seven" in book)) + done.stderr[-900:])),
+        ("with why said, and a page that isn't there",
+         lambda: "WARNING: key says it continues one, and the two aren't for the same readers "
+         "(audience), so it's one of its own." in done.stderr
+         and "not on disk: lost, which continues two." in done.stderr or fail(done.stderr[-1500:])),
+    ]
+
+
 def case_titles_of_the_book(work):
     """A page of a book of several whose <title> is the book's name alone,
     as many an EPUB gives every page, is called by its one H1; one with no
@@ -22632,6 +22686,7 @@ CASES = [
     ("the last build's record kept by a run that puts nothing in place", case_build_record_kept),
     ("a check-only run's reports", case_check_only_reports),
     ("a title with quotation marks in it", case_quoted_titles),
+    ("a page that continues another, for other readers", case_continued_readers),
     ("a page called by the book's name alone", case_titles_of_the_book),
     ("the build record, of what LaTeX built a PDF with", case_build_record_latex),
     ("the build record, of a PDF Pandoc builds itself", case_build_record_pandoc_route),

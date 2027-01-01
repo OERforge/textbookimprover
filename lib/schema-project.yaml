@@ -654,8 +654,9 @@ keys:
       readers; a top-level entry with no role is in the part of the book
       its type implies, and a type isn't inherited. A page with
       "continues: true" is the rest of the page before it, a chapter cut
-      into several files, and the two are one page in every target but one
-      that gives the sources back. An entry "generate: toc" is a
+      into several files, and the two, where they're for the same
+      audience, are one page in every target but one that gives the
+      sources back. An entry "generate: toc" is a
       page the run writes, a full table of contents with links, named
       toc unless "name" says otherwise and titled Contents unless "title"
       does. "generate: title" is one too, a title page, front matter,
