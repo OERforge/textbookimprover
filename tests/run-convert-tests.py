@@ -8766,11 +8766,11 @@ def case_part_without_folder(work):
 
 
 def case_no_permission(work):
-    """If the user has no permission to read a sidecar, the run prints a
-    warning and goes on without the sidecar. If the user has no permission
-    to read a source file, the run stops and names the file. Neither ends
-    in a Python traceback. Root can read any file, so as root this case
-    checks only that both runs finish."""
+    """If the user has no permission to read a sidecar, or the folder of
+    sidecars, the run prints a warning and goes on without it. If the user
+    has no permission to read some of the source files or folders, the run
+    stops and lists each one. Neither ends in a Python traceback. Root can
+    read any file, so as root this case checks only that the runs finish."""
     os.makedirs(work)
     with open(place(work, "page.md"), "w", encoding="utf-8") as fh:
         fh.write("# Page\n\n![](one.png)\n")
@@ -8788,6 +8788,17 @@ def case_no_permission(work):
         os.chmod(place(work, name), 0o644)
         return done
 
+    def check_without(*paths):
+        """A run with --check-only, the user able to read none of paths."""
+        modes = [os.stat(path).st_mode for path in paths]
+        for path in paths:
+            os.chmod(path, 0)
+        done = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--check-only"],
+                       cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        for path, mode in zip(paths, modes):
+            os.chmod(path, mode)
+        return done
+
     def page():
         path = os.path.join(work, "output", "html", "page.html")
         if not os.path.exists(path):
@@ -8802,6 +8813,19 @@ def case_no_permission(work):
                       cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     with_alt = page()
     source = run_without("page.md")
+    # A picture, a folder among the sources, and an editor's backup, which a
+    # run never reads; the folder of sources; and the folder of sidecars.
+    sources = os.path.dirname(place(work, "page.md"))
+    os.makedirs(os.path.join(sources, "pictures"))
+    with open(os.path.join(sources, "page.md~"), "w", encoding="utf-8") as fh:
+        fh.write("dummy\n")
+    several = check_without(*(os.path.join(sources, name) for name in (
+        "one.png", "pictures", "page.md~")))
+    no_sources = check_without(sources)
+    no_sidecars = check_without(os.path.dirname(place(work, "image-alt.csv")))
+    second = os.path.join(os.path.dirname(sources), "slides")
+    os.makedirs(second)
+    two_folders = check_without(second)
 
     def fail(message):
         raise AssertionError(message)
@@ -8820,6 +8844,32 @@ def case_no_permission(work):
              source.returncode == 1 and "src/book/page.md can't be read (Permission denied)"
              in source.stderr and "Nothing was converted" in source.stderr))
          or fail(str(source.returncode) + source.stderr[-600:])),
+        ("a picture and a folder among the sources that the user can't read: the run stops and "
+         "lists both, with --check-only too, and doesn't list an editor's backup",
+         lambda: "Traceback" not in several.stderr and (root or (
+             several.returncode == 1
+             and [line for line in several.stderr.splitlines() if line.startswith("ERROR: ")] == [
+                 f"ERROR: src/book/{name} can't be read (Permission denied)."
+                 for name in ("pictures", "one.png")]
+             and "no permission to read 2 of the part's source files or folders" in several.stderr))
+         or fail(str(several.returncode) + several.stderr[-600:])),
+        ("a part's folder of sources that the user can't read: the run stops and names it",
+         lambda: "Traceback" not in no_sources.stderr and (root or (
+             no_sources.returncode == 1
+             and "ERROR: src/book can't be read (Permission denied)." in no_sources.stderr))
+         or fail(str(no_sources.returncode) + no_sources.stderr[-600:])),
+        ("a folder of sidecars that the user can't read: the run prints one warning, and goes on",
+         lambda: no_sidecars.returncode == 0 and (root or (
+             (no_sidecars.stderr + no_sidecars.stdout).count(
+                 "WARNING: sidecars/book can't be read (Permission denied), so this run goes on "
+                 "without the sidecars in it.") == 1))
+         or fail(str(no_sidecars.returncode) + no_sidecars.stderr[-600:])),
+        ("a second folder in src/ that the user can't read, and that project.yaml doesn't list: "
+         "the run stops and prints the lines to add, with no traceback",
+         lambda: two_folders.returncode == 1 and "Traceback" not in two_folders.stderr
+         and "src/ holds 2 folders (book, slides)" in two_folders.stderr
+         and "    slides:\n      kind: slides" in two_folders.stderr
+         or fail(str(two_folders.returncode) + two_folders.stderr[-600:])),
     ]
 
 

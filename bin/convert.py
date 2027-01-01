@@ -82,6 +82,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import argparse
+import errno
 import glob
 import hashlib
 import json
@@ -1335,8 +1336,11 @@ def project_parts(base):
                     "Nothing was converted."))
 
             def looks(name):
-                files = [f for f in os.listdir(P(base).top("src", name))
-                         if not f.startswith(".") and os.path.isfile(P(base).top("src", name, f))]
+                # A folder that the user can't read is guessed by its name
+                # alone; the run that builds the part stops for it.
+                folder = P(base).top("src", name)
+                files = [f for f in ([] if no_permission(folder) else os.listdir(folder))
+                         if not f.startswith(".") and os.path.isfile(os.path.join(folder, f))]
                 decks = [f for f in files if f.lower().endswith(
                     (".pptx", ".ppt", ".odp", ".key"))]
                 return "slides" if name == "slides" or (decks and len(decks) == len(files)) \
@@ -6438,6 +6442,24 @@ def say_kinds(stops, slips):
             "Put the file it was meant to be in its place. Nothing was converted.")
 
 
+def no_permission(path):
+    """The system's reason, such as "Permission denied", if the user has no
+    permission to read the file or folder at path; None otherwise, and for
+    a path where nothing is. The caller must not give a pipe or a device,
+    which this would open."""
+    if os.path.isdir(path):
+        # Listing a folder takes one permission, and opening what it holds
+        # another.
+        return None if os.access(path, os.R_OK | os.X_OK) else os.strerror(errno.EACCES)
+    try:
+        with open(path, "rb"):
+            return None
+    except PermissionError as exc:
+        return exc.strerror
+    except OSError:
+        return None
+
+
 def check_kinds(base):
     """Every file among the part's sources whose name this run knows read
     for its first bytes before any program opens it (filekinds): a
@@ -6445,13 +6467,16 @@ def check_kinds(base):
     run, with no way past; a picture of another kind is a naming slip
     where a page names it. Dot names are passed over, as the part's
     reading passes over them, and so is the lock file of a document open
-    in Word (filekinds.lock_file)."""
+    in Word (filekinds.lock_file). If the user has no permission to read
+    some of the files or folders, the run stops here and lists them all."""
+    import stamps
     project = P(base)
     folder = project.sources()
-    paths = []
+    paths, holding = [], [folder]
     for top, folders, files in os.walk(folder):
         folders[:] = sorted(f for f in folders if not f.startswith(".")
                             and not os.path.islink(os.path.join(top, f)))
+        holding += [os.path.join(top, f) for f in folders]
         paths += [path for path in (os.path.join(top, n) for n in sorted(files)
                                     if not n.startswith(".")) if not filekinds.lock_file(path)]
     # A pipe or a device among them is opened by no program: Pandoc given
@@ -6466,11 +6491,33 @@ def check_kinds(base):
             "program that opened a pipe would wait for whatever writes to it. Take each out "
             "of the folder, or put the file it was meant to be in its place. Nothing was "
             "converted.")
+    closed = [(path, why) for path in holding + [
+        path for path in paths if not stamps.skipped(os.path.basename(path))]
+        for why in [no_permission(path)] if why]
+    if closed:
+        for path, why in closed:
+            say(f"ERROR: {os.path.normpath(os.path.join('src', PART, os.path.relpath(path, folder)))} "
+                f"can't be read ({why}).")
+        die(f"Stopping: the user running this has no permission to read {len(closed)} of the "
+            "part's source files or folders. Give that user permission to read each one, and "
+            "run again. Nothing was converted.")
     # A picture of another kind is a naming slip where a page names it
     # (portable_media_paths), and nothing opens one no page names.
     stops, _slips = kind_problems(paths, lambda path: f"src/{PART}/"
                                   + os.path.relpath(path, folder))
     say_kinds(stops, [])
+
+
+def check_sidecars_folder(base):
+    """If the user has no permission to read the folder of the part's
+    sidecars, print a warning. The run goes on without them, as it does
+    without one sidecar that the user can't read (check_sidecar): to the
+    rest of the run, a sidecar in such a folder isn't there."""
+    why = no_permission(os.path.dirname(P(base).sidecar("image-alt.csv")))
+    if why and not os.environ.get(sandbox.INSIDE):      # the run outside the sandbox printed it
+        say(f"WARNING: sidecars/{PART} can't be read ({why}), so this run goes on without the "
+            "sidecars in it. To use them, give the user running this permission to read the "
+            "folder.")
 
 
 def check_reads(base, pages):
@@ -12456,6 +12503,7 @@ def main():
             f"them, and a part reads only its own folders (src/{PART}/, sidecars/{PART}/). "
             "Put a copy of each file in the link's place. Nothing was converted.")
     check_kinds(base)
+    check_sidecars_folder(base)
     refuse_large_sources(base, PART)
 
     def before(run):

@@ -88,10 +88,11 @@ There are two ways to fix this:
 
 If the message begins with `WARNING` and names a sidecar, see ["so this run goes on without it"](#so-this-run-goes-on-without-it).
 
-Otherwise, you don't have permission to read a source file, a settings file, or a file that a setting names. Give yourself permission to read the file, and run `convert.py` again. On Linux or macOS, for example:
+Otherwise, you don't have permission to read a source file, a folder in `src/`, a settings file, or a file that a setting names. Give yourself permission to read the file or folder, and run `convert.py` again. On Linux or macOS, for example:
 
 ```bash
 chmod u+r src/book/chapter-1.docx
+chmod u+rx src/book/images
 ```
 
 If the file belongs to someone else, ask its owner to give you permission.
@@ -185,7 +186,7 @@ If the message states that the sidecar "can't be given one" or "isn't given one"
 
 The run ignored the sidecar, so the finished book is missing the decisions you recorded there. The warning gives the reason:
 
-- **"Permission denied"**: you don't have permission to read the sidecar. Give yourself permission (on Linux or macOS, `chmod u+r sidecars/book/image-alt.csv`), or ask the sidecar's owner to do so.
+- **"Permission denied"**: you don't have permission to read the sidecar. Give yourself permission (on Linux or macOS, `chmod u+r sidecars/book/image-alt.csv`), or ask the sidecar's owner to do so. If the warning names a folder, such as `sidecars/book`, the run ignored every sidecar in it. Give yourself permission to read the folder (`chmod u+rx sidecars/book`).
 - **"is a link to …, which isn't there"**: the sidecar is a link to a file that doesn't exist. Put the sidecar itself in place of the link.
 - **"isn't a file but a pipe or a device"**: put the sidecar itself in its place.
 
