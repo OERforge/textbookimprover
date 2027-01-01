@@ -245,8 +245,8 @@ def main():
         order.insert(int(order[0] + ".html" in covers), contents)
     unnamed = place_unnamed(tree, dict.fromkeys(order), named)
     # The rest of a chapter Calibre cut is the chapter's.
-    rest = dict(going_on(tree, lambda page, before: page not in inside and epubsource.cut_from(
-        page, before, headings)))
+    rest = dict(going_on(tree, lambda page, before, first: page not in inside
+                         and epubsource.cut_from(page, before, first, headings)))
     notes += [(page + ".html", "cut-from-the-page-before",
                f"Calibre cut it and {before}.html from one file, and the navigation doesn't name it: "
                "contents has it continue that page (continues: true), so they're one again")
@@ -291,9 +291,11 @@ def main():
     meta.update(package.registered)
     for kind, name in (("isbn", "ISBN"), ("doi", "DOI")):
         if len(meta[kind]) > 1:
+            more = len(meta[kind]) - 10
             notes.append(("identifiers", "more-than-one-" + kind,
-                          f"the package gives {', '.join(meta[kind])}; the first is the book's "
-                          f"{name} in project.yaml"))
+                          f"the package gives {', '.join(meta[kind][:10])}"
+                          + (f", and {more} more" if more > 0 else "")
+                          + f"; the first is the book's {name} in project.yaml"))
     for value in package.misnumbered:
         notes.append(("identifiers", "not-what-it-says", f"{value[:200]} isn't an ISBN or a DOI, which "
                       "the package says it is (its form, or its check digit, is wrong), so it isn't "

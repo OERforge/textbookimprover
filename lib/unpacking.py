@@ -1266,21 +1266,22 @@ def place_unnamed(tree, order, named):
 
 def going_on(tree, goes_on):
     """Each page of the tree that the navigation didn't name (place_unnamed)
-    and that goes_on(page, the page before it) says is the rest of it marked
-    as one that continues it, where that one is named, or is such a page
-    itself. Returns [(page, the page before it)]."""
-    marked, before = [], None       # the page before: (its name, whether it's in a chapter)
+    and that goes_on(page, the page before it, the page the chapter they'd be
+    in begins with) says is the rest of it marked as one that continues it,
+    where that one is named, or is such a page itself. Returns [(page, the
+    page before it)]."""
+    marked, before = [], None       # the page before: (its name, its chapter's first, or None)
     waiting = list(reversed(tree))
     while waiting:
         node = waiting.pop()
         page = node.get("page")
         if page is not None:
             rest = node.get("title") is None and bool(
-                before and before[1] and goes_on(page, before[0]))
+                before and before[1] and goes_on(page, *before))
             if rest:
                 node["continues"] = True
                 marked.append((page, before[0]))
-            before = page, rest or node.get("title") is not None
+            before = page, before[1] if rest else page if node.get("title") is not None else None
         elif node.get("generate"):
             before = None
         waiting += reversed(node["items"])

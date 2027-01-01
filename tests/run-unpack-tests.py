@@ -669,7 +669,7 @@ def case_cut_chapter(work):
     (continues: true). Its headings are placed under those open where the
     piece before ends, its tables known by the file each is in, and the
     book's links to it lead to where things are now. A piece that begins
-    with a heading as high as the one before's first, one with an h1, and
+    with a heading as high as the chapter's first, one with an h1, and
     one the navigation names a place in aren't the rest of it, and neither
     is a page before the first the navigation names."""
     import yaml
@@ -683,7 +683,7 @@ def case_cut_chapter(work):
                               f"<p>Words.</p>{table}"),
         "b_split_003.xhtml": ("The Book", '<p id="mid">In the middle.</p><h4>More detail</h4>'
                               f'<p>Words.</p><h3>Second</h3><p id="one">Words.</p>{table}'),
-        "b_split_004.xhtml": ("The Book", '<p>The <a href="b_split_002.xhtml#one">end</a>, <a href='
+        "b_split_004.xhtml": ("The Book", '<h3>Third</h3><p>The <a href="b_split_002.xhtml#one">end</a>, <a href='
                               '"b_split_003.xhtml#one">second</a>.</p>'),
         "b_split_005.xhtml": ("The Book", "<h2>Chapter 2</h2><p>See <a href='b_split_003.xhtml'>the "
                               "middle</a>.</p>"),
@@ -716,7 +716,7 @@ def case_cut_chapter(work):
         return [(tag, said_in(words)[-1]) for tag, words in re.findall(
             r"(?s)<(h[1-6]|figcaption|caption)\b[^>]*>(.*?)</\1>", markup)]
     chapter = [("h1", "1"), ("h2", "First"), ("h3", "Detail"), ("caption", "one"), ("h3", "detail"),
-               ("h2", "Second"), ("caption", "two")]
+               ("h2", "Second"), ("caption", "two"), ("h2", "Third")]
     copied = {}
     for path in glob.glob(os.path.join(P(out).target_dir("copy"), "*.epub")):
         with zipfile.ZipFile(path) as z:

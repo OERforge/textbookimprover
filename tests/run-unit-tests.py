@@ -26388,6 +26388,70 @@ def check_joined_pages():
     ]
 
 
+def check_cut_chapters():
+    """Which pages of an EPUB Calibre cut go on with the one before
+    (epubsource.cut_from, unpacking.going_on): told by the chapter's own
+    first heading, or its h1, and not by the piece's before, which may
+    begin with a lower one; and what an EPUB's navigation and package may
+    hold any number of, read once each: lists of pages in lists, links in
+    links, headings in headings, and ISBNs."""
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import epubsource
+    import unpacking
+
+    def joined(*pieces, named=(0,)):
+        """The pieces, by number, that go on with the one before, each
+        piece a page's body, and named those the navigation names."""
+        headings = {f"b_split_{n:03}": epubsource.headings_of(f"<body>{body}</body>")
+                    for n, body in enumerate(pieces)}
+        tree = [{"page": page, "title": "T" if n in named else None, "items": []}
+                for n, page in enumerate(headings)]
+        return [int(page[-3:]) for page, _before in unpacking.going_on(
+            tree, lambda *pages: epubsource.cut_from(*pages, headings))]
+
+    def package(nav="", given=""):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("META-INF/container.xml",
+                       '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                       '<rootfiles><rootfile full-path="c.opf"/></rootfiles></container>')
+            z.writestr("c.opf", '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
+                       f'<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">{given}</metadata>'
+                       '<manifest><item id="nav" href="nav.xhtml" properties="nav" '
+                       'media-type="application/xhtml+xml"/></manifest><spine/></package>')
+            z.writestr("nav.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub='
+                       f'"http://www.idpf.org/2007/ops"><body>{nav}</body></html>')
+        return epubsource.Package(out)
+    deep = 20000
+    inside = ('<nav epub:type="landmarks"><a href="a#0">no</a></nav>' + '<nav epub:type="page-list">' * deep
+              + '<a href="a#1">1<b>a</b></a>' + '<a href="a#2">2 ' * deep + "</a>" * deep + "</nav>" * deep)
+    headed = ("<h1>One</h1>" + "<h2>Two " * deep + "</h2>" * deep
+              + '<nav epub:type="toc"><ol/></nav><h1>After</h1>')
+    isbns = []
+    for n in range(deep):
+        first = f"978{n:09}"
+        isbns.append(first + str(-sum(int(d) * (1, 3)[k % 2] for k, d in enumerate(first)) % 10))
+    given = "".join(f"<dc:identifier>{one}</dc:identifier>" for one in isbns + isbns[:5])
+    h = {n: f"<h{n}>T</h{n}><p>x</p>" for n in range(1, 7)}
+    return [
+        ("a piece that begins with a section's heading, after one that begins with a lower one, is its "
+         "chapter's", lambda: joined(h[1], h[3], h[2], "<p>x</p>" + h[2], h[2]) == [1, 2, 3, 4]
+         or fail(repr(joined(h[1], h[3], h[2], "<p>x</p>" + h[2], h[2])))),
+        ("one that begins with a heading as high as the chapter's first, or has an h1, isn't, nor is "
+         "one after it", lambda: joined(h[2], h[3], h[2], "<p>x</p>") == [1]
+         and joined(h[2], "<p>x</p>" + h[1], "<p>x</p>") == [] and joined("<p>x</p>", h[4]) == []
+         and joined("<p>x</p>", "<p>x</p>", h[6]) == [1]),
+        ("a chapter's h1 is its own heading wherever in its first piece it is",
+         lambda: joined(h[3] + h[1], h[2]) == [1] and joined(h[3] + h[2], h[2]) == []),
+        ("each link of a list of pages is read once, in order, twenty thousand deep",
+         lambda: timed(lambda: [(said[:4], place) for said, _path, place in package(inside).page_list()],
+                       5) == [("1a", "1"), ("2 2 ", "2")]),
+        ("and each heading before the contents, and each of twenty thousand ISBNs",
+         lambda: timed(lambda: package(headed).contents_title()[:7], 5) == "Two Two"
+         and timed(lambda: package(given=given).registered["isbn"], 5) == isbns),
+    ]
+
+
 def check_page_marks():
     """Where a printed page begins (lib/pagebreaks.py): a mark's number by
     its title, its aria-label, or its words; a mark put at a place by what
@@ -44566,6 +44630,7 @@ GROUPS = [
     ("lib/people.py, the people and organizations a book's settings name", check_people),
     ("lib/identifiers.py, a book's DOI, ISBNs, and address", check_book_identifiers),
     ("lib/joinpages.py, a page that goes on with the one before it", check_joined_pages),
+    ("the files Calibre cuts a chapter into, and an EPUB's navigation read once", check_cut_chapters),
     ("lib/pagebreaks.py, where a printed page begins", check_page_marks),
     ("lib/isbnranges.py, an unhyphenated ISBN's hyphenated form, for the author",
      check_isbn_hints),

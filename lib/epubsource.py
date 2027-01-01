@@ -152,7 +152,8 @@ def registered(meta, unique=None):
             types.setdefault(target[1:], (item.text or "").strip().lower())
     given = sorted(meta.findall("dc:identifier", NS),
                    key=lambda one: unique is None or one.get("id") != unique)
-    found, wrong = {"isbn": [], "doi": []}, []
+    # As a dictionary's keys, whose order is theirs: a package may give any number.
+    found, wrong = {"isbn": {}, "doi": {}}, []
     for one in given:
         value = "".join((one.text or "").split())
         said = (one.get("{%s}scheme" % NS["opf"]) or types.get(one.get("id") or "") or "")
@@ -174,10 +175,8 @@ def registered(meta, unique=None):
             if kind:
                 wrong.append(value)
             continue
-        kind = kind or "isbn"
-        if taken not in found[kind]:
-            found[kind].append(taken)
-    return found, wrong
+        found[kind or "isbn"][taken] = True
+    return {kind: list(taken) for kind, taken in found.items()}, wrong
 
 
 class Package:
@@ -297,10 +296,18 @@ class Package:
         page-list or toc.ncx's."""
         nav, found = self._navigation(self.nav_path, []), []
         base = posixpath.dirname(self.nav_path or "")
-        for one in nav.iter("{%s}nav" % NS["x"]) if nav is not None else ():
-            if "page-list" in (one.get("{%s}type" % NS["epub"]) or "").split():
-                found += [("".join(a.itertext()), a.get("href")) for a in
-                          one.iter("{%s}a" % NS["x"])]
+        # Each element is asked about once, and a link's words are read once:
+        # lists in lists, or links in links, each read for its own, would
+        # cost a navigation document the square of their number.
+        waiting = [] if nav is None else [(nav, False)]
+        while waiting:
+            one, inside = waiting.pop()
+            if inside and one.tag == "{%s}a" % NS["x"]:
+                found.append(("".join(one.itertext()), one.get("href")))
+                continue
+            inside = inside or one.tag == "{%s}nav" % NS["x"] \
+                and "page-list" in (one.get("{%s}type" % NS["epub"]) or "").split()
+            waiting += [(child, inside) for child in reversed(one)]
         if not found:
             ncx = self._navigation(self.ncx_path, [])
             base = posixpath.dirname(self.ncx_path or "")
@@ -323,10 +330,14 @@ class Package:
         if nav is None:
             return None
         before = None
-        for element in nav.iter():
+        waiting = [(nav, False)]        # an element, and whether it's in a heading
+        while waiting:
+            element, headed = waiting.pop()
             name = element.tag.rpartition("}")[2] if isinstance(element.tag, str) else ""
+            waiting += [(child, headed or name in _HEADINGS) for child in reversed(element)]
             if name in _HEADINGS:
-                before = " ".join("".join(element.itertext()).split()) or before
+                if not headed:          # one in another is the other's words
+                    before = " ".join("".join(element.itertext()).split()) or before
             elif name == "nav" and element.get("{%s}type" % NS["epub"]) == "toc":
                 own = next((one for one in element if isinstance(one.tag, str)
                             and one.tag.rpartition("}")[2] in _HEADINGS), None)
@@ -606,17 +617,19 @@ def headings_of(markup):
 _CUT = re.compile(r"(.+_split_)(\d+)\Z")
 
 
-def cut_from(piece, before, headings):
+def cut_from(piece, before, first, headings):
     """Whether the page piece is the rest of a chapter in a file Calibre
-    cut, the last of it being the page before: its name is the next
-    number's, and it begins in the middle of what that one's about, with no
-    h1 in it nor a heading at its start as high as that one's first.
+    cut, which begins with the page first, the last of it being the page
+    before: its name is the next number's, and it begins in the middle of
+    what the chapter's about, with no h1 in it nor a heading at its start as
+    high as the chapter's own, its first, or its h1. A piece of one may
+    begin with a section's heading where the piece before it begins lower.
     headings is {page: headings_of it}."""
     ours, theirs = _CUT.match(piece), _CUT.match(before)
     if not ours or not theirs or ours[1] != theirs[1] or int(ours[2]) != int(theirs[2]) + 1:
         return False
     level, opens, top = headings[piece]
-    above = headings[before][0]
+    above = 1 if headings[first][2] else headings[first][0]
     return not top and not (opens and (above is None or level <= above))
 
 
