@@ -137,7 +137,7 @@ try:
     import presets
     import oerconfig
     from bookcontents import (guess_contents, walk_contents, number_tree,
-                              is_generated, toc_blocks, stem_title, declared_titles,
+                              is_generated, toc_blocks, stem_title, declared_titles, declared_pages,
                               expand_split_sources, contents_from_tree, opener_types,
                               flatten_pages, leave_out, passage_problems, edition_of,
                               edition_notes, edition_link_note, links_to, passage_wants,
@@ -12758,6 +12758,9 @@ def main():
                 die(f"Target {target.name} writes its pages beside the "
                     "sources, which would overwrite the .html sources. Give "
                     "it an output_dir of its own.")
+        # For html-source.lua, here and where a page's variant is read.
+        env["BOOK_PAGES"] = str(len(declared_pages(project.get("contents")))
+                                or len(stems) + len(hand) + len(web))
         html_stems = read_html_to_json(base, web, env, work)
         stems += html_stems
 

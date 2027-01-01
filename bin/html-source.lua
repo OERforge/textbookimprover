@@ -83,8 +83,10 @@ nothing, which is the test.
     suffix: a site or an exporter adds the book's name to every page's
     <title>, and the book's name is the book's, not the page's. The book's
     title comes from project.yaml, which convert.py passes in BOOK_TITLE.
-    Nothing is dropped from a title that is only the book's name. A
-    page with an h1 of its own takes that as its title anyway.
+    A title that is only the book's name, which many EPUBs give every
+    page, is none where the page has one h1 and the book more pages than
+    this (BOOK_PAGES), so the h1 is the title (figures-and-tables.lua).
+    A page with no h1, or several, keeps it.
   - Bold and italic written as a style (<span style="font-weight:
     bold">, as Scribble and many editors' exports write them) are Strong
     and Emph, which is what the reader makes of <b> and <i>: a header
@@ -477,11 +479,23 @@ end
 local SEPARATORS = { ' -- ', ' | ', ' \u{2013} ', ' \u{2014} ', ' - ',
                      ' \u{00B7} ' }
 
+local function spaced_once(text)
+  return (text:gsub('%s+', ' '):gsub('^ ', ''):gsub(' $', ''))
+end
+
+-- Whether a page's title says only what book it's in. Every page of a
+-- website made from such a book was called by the book's name, with that as
+-- a first H1 over the page's own.
+local function only_the_books(title)
+  local book = spaced_once(os.getenv('BOOK_TITLE') or '')
+  return book ~= '' and (tonumber(os.getenv('BOOK_PAGES') or '') or 0) > 1
+    and pandoc.text.lower(spaced_once(title)) == pandoc.text.lower(book)
+end
+
 local function without_book_title(title)
-  local book = (os.getenv('BOOK_TITLE') or ''):gsub('%s+', ' ')
-    :gsub('^ ', ''):gsub(' $', '')
+  local book = spaced_once(os.getenv('BOOK_TITLE') or '')
   if book == '' then return nil end
-  title = title:gsub('%s+', ' '):gsub('^ ', ''):gsub(' $', '')
+  title = spaced_once(title)
   for _, sep in ipairs(SEPARATORS) do
     local suffix = sep .. book
     if #title > #suffix
@@ -1023,6 +1037,10 @@ function Pandoc(doc)
     end
   end })
   lift_h1(doc)
+  if doc.meta.title and only_the_books(pandoc.utils.stringify(doc.meta.title))
+      and count_h1(doc.blocks) == 1 then
+    doc.meta.title = nil
+  end
   local ids = {}
   doc:walk(with_attr(function(el)
     if el.identifier ~= '' then ids[el.identifier] = true end

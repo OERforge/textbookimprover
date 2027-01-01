@@ -1182,6 +1182,56 @@ def case_quoted_titles(work):
     ]
 
 
+def case_titles_of_the_book(work):
+    """A page of a book of several whose <title> is the book's name alone,
+    as many an EPUB gives every page, is called by its one H1; one with no
+    H1, or with two, keeps the title, and so does the one page contents
+    lists."""
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def page(body, title="My  Book"):
+        return f"<html lang='en'><head><title>{title}</title></head><body>{body}</body></html>"
+
+    def build(folder, pages, left_out=()):
+        write(f"{folder}/project.yaml", "project:\n  identifier: org.example.named\n"
+              "  title: My Book\n  contents:\n" + "".join(
+                  f"    - {name}\n" for name in pages if name not in left_out))
+        write(f"{folder}/conversion.yaml", "targets:\n  html:\n    format: html\n")
+        for name, text in pages.items():
+            write(f"{folder}/src/book/{name}.html", text)
+        return subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet",
+             "-d", os.path.join(work, folder)], capture_output=True, text=True,
+            stdin=subprocess.DEVNULL)
+
+    def named(folder, name):
+        with open(os.path.join(work, folder, "output", "html", name + ".html"),
+                  encoding="utf-8") as fh:
+            return [" ".join(re.sub("<[^>]+>", "", words).split()) for _tag, words in
+                    re.findall(r"(?s)<(title|h1)\b[^>]*>(.*?)</\1>", fh.read())]
+    one = "<h1>Chapter One</h1><p>Text.</p>"
+    runs = [build("several", {
+        "one": page(f"<div>{one}</div>"), "none": page("<p>Text.</p>"),
+        "two": page(one + "<h1>Chapter Two</h1><p>Text.</p>"),
+        "own": page(one, "Another name")}), build(
+            "alone", {"one": page(one), "cover": page("<p>Cover.</p>")}, ("cover",))]
+    return [
+        ("a page called by the book's name takes its one H1 as its title, and shows it once",
+         lambda: runs[0].returncode == 0 and named("several", "one") == ["Chapter One"] * 2
+         or fail(repr(named("several", "one")) + runs[0].stderr[-600:])),
+        ("and one with no H1, one with two, one with a title of its own, and the one page "
+         "contents lists keep theirs",
+         lambda: [named("several", "none")[0], named("several", "two")[0], named("several", "own")[0],
+                  named("alone", "one")[0]] == ["My Book", "My Book", "Another name", "My Book"]
+         or fail(repr([named("several", n) for n in ("none", "two", "own")]
+                      + [named("alone", "one")]) + runs[1].stderr[-600:])),
+    ]
+
+
 def case_build_record_kept(work):
     """A run that stops having put nothing in place leaves the last
     build's record as it was, since output/ is as that build left it: one
@@ -22582,6 +22632,7 @@ CASES = [
     ("the last build's record kept by a run that puts nothing in place", case_build_record_kept),
     ("a check-only run's reports", case_check_only_reports),
     ("a title with quotation marks in it", case_quoted_titles),
+    ("a page called by the book's name alone", case_titles_of_the_book),
     ("the build record, of what LaTeX built a PDF with", case_build_record_latex),
     ("the build record, of a PDF Pandoc builds itself", case_build_record_pandoc_route),
     ("the build record, of how a package's pages were placed", case_build_record_packages),
