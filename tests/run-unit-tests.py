@@ -36360,9 +36360,10 @@ def check_axe_report():
          lambda: image.standard == "WCAG 2.0 SC 1.1.1 (A)" and image.fix == "sidecar"
          and by[("slides/deck.html#/two", "axe:link-name", False)].standard
          == "WCAG 2.0 SC 2.4.4 (A); WCAG 2.0 SC 4.1.2 (A)"
-         and by[("slides/deck.html#/two", "axe:link-name", False)].fix == "manual"
+         and by[("slides/deck.html#/two", "axe:link-name", False)].fix == "sidecar"
          and by[("EPUB/text/ch001.xhtml", "axe:region", False)].standard
-         == "axe-core best practice"),
+         == "axe-core best practice"
+         and by[("EPUB/text/ch001.xhtml", "axe:region", False)].fix == "manual"),
         ("dark mode's its own note; a content document's an EPUB's, by its own name",
          lambda: by[("html/a.html", "axe:color-contrast", True)].detail.startswith(
              "In dark mode: Elements must meet")

@@ -112,6 +112,7 @@ class Page:
         self.headings = []          # (level, text)
         self.tables = []            # (has_th, has_caption, role, wrapped)
         self.labeled_links = []     # (aria-label, visible text) of <a>
+        self.nameless_links = []    # the href of each <a> that has no name
         self.formula_headers = []   # (table number, TeX) of a th holding
                                     # only formulas
         self.presentation = False   # a reveal.js presentation (its div)
@@ -261,6 +262,43 @@ def add_text_formula(page, text):
         page.text_formulas.append(text)
 
 
+# The elements that can have a name of their own, and so can give a name to
+# the link around them: a drawing, a formula, a player, a frame, a control.
+NAMING = ("svg", "math", "object", "video", "audio", "iframe", "canvas", "input", "button")
+
+
+def names_link(tag, attributes):
+    """Whether an element, the link itself or one inside it, can give the
+    link a name: it has a label or a title, it's a picture with alt text,
+    or it can have a name of its own (NAMING). The answer is yes in any
+    doubtful case, so that the check reports a link only if nothing in it
+    could be announced."""
+    if attributes.get("aria-hidden") == "true":
+        return tag == "a"           # a link that's hidden isn't announced
+    return tag in NAMING or bool(tag == "img" and (attributes.get("alt") or "").strip()) \
+        or any((attributes.get(name) or "").strip()
+               for name in ("aria-label", "aria-labelledby", "title"))
+
+
+def link_named(link):
+    """Whether a link's element has text, or an element that can name it
+    (names_link). The content of a link inside this one counts for the
+    inner link alone, as it does in _Collector. So the time this takes
+    grows with the page's length, however deeply its links are nested."""
+    todo = [link]
+    while todo:
+        element = todo.pop()
+        tag = element.tag.rsplit("}", 1)[-1]
+        if names_link(tag, element.attrib) or (element.text or "").strip():
+            return True
+        for child in element:
+            if (child.tail or "").strip():
+                return True
+            if child.tag.rsplit("}", 1)[-1] != "a":
+                todo.append(child)
+    return False
+
+
 class _Collector(HTMLParser):
     """Tolerant collection from HTML5, where a page need not be XML."""
 
@@ -271,6 +309,8 @@ class _Collector(HTMLParser):
         self._title = None
         self._table = None
         self._link = None
+        self._unnamed = None        # the href of the link being read, until
+                                    # something in it gives it a name
         self._math = None           # [text parts, depth of spans inside,
                                     # what to do with the text]
         self._header = None         # a th being read: its words, its
@@ -278,6 +318,13 @@ class _Collector(HTMLParser):
                                     # element the parser is
         self._video = None          # a video being read: its address, and
                                     # the kinds of its tracks (text_track)
+
+    def _end_link(self):
+        """Record the link being read if nothing gave it a name. A link ends
+        at its end tag, or, as in a browser, where the next link starts."""
+        if self._unnamed is not None:
+            self.page.nameless_links.append(self._unnamed)
+            self._unnamed = None
 
     def _end_header(self):
         """A th ends: a formula and nothing else in it is a finding."""
@@ -317,6 +364,11 @@ class _Collector(HTMLParser):
             self._video[1].add(text_track(tag, a))
         if a.get("id"):
             self.page.ids.append(a["id"])
+        if tag == "a":
+            self._end_link()
+            self._unnamed = a.get("href")
+        if self._unnamed is not None and names_link(tag, a):
+            self._unnamed = None
         if tag == "span" and self._math is not None:
             self._math[1] += 1
         elif tag == "span" and is_math_span(a.get("class")):
@@ -380,6 +432,8 @@ class _Collector(HTMLParser):
             else:
                 self._math[2](self.page, "".join(self._math[0]))
                 self._math = None
+        if tag == "a":
+            self._end_link()
         if tag == "a" and self._link is not None:
             self.page.labeled_links.append((self._link[0], " ".join(
                 "".join(self._link[1]).split())))
@@ -398,6 +452,8 @@ class _Collector(HTMLParser):
             self._in_wrapper = False
 
     def handle_data(self, data):
+        if data.strip():
+            self._unnamed = None
         if self._header is not None:
             if not self._header["math"]:
                 self._header["words"].append(data)
@@ -472,6 +528,8 @@ def read_xhtml(name, markup):
             page.title = " ".join("".join(el.itertext()).split())
         elif tag == "a" and el.get("href") is not None:
             page.links.append(el.get("href"))
+            if not link_named(el):
+                page.nameless_links.append(el.get("href"))
             if el.get("aria-label") is not None:
                 page.labeled_links.append((el.get("aria-label"), " ".join(shown(el).split())))
         elif tag == "span" and el.get("data-file"):
@@ -586,6 +644,8 @@ def check_page(page, findings):
                 and text.casefold() not in " ".join(label.split()).casefold():
             findings.append(Finding(where, "link-label-without-text",
                                     f"{text[:60]!r} named {label[:80]!r}"))
+    for href in page.nameless_links:
+        findings.append(Finding(where, "link-without-text", href[:200]))
     last = 0
     for level, text in page.headings:
         if not text:
@@ -949,6 +1009,8 @@ DESCRIPTIONS = {
     "image-without-alt": "an img element has no alt attribute",
     "link-label-without-text":
         "a link's aria-label doesn't contain its visible text (WCAG 2.5.3)",
+    "link-without-text":
+        "a link has no text and no picture with alt text, so nothing describes where it goes",
     "image-empty-alt-not-decorative":
         "alt is empty but the image is not marked aria-hidden=\"true\"",
     "image-alt-is-file-name": "an img's alt repeats its file name, or holds a file name or "

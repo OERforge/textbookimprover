@@ -37,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import zipfile
 
 # Pandoc 3.14 looks in the folders PANDOC_DATA_DIRS names for templates,
@@ -87,6 +88,7 @@ BAD = """<!DOCTYPE html><html><head><title></title></head>
 <table><caption>Demand</caption><tr><th scope="col"><math display="inline"><semantics><msub><mi>q</mi><mi>d</mi></msub><annotation encoding="application/x-tex">q_d</annotation></semantics></math></th>
 <th scope="col"> <math><mi>p</mi></math> </th><th scope="col">Price</th></tr>
 <tr><th scope="row"><math><mi>r</mi></math><th scope="row">Rate</th></tr></table></div>
+<a href="other.html"><img src="v.png" alt="" aria-hidden="true"></a>
 <a href="#nowhere">x</a><a href="gone.html">y</a><a href="other.html#no">z</a>
 <a href="other.html" aria-label="DOI for Klein and Stern 2005">https://doi.org/10/b8xx35</a>
 <a href="other.html" aria-label="Note two">2</a>
@@ -112,6 +114,31 @@ encoding="application/x-tex">y</annotation></semantics></math></th></tr></table>
 LABELED = """<html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>L</title></head>
 <body><p><a href="x.xhtml" aria-label="Sales"><img src="c.png" alt="Chart"/> of <span><em>sales</em></span></a></p>
 </body></html>"""
+
+# Links that have no name, then links that have one. The first four hold a
+# picture with no alt text; a decorative picture; nothing; and a picture
+# whose alt text is hidden from a screen reader, in a link with no end tag,
+# which ends where the next link starts. The others have text, a picture's
+# alt text, a label, a title, a drawing, and a formula. The last two are a
+# hidden link and an <a> with no href, which the check should ignore.
+NAMELESS = """<html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>N</title></head>
+<body><p><a href="0"><img src="c.png" alt=""/></a> <a href="1"><img src="c.png" alt="" aria-hidden="true"/></a> <a href="2"> </a>
+<a href="3"><span><img src="c.png" alt="Chart" aria-hidden="true"/></span>%s
+<a href="w">w</a> <a href="p"><em><img src="c.png" alt="Chart"/></em></a>
+<a href="l" aria-label="Sales"></a> <a href="t" title="Sales"></a>
+<a href="s"><svg xmlns="http://www.w3.org/2000/svg"></svg></a>
+<a href="m"><math xmlns="http://www.w3.org/1998/Math/MathML"></math></a>
+<a href="h" aria-hidden="true"></a> <a id="n"></a></p></body></html>"""
+
+
+def nested_links_in_time(count, seconds):
+    """Whether the check finds count nested links, none of which has a name,
+    in under the given seconds of processor time."""
+    page = "<html>" + '<a href="x">' * count + "</a>" * count + "</html>"
+    started = time.process_time()
+    found = outputcheck.read_xhtml("d.xhtml", page).nameless_links
+    return len(found) == count and time.process_time() - started < seconds
+
 
 # Two layout tables marked role="none", ARIA's other name for
 # presentation: one with no header cell or caption, one whose header cell
@@ -273,7 +300,7 @@ def main():
                  "image-alt-is-file-name", "image-alt-is-file-name",
                  "image-alt-placeholder", "image-alt-auto-generated", "image-alt-page-title",
                  "image-alt-credit",
-                 "link-label-without-text", "link-label-without-text",
+                 "link-label-without-text", "link-label-without-text", "link-without-text",
                  "table-without-headers-or-caption",
                  "table-not-in-scroll-region", "table-without-data-cells",
                  "link-to-missing-fragment", "link-to-missing-file",
@@ -326,6 +353,19 @@ def main():
             ("and a link's text is read as it's shown, a picture's alt text in its place",
              lambda: outputcheck.read_xhtml("l.xhtml", LABELED).labeled_links
              == [("Sales", "Chart of sales")]),
+            ("the check reports a link that has no name, by its address, in HTML and XHTML, also "
+             "if its end tag is missing, and doesn't report a link that something in it can name",
+             lambda: expect(
+                 outputcheck.read_html("n.html", NAMELESS % "").nameless_links
+                 == outputcheck.read_xhtml("n.xhtml", NAMELESS % "</a>").nameless_links
+                 == ["0", "1", "2", "3"],
+                 outputcheck.read_html("n.html", NAMELESS % "").nameless_links)
+             and outputcheck.read_xhtml("n.xhtml", NAMELESS % "</a>").parse_error is None
+             and [f.detail for f in bad if f.check == "link-without-text"] == ["other.html"]),
+            # Reading each link again for every link around it took about two
+            # minutes.
+            ("the check takes under 5 seconds for an EPUB's page with 20,000 links nested in one "
+             "another", lambda: nested_links_in_time(20000, 5)),
             # WCAG 2.5.3, where W3C's Understanding document says text used
             # as a symbol isn't a visible label: the good page's note has a
             # way back, a symbol named "Back to reference 1".

@@ -1539,10 +1539,9 @@ def book_metadata(project, resolved, base, numbered, labeled=True):
     if str(resolved["picture_paths"]) != "on":
         ours += latexbuild.PICTURE_FONTS
     if is_ua1(claimed):
-        # LaTeX's own links, a footnote's mark among them, get no /Contents,
-        # which PDF/UA-1 requires of every link (7.18.5); a footnote mark
-        # isn't made a link. (The template loads hyperref after this.)
-        ours += "\\PassOptionsToPackage{hyperfootnotes=false}{hyperref}\n" + UA1_LINKS
+        # PDF/UA-1 requires a /Contents for every link (7.18.5). UA1_LINKS
+        # adds one to each link that has none.
+        ours += UA1_LINKS
     ours += latexbuild.FLOATS_HERE + FIGURE_PLACEMENT[str(resolved["pdf.figures"])]
     ours += RUNNING_HEADS
     # The default page's link color (bin/pdf-layout.yaml), oerlink, where

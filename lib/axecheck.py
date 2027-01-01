@@ -113,6 +113,7 @@ CRITERION_TAG = re.compile(r"wcag(\d)(\d)(\d+)$")
 # the fix is the built-in check's.
 OVERLAPS = {"image-alt": "image-without-alt", "document-title": "no-title",
             "html-has-lang": "no-lang", "label-content-name-mismatch": "link-label-without-text",
+            "link-name": "link-without-text",
             "th-has-data-cells": "table-without-data-cells"}
 # The rules whose result turns on a page's colors, run again in dark mode.
 DARK_RULES = ("color-contrast", "color-contrast-enhanced", "link-in-text-block")

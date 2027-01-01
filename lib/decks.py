@@ -1371,8 +1371,7 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
         # Picture mode in LaTeX's own fonts, where picture_paths is off.
         if not picture_paths:
             macros += latexbuild.PICTURE_FONTS
-        ua1 = latexbuild.is_ua1(standards)
-        if ua1:
+        if latexbuild.is_ua1(standards):
             macros += latexbuild.UA1_LINKS
         macros += "\\ifdefined\\directlua\n" + latexbuild.UM_ALIASES + "\\fi\n"
         # A layout entry's package, by its path in TeX's tree.
@@ -1395,11 +1394,6 @@ def build_pdf(intermediate, base, out_pdf, *, template, filters, language,
                    ] + highlighting.ARGS
         for standard in standards:
             command += ["-M", f"pdfstandard={standard}"]
-        if ua1:
-            # PDF/UA-1 wants a /Contents on every link, and a footnote's
-            # mark, which LaTeX makes a link, gets none; ltx-talk loads
-            # hyperref itself, so the option goes before the class.
-            command += ["-V", "hyperfootnotes-off=true"]
         if title and not meta.get("title") and not meta.get("title-meta"):
             command += ["-M", f"title-meta={title}"]
         # Metadata, not a variable, so the writer escapes it as LaTeX.

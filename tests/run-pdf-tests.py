@@ -18,8 +18,8 @@ Each thing pdf-target.lua, footnote-code.lua, and build-pdf.py add to
 what Pandoc's LaTeX writer does has a check that fails without it: a
 declared header column tagged as row headers, a decorative image an
 artifact rather than a figure, every link's /Contents its visible text
-with any description after it and nothing left over for a link LaTeX
-makes on its own, the division commands written once each from the
+with any description after it, a contents entry's its text and page,
+a footnote mark's "Footnote 1", and no link's the one before it's, the division commands written once each from the
 roles, the page the metadata file made given no heading, every
 formula's MathML both as structure and as an attached file, a code
 block in a footnote set in its note, a passage in another language
@@ -79,6 +79,7 @@ except ImportError:
 
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import highlighting  # noqa: E402
+import latexbuild  # noqa: E402
 import outputcheck  # noqa: E402
 import pdfcheck  # noqa: E402
 import pdfparagraphs  # noqa: E402
@@ -5253,6 +5254,14 @@ def tables(everything):
     return out
 
 
+def expect(holds, shown):
+    """Whether a check holds, its line saying what was found where it
+    doesn't."""
+    if not holds:
+        raise AssertionError(str(shown)[:600])
+    return True
+
+
 def links(reader):
     out = []
     for page in reader.pages:
@@ -7705,6 +7714,139 @@ def code_rows(path):
     return []
 
 
+# A book with each kind of link whose description TextbookImprover or its
+# macros write: contents entries, list-of-figures entries, and footnote
+# marks, which LaTeX makes, and links in the text that hold a formula or a
+# decorative picture. The headings have curly quotes, two hyphens that
+# aren't a dash, a dash, and a formula. The raw \\hyperlink goes where a
+# heading's entry goes and comes right after a footnote mark, and it should
+# have neither's description.
+LINKED_ONE = """# First “words” of\\--it—all
+
+A link to [the value $x^2+\\frac{a}{b}$ of it](https://example.org/math).[^one] After it
+`\\hyperlink{section.1.1}{a link of its own}`{=latex}.
+
+[![](cc.png){width=1cm alt="" aria-hidden="true"}](https://example.org/picture)
+
+[![](cc.png){width=1cm alt="" aria-hidden="true"} Its words](https://example.org/both)
+
+## Power $x^2$ and *“more”*
+
+![A figure with [a link](https://example.org/figure) in it.](cc.png)
+
+[^one]: The note.
+"""
+
+
+# A small LaTeX document with only PDF_MACROS, so that its language needn't
+# be one babel has installed. It has a cross-reference inside a heading,
+# which is a link inside the entry's link, and a footnote mark that's a
+# symbol. build_links also writes it untagged, with a \\hyperlink in a
+# heading, on which LaTeX stops if it has to make the heading plain text.
+LINKED_ALONE = r"""\DocumentMetadata{lang=%s,%s}
+\documentclass{article}
+%s\usepackage{hyperref}
+\begin{document}
+\tableofcontents
+\section{Uno}\label{uno}
+Texto.\footnote{La nota.}
+\section{Dos \ref{uno}%s}
+\renewcommand{\thefootnote}{\fnsymbol{footnote}}
+Texto.\footnote{La otra.}
+\end{document}
+"""
+
+
+def build_links(work):
+    """Build LINKED_ONE as PDF/UA-2 and as PDF/UA-1, with a contents page and
+    a list of figures, and LINKED_ALONE in Spanish, in Polish, and untagged.
+    Return the links of each PDF, by its target's or file's name; veraPDF's
+    rows for the two books; and what the run printed."""
+    os.makedirs(work)
+    for name, text in (
+            ("one.md", LINKED_ONE),
+            ("meta.md", "---\nlof: true\nnumbersections: true\n---\n"),
+            ("project.yaml", "project:\n  title: Links\n  identifier: org.example.links\n"
+             "  language: en-US\n  contents:\n    - generate: toc\n    - one\n"),
+            ("conversion.yaml", "targets:\n"
+             "  pdf:\n    format: pdf\n    pdf:\n      metadata: meta.md\n"
+             "  pdfua:\n    format: pdf\n    pdf:\n      metadata: meta.md\n"
+             "      standard: [ua-1]\n")):
+        with open(place(work, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    png(place(work, "cc.png"), (0, 0, 0))
+    converted = run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], work)
+    found, rows = {}, []
+    for target in ("pdf", "pdfua"):
+        path = place(work, target, "org.example.links.pdf")
+        found[target] = links(pypdf.PdfReader(path)) if os.path.exists(path) else []
+        command = outputcheck.find_validator("verapdf")
+        if command and os.path.exists(path):
+            rows += pdfcheck.run_verapdf(command, path)
+    # In a folder of its own, no book's.
+    alone = tempfile.mkdtemp(dir=work)
+    for name, language, tagging, more in (
+            ("es-MX", "es-MX", "tagging=on,pdfstandard=ua-2", ""),
+            ("pl", "pl", "tagging=on,pdfstandard=ua-2", ""),
+            ("untagged", "es-MX", "tagging=off", r" \protect\hyperlink{section.1}{tres}")):
+        with open(os.path.join(alone, name + ".tex"), "w", encoding="utf-8") as fh:
+            fh.write(LINKED_ALONE % (language, tagging, latexbuild.PDF_MACROS, more))
+        for _ in range(2):
+            ran = run(["lualatex", "-interaction=nonstopmode", name + ".tex"], alone)
+        path = os.path.join(alone, name + ".pdf")
+        found[name] = links(pypdf.PdfReader(path)) \
+            if ran.returncode == 0 and os.path.exists(path) else []
+    return found, rows, converted.stdout + converted.stderr
+
+
+def links_checks(found, rows, said):
+    """The links book's checks (build_links)."""
+    def described(target, kind):
+        return [contents for s, _, contents in found.get(target, []) if s == kind]
+    entries = ["1 First “words” of--it—all, page 1", "1.1 Power x² and “more”, page 1"]
+    return [
+        ("in PDF/UA-2 and PDF/UA-1, the description of a contents entry's link is the entry's "
+         "number, text, and page, with a formula as readable text and quotes and dashes as "
+         "characters",
+         lambda: all(expect([c for c in described(t, "/GoTo") if c in entries] == entries,
+                            described(t, "/GoTo")) for t in ("pdf", "pdfua"))),
+        ("the words \"page\" and \"Footnote\" in a description are in the book's language, or left "
+         "out if the macros have no words for the language; the description of a mark that's a "
+         "symbol has the symbol; and a cross-reference in a heading has no description in "
+         "the contents",
+         lambda: expect(described("es-MX", "/GoTo")
+                        == ["1 Uno, página 1", "2 Dos 1, página 1", None, "Nota al pie 1", None,
+                            "Nota al pie †"]
+                        and described("pl", "/GoTo") == ["1 Uno", "2 Dos 1", None, "1", None, "†"],
+                        (found["es-MX"], found["pl"]))),
+        ("an untagged PDF has none of these descriptions, so LaTeX doesn't stop on a "
+         "\\hyperlink in a heading, which it can't make plain text",
+         lambda: expect(len(found["untagged"]) == 8
+                        and not any(c for _, _, c in found["untagged"]), found["untagged"])),
+        ("the description of an entry in the list of figures is its number, text, and page, with "
+         "no comma after the caption's period",
+         lambda: all("1.1 A figure with a link in it. page 1" in described(t, "/GoTo")
+                     for t in ("pdf", "pdfua"))),
+        ("a footnote mark is a link with the description \"Footnote 1\", in PDF/UA-1 too",
+         lambda: all(described(t, "/GoTo").count("Footnote 1") == 1 for t in ("pdf", "pdfua"))),
+        ("a \\hyperlink in the book's own LaTeX doesn't have the description of the contents entry "
+         "that goes to the same place, or of the footnote mark before it",
+         lambda: described("pdf", "/GoTo").count(None) == 1
+         and described("pdfua", "/GoTo").count("Go to destination section.1.1") == 1),
+        ("the description of a link whose text has a formula holds the formula as readable text",
+         lambda: all([c for _, uri, c in found[t] if "math" in uri]
+                     == ["the value x² + a/b of it"] for t in ("pdf", "pdfua"))),
+        ("the description of a link that holds only a decorative picture is its address, and the "
+         "run prints a line that names the link; a link with text beside the picture has its "
+         "text",
+         lambda: all([c for _, uri, c in found[t] if "picture" in uri or "both" in uri]
+                     == ["https://example.org/picture", "Its words"] for t in ("pdf", "pdfua"))
+         and "where it goes but its address: https://example.org/picture" in said
+         and "address: https://example.org/both" not in said),
+        ("veraPDF finds nothing in the PDF/UA-2 or the PDF/UA-1 book with these links", lambda: expect(not rows, rows)),
+    ]
+
+
 def aaa_checks(aaa_path, aaa_said, latin_path, latin_said, lacking_path, lacking_said):
     """The AAA book's checks (build_aaa): the page for WCAG 1.4.8 (AAA),
     bin/pdf-layout-wcag-aaa.yaml. 12.5pt is 12.45 of the PDF's points,
@@ -7927,7 +8069,7 @@ BOOK_FOLDERS = ("", "-ua1", "-untagged", "-notes", "-footer", "-cover", "-headin
                 "-aaa-lacking", "-fit", "-fit-third", "-columns", "-bars", "-drawn",
                 "-languages", "-rules", "-code", "-code-margins", "-code-tall", "-code-wrap",
                 "-mathfont", "-cff2", "-measured", "-numbered", "-ams", "-doctoc", "-own",
-                "-twice", "-collector", "-converted", "-turned", "-stopped", "-trusted")
+                "-twice", "-collector", "-converted", "-turned", "-stopped", "-trusted", "-links")
 
 
 # A book in amsbook's class, with a contents and a list of figures, whose
@@ -8604,6 +8746,7 @@ BUILDS = {
     "-turned": build_turned,
     "-stopped": build_stopped,
     "-trusted": build_trusted,
+    "-links": build_links,
 }
 
 # The longest builds, started first when they run side by side, in this
@@ -8868,13 +9011,14 @@ def checks(work, built):
         # The caption's link sets its own description for the links LaTeX
         # makes after it, the next entry's line in the list of figures among
         # them, unless \\OERLinkContentsReset clears it for the document.
-        ("its list of figures' lines, one for a caption holding a link and the next, are "
-         "described by hyperref's text, the link in the entry and the caption each by its "
-         "own words",
+        ("each entry in its list of figures has its own description, also the entry of a caption "
+         "that holds a link and the entry after it, and the link has its own text in the entry "
+         "and in the caption",
          lambda: os.path.exists(ua1_path) and [
              contents for s, uri, contents in links(pypdf.PdfReader(ua1_path))
-             if contents and contents.startswith("Go to destination figure")] == [
-             "Go to destination figure.0.1", "Go to destination figure.0.2"] and [
+             if contents and "red square" in contents] == [
+             "1 A red square, its caption holding a linked word. page 1",
+             "2 The same red square, after it. page 1"] and [
              contents for s, uri, contents in links(pypdf.PdfReader(ua1_path))
              if uri.endswith("/figure")] == ["a linked word"] * 2),
         # A one-page book whose heading is its title: no title page, and the
@@ -9513,9 +9657,11 @@ def checks(work, built):
          lambda: "the first section" in goto),
         # The footnote mark, and the contents lines, are links LaTeX
         # makes itself; the reset keeps the last description off them.
-        ("a link LaTeX makes on its own gets no /Contents",
-         lambda: goto.count(None) >= 1
-         and all(c in (None, "the first section") for c in goto)),
+        ("the description of a footnote mark's link is \"Footnote 1\", and no link that LaTeX "
+         "makes has the description of the link before it",
+         lambda: "Footnote 1" in goto and all(
+             c is None or c == "the first section" or re.fullmatch(r"Footnote \d+|.+[.,] page \w+", c)
+             for c in goto)),
         # Latin Modern has no Greek; without the fallback font these are
         # drawn blank.
         ("Greek and symbols written as text are in the PDF's text",
@@ -9596,6 +9742,7 @@ def checks(work, built):
     items += preamble_checks(preamble_path, preamble_source, preamble_said)
     items += aaa_checks(aaa_path, aaa_said, aaa_latin_path, aaa_latin_said, aaa_lacking_path,
                         aaa_lacking_said)
+    items += links_checks(*built["-links"])
     items += fit_checks(fit_path, fit_said, fit_source, fit_third)
     items += columns_checks(columns_path, columns_said, columns_wrapped_path)
     # pdf-target.lua's Math: an empty line in a formula, as texmath writes a

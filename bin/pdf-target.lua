@@ -159,6 +159,8 @@ local function trim(text)
 end
 
 local stringify = pandoc.utils.stringify
+local mathtext = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
+                                           'math-text.lua' }))
 
 
 -- Characters LaTeX would read as markup, in text handed to a macro
@@ -2416,8 +2418,25 @@ function Image(img)
   end
 end
 
+-- A link's text for its description: each formula as the readable text
+-- math-text.lua makes of it (x², a/b), where stringify alone would give
+-- its TeX, and each picture as its alt text.
+local function link_words(content)
+  return squash(stringify(mathtext.texted(content):walk({
+    Image = function(img)
+      if decorative(img) then return {} end
+      local alt = img.attributes["alt"]
+      if alt and alt ~= "" then return pandoc.Str(alt) end
+    end })))
+end
+
+-- The address of a link that goes outside the book, and "" for any other.
+local function outside(target)
+  return target:match("^%a[%w+.-]*:") and target or ""
+end
+
 function Link(link)
-  local text = squash(stringify(link.content))
+  local text = link_words(link.content)
   local description = squash(link.title or "")
   if description == "" then
     description = squash(link.attributes["aria-label"] or "")
@@ -2426,6 +2445,11 @@ function Link(link)
   if description ~= "" and description ~= text then
     contents = (text ~= "" and (text .. " (" .. description .. ")"))
       or description
+  end
+  if contents == "" then
+    contents = outside(link.target)
+    say("[pdf-target] This link has no text and no picture with alt text, so nothing in the "
+        .. "PDF describes where it goes but its address: " .. pandoc.text.sub(link.target, 1, 200))
   end
   if contents == "" then
     return nil
@@ -2880,8 +2904,6 @@ end
 -- element (TOCI) from it made plain, as it does the heading's: the
 -- \texorpdfstring was its first argument there, the formula, and the title
 -- its TeX, "$x^2$".
-local mathtext = dofile(pandoc.path.join({ pandoc.path.directory(PANDOC_SCRIPT_FILE),
-                                           'math-text.lua' }))
 local bookmark_tex, bookmark_warned = {}, {}
 
 -- The writer's handleMathComment (Writers/LaTeX.hs): a formula whose last

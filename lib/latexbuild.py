@@ -910,41 +910,48 @@ def line_length(said):
     return lines, characters / lines, size / 65536
 
 
-# PDF/UA-1 wants a /Contents on every link (7.18.5), LaTeX's own too: a
-# contents line, a cross-reference it makes. hyperref has a plug for that
-# ("Go to destination" and the destination's name, or the address), which
-# would overwrite the text-and-description /Contents pdf-target.lua gives a
-# text link. These plugs write hyperref's text only for a link that has
-# none of its own, made a string as hyperref's own plugs make it (purified,
-# then converted from Unicode), which never applies TeX's dashes and
-# quotation marks: an address's or a destination's "--" and "`" are kept,
-# in braces or not, as pdf-target.lua's Link keeps a link's text. As
-# \pdfstringdef made them, "--" in a brace group, or in a destination's
-# name, was a dash, and a backslash in an address ended its description.
+# PDF/UA-1 requires a /Contents for every link (7.18.5). A link in the
+# book's text has one from pdf-target.lua, and the link of a contents entry
+# or a footnote mark has one from PDF_MACROS (\__oer_link_own:n). Any other
+# link, such as a cross-reference in the book's own LaTeX, has none, and
+# these macros write the one hyperref's own plug would write: "Go to
+# destination" and the destination's name, or the link's address. They make
+# the text a string as hyperref's plugs do, purifying it and converting it
+# from Unicode. That keeps "--" and "`" in an address or a destination's
+# name as they are, in braces or not. \pdfstringdef, used here before,
+# turned "--" in a brace group or in a destination's name into a dash, and
+# ended an address's description at a backslash.
 UA1_LINKS = r"""\ExplSyntaxOn
-\tl_new:N \l__oer_link_hyp_contents_tl
 \cs_new_protected:Npn \__oer_link_hyp_contents:nn #1#2
   {
-    \tl_if_empty:NT \g__oer_link_contents_tl
-      {
-        \pdf_purify:nN {#2} \l__oer_link_hyp_contents_tl
-        \pdf_string_from_unicode:nVN { utf16/hex }
-          \l__oer_link_hyp_contents_tl \l__oer_link_hyp_contents_tl
-        \pdfannot_dict_put:nne {link/#1}{Contents}{\l__oer_link_hyp_contents_tl}
-      }
+    \tl_if_blank:VT \l__oer_link_own_tl
+      { \pdf_purify:nN {#2} \l__oer_link_own_tl }
+    \__oer_link_described:n {#1}
   }
 \AddToHook{begindocument/end}
   {
     \socket_if_exist:nT {hyp/link/GoTo/Contents}
       {
         \socket_new_plug:nnn {hyp/link/GoTo/Contents}{oer}
-          { \__oer_link_hyp_contents:nn {GoTo} {Go~to~destination~#1} }
+          {
+            \tl_if_empty:NT \g__oer_link_contents_tl
+              {
+                \__oer_link_own:n {#1}
+                \__oer_link_hyp_contents:nn {GoTo} {Go~to~destination~#1}
+              }
+          }
         \socket_assign_plug:nn {hyp/link/GoTo/Contents}{oer}
       }
     \socket_if_exist:nT {hyp/link/URI/Contents}
       {
         \socket_new_plug:nnn {hyp/link/URI/Contents}{oer}
-          { \__oer_link_hyp_contents:nn {URI} {#1} }
+          {
+            \tl_if_empty:NT \g__oer_link_contents_tl
+              {
+                \tl_clear:N \l__oer_link_own_tl
+                \__oer_link_hyp_contents:nn {URI} {#1}
+              }
+          }
         \socket_assign_plug:nn {hyp/link/URI/Contents}{oer}
       }
   }
@@ -3789,12 +3796,156 @@ PDF_MACROS = r"""\ExplSyntaxOn
     \text_declare_purify_equivalent:Nn \href { \__oer_purify_href:w }
     \text_declare_purify_equivalent:Nn \hyperref { \__oer_purify_hyperref:w }
   }
+% LaTeX makes some links itself, and these macros describe two kinds of
+% them: an entry's link in the contents, the list of figures, or the list
+% of tables, and a footnote mark's link. An entry's description is its
+% number, its text made plain, and its page: "1.1 A section, page 5". A
+% mark's is "Footnote 1", because a person who moves from link to link
+% would otherwise hear only "1". The words "page" and "Footnote" are in the
+% book's language if \__oer_words:N has them, and left out otherwise. An
+% entry that ends with a period, as a caption often does, has no comma
+% before the page.
+%
+% A link has an entry's description only if it goes where the entry goes,
+% so a \ref in a heading doesn't have the heading's. A link has a mark's
+% description only while LaTeX sets the mark, so a \ref to a note doesn't
+% have the mark's. The description is set in the link's own group, as
+% hyperref's plugs set theirs, so the next link doesn't have it. A link
+% inside that link would, so the plug removes it there.
+%
+% The macros do this only in a tagged PDF. \pdf_purify:nN stops LaTeX on an
+% entry that holds, say, a \hyperlink. LaTeX's tagging purifies the same
+% text, so a tagged build stops on such an entry anyway, but an untagged
+% build doesn't.
+\tl_new:N \l__oer_link_own_tl
+\tl_new:N \l__oer_link_page_tl
+\tl_new:N \g__oer_entry_text_tl
+\tl_new:N \g__oer_entry_page_tl
+\tl_new:N \g__oer_entry_dest_tl
+\bool_new:N \g__oer_note_mark_bool
+\cs_new:Npn \__oer_language:w #1 - #2 \q_stop { \str_lowercase:n {#1} }
+\cs_new:Npn \__oer_language:n #1 { \__oer_language:w #1 - \q_stop }
+\cs_generate_variant:Nn \__oer_language:n { e }
+\cs_new:Npn \__oer_words:N #1
+  {
+    \str_case:en { \__oer_language:e { \GetDocumentProperty {document/lang} } }
+      {
+        {ca} { #1 {Nota~al~peu} {pàgina} }
+        {da} { #1 {Fodnote} {side} }
+        {de} { #1 {Fußnote} {Seite} }
+        {en} { #1 {Footnote} {page} }
+        {es} { #1 {Nota~al~pie} {página} }
+        {fr} { #1 {Note} {page} }
+        {it} { #1 {Nota} {pagina} }
+        {nb} { #1 {Fotnote} {side} }
+        {nl} { #1 {Voetnoot} {pagina} }
+        {nn} { #1 {Fotnote} {side} }
+        {no} { #1 {Fotnote} {side} }
+        {pt} { #1 {Nota~de~rodapé} {página} }
+        {sv} { #1 {Fotnot} {sida} }
+      }
+  }
+\cs_new:Npn \__oer_entry_number:n #1 { #1 ~ }
+% Pandoc's LaTeX writer writes curly quotes and dashes as TeX's ligatures
+% (``, '', --, ---). This replaces each ligature with its character, inside
+% brace groups too, as in \emph{``so''}. The writer writes two hyphens that
+% aren't a dash as -\/-, which this leaves alone.
+\cs_new_protected:Npn \__oer_ligatures:N #1
+  {
+    \regex_replace_all:nnN { --- } { \x{2014} } #1
+    \regex_replace_all:nnN { -- } { \x{2013} } #1
+    \regex_replace_all:nnN { `` } { \x{201C} } #1
+    \regex_replace_all:nnN { '' } { \x{201D} } #1
+    \regex_replace_all:nnN { ` } { \x{2018} } #1
+    \regex_replace_all:nnN { ' } { \x{2019} } #1
+  }
+\AddToHookWithArguments { cmd/contentsline/before }
+  {
+    \tl_gset:Nn \g__oer_entry_text_tl {#2}
+    \tl_gset:Nn \g__oer_entry_page_tl {#3}
+    \tl_gset:Nn \g__oer_entry_dest_tl {#4}
+  }
+\AddToHookWithArguments { cmd/contentsline/after } { \tl_gclear:N \g__oer_entry_dest_tl }
+\AddToHook { fnmark/begin } { \bool_gset_true:N \g__oer_note_mark_bool }
+\AddToHook { fnmark/end } { \bool_gset_false:N \g__oer_note_mark_bool }
+% \fnsymbol makes a footnote mark a symbol, such as a dagger. These
+% equivalents put the symbol in the mark's description. Without them the
+% description has the name of the symbol's command.
+\cs_new_protected:Npn \__oer_mark_symbols:
+  {
+    \exp_args:Nc \text_declare_purify_equivalent:Nn { TextOrMath \c_space_tl } { \use_i:nn }
+    \text_declare_purify_equivalent:Nn \textasteriskcentered {*}
+    \text_declare_purify_equivalent:Nn \textdagger {†}
+    \text_declare_purify_equivalent:Nn \textdaggerdbl {‡}
+    \text_declare_purify_equivalent:Nn \textsection {§}
+    \text_declare_purify_equivalent:Nn \textparagraph {¶}
+    \text_declare_purify_equivalent:Nn \textbardbl {‖}
+  }
+% Sets \l__oer_link_own_tl to the description of a link to destination #1,
+% or to nothing if the link is neither an entry's nor a mark's.
+\cs_new_protected:Npn \__oer_link_own:n #1
+  {
+    \tl_clear:N \l__oer_link_own_tl
+    \bool_if:NTF \g__oer_note_mark_bool
+      {
+        \__oer_mark_symbols:
+        \exp_args:Nv \pdf_purify:nN { @thefnmark } \l__oer_link_own_tl
+        \tl_if_blank:VF \l__oer_link_own_tl
+          {
+            \tl_set:Ne \l__oer_link_own_tl
+              { \tl_trim_spaces:e { \__oer_words:N \use_i:nn \c_space_tl \l__oer_link_own_tl } }
+          }
+      }
+      {
+        \bool_lazy_and:nnT
+          { ! \tl_if_blank_p:V \g__oer_entry_dest_tl }
+          { \str_if_eq_p:ee {#1} { \g__oer_entry_dest_tl } }
+          {
+            \text_declare_expand_equivalent:Nn \numberline \__oer_entry_number:n
+            \tl_set_eq:NN \l__oer_link_own_tl \g__oer_entry_text_tl
+            \__oer_ligatures:N \l__oer_link_own_tl
+            \exp_args:NV \pdf_purify:nN \l__oer_link_own_tl \l__oer_link_own_tl
+            \exp_args:NV \pdf_purify:nN \g__oer_entry_page_tl \l__oer_link_page_tl
+            \bool_lazy_or:nnF
+              { \tl_if_blank_p:V \l__oer_link_page_tl }
+              { \tl_if_blank_p:e { \__oer_words:N \use_ii:nn } }
+              {
+                \regex_match:nVF { [.!?] \Z } \l__oer_link_own_tl
+                  { \tl_put_right:Nn \l__oer_link_own_tl { , } }
+                \tl_put_right:Ne \l__oer_link_own_tl
+                  { ~ \__oer_words:N \use_ii:nn \c_space_tl \l__oer_link_page_tl }
+              }
+          }
+      }
+  }
+% Writes \l__oer_link_own_tl as the /Contents of a link of kind #1 (GoTo or
+% URI).
+\cs_new_protected:Npn \__oer_link_described:n #1
+  {
+    \pdf_string_from_unicode:nVN { utf16/hex } \l__oer_link_own_tl \l__oer_link_own_tl
+    \pdfannot_dict_put:nne {link/#1}{Contents}{\l__oer_link_own_tl}
+  }
 \AddToHook{begindocument}
   {
     \socket_if_exist:nT {hyp/link/URI/Contents}
       { \socket_assign_plug:nn {hyp/link/URI/Contents} {noop} }
     \socket_if_exist:nT {hyp/link/GoTo/Contents}
-      { \socket_assign_plug:nn {hyp/link/GoTo/Contents} {noop} }
+      {
+        \socket_new_plug:nnn {hyp/link/GoTo/Contents}{oer-own}
+          {
+            \tl_if_empty:NT \g__oer_link_contents_tl
+              {
+                \tag_if_active:T
+                  {
+                    \__oer_link_own:n {#1}
+                    \tl_if_blank:VTF \l__oer_link_own_tl
+                      { \pdfannot_dict_remove:nn {link/GoTo}{Contents} }
+                      { \__oer_link_described:n {GoTo} }
+                  }
+              }
+          }
+        \socket_assign_plug:nn {hyp/link/GoTo/Contents} {oer-own}
+      }
   }
 % A picture in a caption, which goes to the list of figures' file with
 % it: Pandoc's writer sets one without a size in \pandocbounded, which

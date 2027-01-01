@@ -230,6 +230,8 @@ Its text.
 
 Produce where they meet.
 
+They meet [at $q^2$](https://example.org/meet).
+
 [^p]: Marginal revenue and marginal cost.
 
     Each is [per unit](https://example.org/unit).
@@ -3123,6 +3125,15 @@ def link_contents(path):
     return found
 
 
+def goto_contents(path):
+    """The /Contents of each link to a place in the PDF, in order."""
+    with pikepdf.open(path) as pdf:
+        return [str(annot.get("/Contents", "")) for page in pdf.pages
+                for annot in page.obj.get("/Annots") or []
+                if annot.get("/Subtype") == "/Link" and annot.get("/A") is not None
+                and annot.A.get("/S") == "/GoTo"]
+
+
 def misdirected_marks(path):
     """The footnote marks whose link goes to a page other than their
     note's: the link's destination, resolved, against the first page the
@@ -3925,10 +3936,15 @@ def case_pdf_settings(work):
          and pikepdf.open(built).pdf_version == "1.7"),
         ("an aspect ratio that isn't one stops the run, saying what it takes",
          lambda: wrong.returncode != 0 and "slides.aspect_ratio is 'wide'" in wrong.stderr),
-        ("in PDF/UA-1 a footnote's mark is tied to its note too, though no link, and a"
-         " section's footnote's link has its text for /Contents",
-         lambda: footnote_ties(agenda) == (1, 0, 1, 0, 0)
+        ("in PDF/UA-1 a footnote mark is tied to its note and is a link to it with the"
+         " description \"Footnote 1\", and a link in a section's footnote has its text for"
+         " /Contents",
+         lambda: footnote_ties(agenda) == (1, 0, 0, 0, 0) and misdirected_marks(agenda) == 0
+         and any(contents == "Footnote 1" for contents in goto_contents(agenda))
          and link_contents(agenda).get("https://example.org/unit") == "per unit"),
+        ("the description of a link whose text has a formula holds the formula as readable"
+         " text",
+         lambda: link_contents(agenda).get("https://example.org/meet") == "at q²"),
         ("with the captions' repair off, the artifact LaTeX makes of a table's repeated"
          " head stays, and its footnote's mark with it, tied as the other is",
          lambda: unrepaired.returncode == 0
@@ -3958,7 +3974,7 @@ def case_pdf_settings(work):
          lambda: figure_captions(labels) == [["P"], ["P"], ["Lbl", "P"], ["P"]]),
     ]
     if ran:
-        checks.insert(1, ("veraPDF passes them as PDF/UA-1: the footnote's mark no link, "
+        checks.insert(1, ("veraPDF passes them as PDF/UA-1, with each footnote mark a link and "
                           "the agenda's heading an H1",
                           lambda: verapdf_found_nothing(check)))
         checks.append(("and veraPDF passes that PDF as PDF/UA-2",
