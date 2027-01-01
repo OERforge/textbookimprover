@@ -1060,6 +1060,66 @@ def case_build_record(work):
     ]
 
 
+def case_check_only_reports(work):
+    """A check-only run writes the reports a run writes of its pages, and
+    takes none away: what an EPUB built by hand claims goes by one."""
+    def write(name, text):
+        path = os.path.join(work, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb" if isinstance(text, bytes) else "w",
+                  **({} if isinstance(text, bytes) else {"encoding": "utf-8"})) as fh:
+            fh.write(text)
+
+    def build(*extra):
+        return subprocess.run(
+            ["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick", "--quiet",
+             *extra], cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    folder = os.path.join(work, "output", "reports", "book")
+    asked = {"image-alt-missing.csv", "table-captions-missing.csv", "bare-links-new.csv"}
+
+    def reports():
+        found = {}
+        for name in asked:
+            if os.path.isfile(os.path.join(folder, name)):
+                with open(os.path.join(folder, name), encoding="utf-8-sig") as fh:
+                    found[name] = fh.read()
+        return found
+    write("project.yaml", "project:\n  identifier: org.example.check\n  title: Check\n"
+          "  contents:\n    - one\n")
+    write("conversion.yaml", "targets:\n  epub:\n    format: epub3\n")
+    write("src/book/dot.png", b"")
+    solid_png(os.path.join(work, "src", "book", "dot.png"))
+    write("src/book/one.md", "# One\n\n![](dot.png)\n\n![IMG_2041](dot.png)\n\n"
+          "See <https://example.org/a>.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n")
+    alone = build("--check-only")
+    at_first = reports()
+    full = build()
+    whole = reports()
+    again = build("--check-only")
+    kept = reports()
+    by_hand = subprocess.run(
+        ["python3", os.path.join(BIN, "build-epub.py"), "--no-sandbox", "-d", work, "--target",
+         "epub"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    write("src/book/one.md", "# One\n\nWords alone.\n")
+    nothing = build("--check-only")
+    return [
+        ("a check-only run writes what a run does of the alt text, captions, and links a person "
+         "is asked about, with none of them there before",
+         lambda: alone.returncode == full.returncode == 0 and asked == set(at_first)
+         and at_first == whole and "IMG_2041" in whole["image-alt-missing.csv"]
+         or fail(repr((at_first, whole)) + alone.stderr[-600:] + full.stderr[-600:])),
+        ("and after a run it leaves them, so an EPUB built by hand claims no more than the run's",
+         lambda: again.returncode == 0 and kept == whole and by_hand.returncode == 0
+         and "alternativeText" not in by_hand.stderr and "may not describe" in by_hand.stderr
+         and "features " in by_hand.stderr
+         or fail(repr((again.returncode, kept == whole, by_hand.returncode)) + by_hand.stdout[-900:]
+                 + again.stderr[-600:] + by_hand.stderr[-600:])),
+        ("one of the last run's goes where there's nothing left to ask",
+         lambda: nothing.returncode == 0 and not reports()
+         or fail(repr(reports()) + nothing.stderr[-600:])),
+    ]
+
+
 def case_build_record_kept(work):
     """A run that stops having put nothing in place leaves the last
     build's record as it was, since output/ is as that build left it: one
@@ -22458,6 +22518,7 @@ CASES = [
     ("a moment that names none, and one LuaLaTeX can't date a PDF by", case_late_moment),
     ("the build record, of what a run built and with what", case_build_record),
     ("the last build's record kept by a run that puts nothing in place", case_build_record_kept),
+    ("a check-only run's reports", case_check_only_reports),
     ("the build record, of what LaTeX built a PDF with", case_build_record_latex),
     ("the build record, of a PDF Pandoc builds itself", case_build_record_pandoc_route),
     ("the build record, of how a package's pages were placed", case_build_record_packages),

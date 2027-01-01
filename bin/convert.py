@@ -11630,6 +11630,61 @@ def write_fidelity(losses, report):
             + f"); see {os.path.basename(report)}.")
 
 
+def write_page_reports(collected, reports, paths, targets, work):
+    """What the filter found in the pages and a person has to settle or may
+    want to know, once for a book: the collected rows as reports, and what
+    has no report said.
+
+    A PowerPoint deck's own reports are its checks', about the deck itself,
+    written before it was converted (deckrun.py); what the filter finds in
+    its intermediate is the same deck's, and isn't reported again."""
+    missing = [] if PPTX_RUN else write_report(
+        collected["captions_missing"], reports["table_captions_missing"],
+        "Label,Description,Source,Excerpt,Drafted by,Reviewed",
+        "table(s) needing a description", paths["table_captions"])
+    if not PPTX_RUN:
+        write_report(
+            collected["alt_missing"], reports["image_alt_missing"],
+            "Image,Alt,Source,Reason,CurrentAlt,Drafted by,Reviewed",
+            "image(s) needing alt text", paths["image_alt"],
+            "Use [decorative] in the Alt column for images that carry no "
+            "meaning.")
+        write_bare_links(collected["bare_links"], reports["bare_links_new"],
+                         paths["bare_links"])
+        warn_math_keep(paths["math_keep"], collected["math_kept"],
+                       [key for key in set(sidecars.MATH_SETTINGS.values())
+                        if not any(t[key] for t in targets)])
+        warn_unreviewed(paths)
+    warn_title_numbers(collected["title_numbers"])
+    say_title_formulas(collected["title_formulas"],
+                       [t.name for t in targets if t.format not in ("markdown", "source")])
+    say_headings_moved(collected["headings_moved"])
+    if PPTX_RUN:
+        deck_math_report(collected, reports, paths, targets, work)
+    else:
+        write_report(collected["math"], reports["math_repaired"],
+                     "Kind,Page,Before,After", "math repair(s)", None,
+                     "Each is an equation's characters repaired, math "
+                     "typed as text made an equation, or an en dash in text "
+                     "made a minus sign; math.repair_equations, "
+                     "math.from_text, and math.minus_in_text turn them off.")
+    write_report(collected["spacers"], reports["spacer_images"],
+                 "Image,Source,Width,Action", "spacer image(s) handled")
+    write_report(collected["ids_renamed"], reports["ids_renamed"],
+                 "Page,Id,Kept by,Renamed,New id", "id(s) renamed", None,
+                 "Two elements on one page had each of these ids, and a "
+                 "link to one reaches the element that kept it; where a "
+                 "link meant the other, give one of them another id in "
+                 "the source.")
+    labels = {row[0] for row in missing}
+    if missing and len(labels) < len(missing):
+        # The sidecar is keyed on the label alone, so one description
+        # would be applied to every table sharing that label.
+        say("Note: the same label appears in more than one document.")
+        say("Only one description can apply per label; check the Source "
+            "column.")
+
+
 def write_bare_links(rows_file, report, sidecar):
     """The bare links no sidecar row decides, one row per address with the
     pages it's on and the text before its first use; or no report when
@@ -12841,6 +12896,10 @@ def main():
             say(line)
 
         if args.check_only:
+            if not PPTX_RUN:
+                judge_alt_text(collected["alt_seen"], collected["alt_missing"],
+                               first["images.alt_placeholders"] or (), base, DECK_RUN)
+            write_page_reports(collected, reports, paths, targets, work)
             say("Check only: the reports are written; nothing was rendered "
                 "or packaged.")
             return 0
@@ -12994,54 +13053,7 @@ def main():
         project = book_project
 
         # ---- 5. reports, once per book ----------------------------------------
-        # A PowerPoint deck's are its checks', about the deck itself, written
-        # before it was converted (deckrun.py); what the filter finds in its
-        # intermediate is the same deck's, and isn't reported again.
-        missing = [] if PPTX_RUN else write_report(
-            collected["captions_missing"], reports["table_captions_missing"],
-            "Label,Description,Source,Excerpt,Drafted by,Reviewed",
-            "table(s) needing a description", paths["table_captions"])
-        if not PPTX_RUN:
-            write_report(
-                collected["alt_missing"], reports["image_alt_missing"],
-                "Image,Alt,Source,Reason,CurrentAlt,Drafted by,Reviewed",
-                "image(s) needing alt text", paths["image_alt"],
-                "Use [decorative] in the Alt column for images that carry no "
-                "meaning.")
-            write_bare_links(collected["bare_links"], reports["bare_links_new"],
-                             paths["bare_links"])
-            warn_math_keep(paths["math_keep"], collected["math_kept"],
-                           [key for key in set(sidecars.MATH_SETTINGS.values())
-                            if not any(t[key] for t in targets)])
-            warn_unreviewed(paths)
-        warn_title_numbers(collected["title_numbers"])
-        say_title_formulas(collected["title_formulas"],
-                           [t.name for t in targets if t.format not in ("markdown", "source")])
-        say_headings_moved(collected["headings_moved"])
-        if PPTX_RUN:
-            deck_math_report(collected, reports, paths, targets, work)
-        else:
-            write_report(collected["math"], reports["math_repaired"],
-                         "Kind,Page,Before,After", "math repair(s)", None,
-                         "Each is an equation's characters repaired, math "
-                         "typed as text made an equation, or an en dash in text "
-                         "made a minus sign; math.repair_equations, "
-                         "math.from_text, and math.minus_in_text turn them off.")
-        write_report(collected["spacers"], reports["spacer_images"],
-                     "Image,Source,Width,Action", "spacer image(s) handled")
-        write_report(collected["ids_renamed"], reports["ids_renamed"],
-                     "Page,Id,Kept by,Renamed,New id", "id(s) renamed", None,
-                     "Two elements on one page had each of these ids, and a "
-                     "link to one reaches the element that kept it; where a "
-                     "link meant the other, give one of them another id in "
-                     "the source.")
-        labels = {row[0] for row in missing}
-        if missing and len(labels) < len(missing):
-            # The sidecar is keyed on the label alone, so one description
-            # would be applied to every table sharing that label.
-            say("Note: the same label appears in more than one document.")
-            say("Only one description can apply per label; check the Source "
-                "column.")
+        write_page_reports(collected, reports, paths, targets, work)
 
         # ---- 5.5 EPUBs, per epub3 target -------------------------------------
         # A source target's, given back, among them, for the check.
