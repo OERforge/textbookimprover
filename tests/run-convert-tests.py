@@ -8765,6 +8765,64 @@ def case_part_without_folder(work):
     ]
 
 
+def case_no_permission(work):
+    """If the user has no permission to read a sidecar, the run prints a
+    warning and goes on without the sidecar. If the user has no permission
+    to read a source file, the run stops and names the file. Neither ends
+    in a Python traceback. Root can read any file, so as root this case
+    checks only that both runs finish."""
+    os.makedirs(work)
+    with open(place(work, "page.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Page\n\n![](one.png)\n")
+    solid_png(place(work, "one.png"), 4, 4, (255, 0, 0))
+    with open(place(work, "project.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("project:\n  title: No Permission\n  identifier: org.example.closed\n")
+    os.makedirs(os.path.dirname(place(work, "image-alt.csv")), exist_ok=True)
+    with open(place(work, "image-alt.csv"), "w", encoding="utf-8") as fh:
+        fh.write("Image,Alt\none.png,A red square\n")
+
+    def run_without(name):
+        os.chmod(place(work, name), 0)
+        done = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
+                       cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        os.chmod(place(work, name), 0o644)
+        return done
+
+    def page():
+        path = os.path.join(work, "output", "html", "page.html")
+        if not os.path.exists(path):
+            return ""
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    root = os.geteuid() == 0
+    sidecar = run_without("image-alt.csv")
+    without_alt = page()
+    allowed = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
+                      cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    with_alt = page()
+    source = run_without("page.md")
+
+    def fail(message):
+        raise AssertionError(message)
+
+    return [
+        ("a sidecar that the user can't read: the run warns and converts the page without it",
+         lambda: sidecar.returncode == 0 and (root or (
+             "image-alt.csv can't be read (Permission denied)" in sidecar.stderr + sidecar.stdout
+             and "A red square" not in without_alt))
+         or fail(str(sidecar.returncode) + sidecar.stderr[-600:])),
+        ("once the user can read the sidecar, the next run builds the page again with it",
+         lambda: allowed.returncode == 0 and "A red square" in with_alt
+         or fail(str(allowed.returncode) + allowed.stderr[-600:])),
+        ("a source that the user can't read: the run stops and names it, with no traceback",
+         lambda: "Traceback" not in source.stderr and (root or (
+             source.returncode == 1 and "src/book/page.md can't be read (Permission denied)"
+             in source.stderr and "Nothing was converted" in source.stderr))
+         or fail(str(source.returncode) + source.stderr[-600:])),
+    ]
+
+
 def case_two_parts(work):
     """A project whose src/ holds a book and decks builds each part in a
     run of its own: each target from its part, each part's reports and
@@ -22850,6 +22908,7 @@ CASES = [
     ("footnotes grouped as the contents group the pages", case_notes_groups),
     ("a Markdown source", case_markdown),
     ("a book laid out with src/book/ and sidecars/book/", case_tree_layout),
+    ("a sidecar and a source file that the user has no permission to read", case_no_permission),
     ("a book and its decks in one project, each a part", case_two_parts),
     ("a part the project names that has no folder", case_part_without_folder),
     ("a target built beside its folder and swapped in", case_built_beside),

@@ -218,7 +218,7 @@ def skipped(name, is_folder=False, allow=()):
             or name in SKIPPED_NAMES or name.endswith(":Zone.Identifier"))
 
 
-def tree_entries(folder, allow=(), root=None):
+def tree_entries(folder, allow=(), root=None, unread=None):
     """Each file under folder that the stamp counts, as [path, digest], its
     path relative to folder with / between the names, sorted. A link is
     counted by where it points and, for a file, by the bytes there too. A
@@ -227,7 +227,19 @@ def tree_entries(folder, allow=(), root=None):
     has what's there counted under the link's path, so a changed file in
     it is a change; a link inside that folder is counted by where it
     points alone. One leading out of the project is counted by where it
-    points, since a run's read checks refuse it."""
+    points, since a run's read checks refuse it.
+
+    If the user has no permission to read a file, this raises
+    PermissionError, unless unread is given: then the file is counted as
+    that word in place of its digest."""
+    def digest_of(path):
+        try:
+            return file_digest(path)
+        except PermissionError:
+            if unread is None:
+                raise
+            return unread
+
     entries = []
     if not os.path.isdir(folder):
         return entries
@@ -244,14 +256,15 @@ def tree_entries(folder, allow=(), root=None):
             relative = os.path.relpath(path, folder).replace(os.sep, "/")
             if os.path.islink(path):
                 target = os.readlink(path)
-                content = file_digest(path) if os.path.isfile(path) else ""
+                content = digest_of(path) if os.path.isfile(path) else ""
                 entries.append([relative, "link:" + target + ":" + content])
                 real = os.path.realpath(path)
                 if top and os.path.isdir(path) and not _within(real, inside) \
                         and _within(real, top):
-                    entries += [[relative + "/" + p, d] for p, d in tree_entries(real, allow)]
+                    entries += [[relative + "/" + p, d] for p, d in
+                                tree_entries(real, allow, unread=unread)]
             elif os.path.isfile(path):
-                entries.append([relative, file_digest(path)])
+                entries.append([relative, digest_of(path)])
             else:
                 # A pipe or a device is never read, which would wait
                 # forever or never end.
@@ -379,17 +392,18 @@ def environment_values(fmt, environ=None):
     return found
 
 
-def top_entries(root, part, named=()):
+def top_entries(root, part, named=(), unread=None):
     """What a target reads outside its part's sources, as [path, digest]:
     the part's sidecars, and each file named (by a setting, resolved),
     each path relative to root. A file that isn't there is counted as
     missing, so making it is a change. The settings files aren't counted
     here: what they say is the settings digest's, by what it resolves to,
     so a comment changes nothing and one target's setting rebuilds that
-    target alone."""
+    target alone. unread is for a sidecar that the user has no permission
+    to read (tree_entries)."""
     sidecars = os.path.join(root, "sidecars", part)
     return [["sidecars/" + part + "/" + path, digest]
-            for path, digest in tree_entries(sidecars)] + named_entries(root, named)
+            for path, digest in tree_entries(sidecars, unread=unread)] + named_entries(root, named)
 
 
 def named_entries(root, named=()):
@@ -409,8 +423,12 @@ def named_digest(root, named=()):
 
 
 def top_digest(root, part, named=()):
-    """The digest of what a target reads at the project's top."""
-    return text_digest(top_entries(root, part, named))
+    """The digest of what a target reads at the project's top. A run goes
+    on without a sidecar that the user has no permission to read, with a
+    warning (sidecars.rewrite_as_utf8), so such a sidecar is counted as
+    unread. Once the user can read it, the digest changes, and the next run
+    builds the target again."""
+    return text_digest(top_entries(root, part, named, unread="unread"))
 
 
 def software(fmt, latex_book=False):

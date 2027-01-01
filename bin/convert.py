@@ -12647,7 +12647,12 @@ def main():
     every = list(targets)
     current = []
     if projectpaths.builds_beside() and not args.check_only:
-        stamp_targets(base, targets, latex_book_here(base))
+        try:
+            stamp_targets(base, targets, latex_book_here(base))
+        except PermissionError as exc:
+            name = os.path.relpath(exc.filename, P(base).top())
+            die(f"Stopping: {name} can't be read ({exc.strerror}). Give the user running this "
+                "permission to read it, and run again. Nothing was converted.")
         build, current = targets_to_build(
             targets, rebuild=args.rebuild,
             together=("source",) if slides and not DECK_RUN else ())

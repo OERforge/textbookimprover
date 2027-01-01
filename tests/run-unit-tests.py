@@ -2433,6 +2433,26 @@ def check_stamps():
     write(os.path.join(one, "templates", "book.css"), "p { margin: 0 }\n")
     top_missing = stamps.top_digest(one, "book", ["templates/book.css", "templates/gone.css"])
 
+    # A sidecar and a file that a setting names, each of which the user has
+    # no permission to read. file_digest is replaced, since root can read
+    # any file.
+    def refuse(path, really=stamps.file_digest):
+        if os.path.basename(path) in refused:
+            raise PermissionError(13, "Permission denied", path)
+        return really(path)
+
+    stamps.file_digest, kept_digest = refuse, stamps.file_digest
+    try:
+        refused = {"image-alt.csv"}
+        top_unread = stamps.top_digest(one, "book", ["templates/book.css"])
+        refused = {"book.css"}
+        try:
+            named_unread = stamps.top_digest(one, "book", ["templates/book.css"])
+        except PermissionError as exc:
+            named_unread = os.path.basename(exc.filename)
+    finally:
+        stamps.file_digest = kept_digest
+
     # The settings files aren't read at the top: what they say is in the
     # settings digest, by what it resolves to.
     with open(os.path.join(one, "conversion.yaml"), encoding="utf-8") as fh:
@@ -2644,6 +2664,10 @@ def check_stamps():
         ("a comment in a settings file changes nothing read at the top: the settings "
          "count by what they resolve to",
          lambda: top_comment == top),
+        ("top_digest changes when the user loses permission to read a sidecar, and raises "
+         "PermissionError for a file that a setting names",
+         lambda: top_unread != top and named_unread == "book.css"
+         or fail(f"{top_unread == top}, {named_unread}")),
         ("the files a target's settings name are its own sections' (the pages' stylesheet "
          "for the pages, not the PDF), never where it's written or a sidecar's place",
          lambda: named == {"html": ["templates/book.css"], "pdf": []} or fail(str(named))),
