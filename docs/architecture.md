@@ -237,7 +237,7 @@ The project is a box of tools that happen to work together. Conversion turns sou
 | `make-import-tests.py` | Three cartridges differing in one way each, to see what an LMS does on re-import. |
 | `make-role-tests.py` | Two cartridges whose pages carry each set of roles, to see which an LMS hides from learners and which a learner can open from a link. |
 
-**`plugins/calibre/`** is the [Calibre plug-in](calibre.md): `__init__.py`, what Calibre reads of it; `action.py`, its button, its jobs, and what goes into the library; `review.py`, the window where a person answers; `config.py`, its settings; and `talk.py` and `book.py`, which need neither Calibre nor Qt, its end of the talk with `remediate-epub.py` and what it says of a book. It imports nothing of TextbookImprover's, since it may be on the other side of WSL from it.
+**`plugins/calibre/`** is the [Calibre plug-in](calibre.md): `__init__.py`, what Calibre reads of it; `action.py`, its button, its jobs, and what goes into the library; `done.py`, the window that says what came of a book; `review.py`, the one where a person answers; `config.py`, its settings; and `talk.py` and `book.py`, which need neither Calibre nor Qt, its end of the talk with `remediate-epub.py` and what it says of a book. It imports nothing of TextbookImprover's, since it may be on the other side of WSL from it.
 
 **`tests/`** holds the test suites, the small books and decks they convert, and `run-all.sh`, which runs them all. See [Testing](testing.md).
 

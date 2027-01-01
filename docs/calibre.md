@@ -21,10 +21,10 @@ Neither one is a certificate. Whether each description is a good one, and whethe
    python3 $T/util/build-calibre-plugin.py -o ~/Downloads
    ```
 
-3. In Calibre, open **Preferences**, then **Plugins**, and **Load plugin from file**, and choose `textbookimprover-calibre-0.1.0.zip`. Calibre warns that a plug-in can be a security risk, as it does for any it didn't come with. Let it put the button on the main toolbar, and restart Calibre.
+3. In Calibre, open **Preferences**, then **Plugins**, and **Load plugin from file**, and choose `textbookimprover-calibre-0.1.1.zip`. Calibre warns that a plug-in can be a security risk, as it does for any it didn't come with. Let it put the button on the main toolbar, and restart Calibre.
 4. Choose **Settings…** from the arrow beside the **Remediate EPUB** button, and press **Check the set-up**. It says which version of TextbookImprover, Pandoc, and Python it found, or what's missing.
 
-The plug-in needs Calibre 6.0 or later. It has been tried in Calibre 6.0, 7.0, and 9.21 on Linux. **It hasn't been tried on Windows or macOS**, though it was written for them: the way through WSL is made as WSL's own source has it, and checked with a stand-in for `wsl.exe`. Calibre from Flathub runs in a sandbox of its own and can't start a program outside it, so there it won't work; Calibre's own installer for Linux has no such limit.
+The plug-in needs Calibre 6.0 or later. It has been used on Windows 11 with Calibre 9.21 and Ubuntu 22.04 in WSL 3.0.5 (Rob, 2026-12-31), and tried in Calibre 6.0, 7.0, and 9.21 on Linux. **It hasn't been tried on macOS**, though it was written for it. Calibre from Flathub runs in a sandbox of its own and can't start a program outside it, so there it won't work; Calibre's own installer for Linux has no such limit.
 
 ### The settings
 
@@ -35,18 +35,21 @@ The plug-in needs Calibre 6.0 or later. It has been tried in Calibre 6.0, 7.0, a
 - **Give back**: the copy, or the book rebuilt, when you press the button itself. The menu beside it has both.
 - **Keep the EPUB as it was**: as the book's `ORIGINAL_EPUB`, where Calibre keeps an original of its own. One that's there already is left alone.
 - **Take scripts and other active content out**: what `convert.py --active-content strip` does. A book you don't know the source of is better without them; a quiz that needs one stops working.
+- **Take private details out of pictures**: on, as in every format TextbookImprover writes. What a picture's, a video's, or a sound's file says of where and when it was made, by whom, and with what is taken out; the rights, the credit, and what's seen or heard stay ([What a picture's file says about its people](configuration.md#what-a-pictures-file-says-about-its-people)). Turned off, each file stays as the publisher made it.
 - **Convert in TextbookImprover's sandbox**: on, unless this computer can't have one. Turn it off only for books you trust ([The sandbox](layout.md#the-sandbox)).
 
 ## Using it
 
-Select a book, or several, and press **Remediate EPUB**. Each is one of Calibre's jobs, which you can watch, or stop, from **Jobs** at the bottom right. A long book takes a few minutes the first time.
+Select a book, or several, and press **Remediate EPUB**, or **Alt+Shift+R**. Each is one of Calibre's jobs, which you can watch, or stop, from **Jobs** at the bottom right. A long book takes a few minutes the first time.
 
-When a job is done, Calibre says what changed, what a check found in the book before and finds now, and how much is left for you to decide. Nothing in the library has changed yet:
+The button is the last on Calibre's toolbar. In a window too narrow for all of them, it's behind the mark at the toolbar's right end.
+
+When a job is done, a window says what changed, what a check found in the book before and finds now, and how much is left for you to decide. It opens in front of Calibre, or waits for you to come back to it if you're in another program. Nothing in the library has changed yet:
 
 - **Decide what's left…** opens a window with the book's pictures, tables, and links that need a person. When you're done, the book is remediated again with your answers.
-- **Yes** puts the remediated EPUB in the library in place of the one there.
-- **No** leaves the library as it is. What you've answered is kept all the same.
-- **View log** lists every file changed, every statement written in the metadata, and what the check found.
+- **Put it in the library** puts the remediated EPUB there in place of the one you have.
+- **Leave the library as it is** does that, and so does closing the window. What you've answered is kept all the same.
+- **View what changed** lists every file changed, every statement written in the metadata, and what the check found.
 
 In the window, choose an entry in the list and answer beside it. **Ctrl+Enter** goes to the next one with no answer. You don't have to do them all: what you leave is left as it is in the book, and asked about the next time.
 
@@ -55,6 +58,14 @@ In the window, choose an entry in the list and answer beside it. **Ctrl+Enter** 
 - **Links** whose text is a web address, which a screen reader reads out a letter at a time. Give the words to show instead.
 
 Remediate the same book again whenever you like: with the remediated EPUB in the library, the plug-in goes on from the original it was made from, with every answer you've given. That's also how to turn a copy into the book rebuilt, or the other way around. An EPUB you've changed since, in Calibre's editor or with **Polish books**, is a new one to the plug-in, and gets a project of its own: what you decided before is in the file already.
+
+### By keyboard, and with a screen reader
+
+Everything the plug-in does can be done without a mouse. Tab never reaches Calibre's toolbar, so the button has a key, **Alt+Shift+R**, which **Shortcuts** in Calibre's preferences changes. The settings are there too, without the toolbar: **Ctrl+P** opens the preferences, and under **Plugins**, **TextbookImprover** is one of the user interface actions, with **Customize plugin** below the list.
+
+The window that says a book is done takes the focus when it opens, on its words, so that a screen reader reads them, and Tab goes from there to its buttons. In the window that asks what's left, Tab goes from the list to what's asked of the entry chosen, and **Ctrl+Enter** to the next that has no answer. Each thing to fill in is described by what's asked and where it is in the book.
+
+This has been worked by keyboard alone in Calibre 6.0, 7.0, and 9.21 on Linux. What each control tells a screen reader has been read by a program, and **not yet heard from a screen reader**; if something isn't read, or is read badly, [say so](https://github.com/OERforge/textbookimprover/issues).
 
 ## Where the work is kept
 
@@ -96,6 +107,7 @@ The request is the front end's own. `sandbox` and `active_content` decide how fa
 | `answers` | What a person decided: `pictures` (`key`, `alt`, which may be `[decorative]`, or blank to keep what's there), `tables` (`key` and `headers`, one of `first-row`, `first-column`, `both`, `none`, and `layout`; `caption_key` and `caption`), and `links` (`url`, `replacement`, `title`) |
 | `by` | Who answered |
 | `active_content` | `allow`, `strip`, or `refuse`, as [`convert.py --active-content`](layout.md#the-presets) has it |
+| `metadata` | `strip`, unless it's given, to take out what a picture's, a video's, or a sound's file says of the people who made it, as `project.strip_metadata` does at its default; or `keep`, to leave it. A project whose `project.yaml` a person has given a `strip_metadata` of its own goes by that |
 | `sandbox` | `true`, or `false` to go without one |
 
 | An event | What it says |

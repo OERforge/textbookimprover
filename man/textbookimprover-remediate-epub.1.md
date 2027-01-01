@@ -11,7 +11,7 @@ textbookimprover-remediate-epub - unpack an EPUB, remediate it, and give it back
 # SYNOPSIS
 
 <!-- generated: synopsis -->
-**bin/remediate-epub.py** \[**-o** _FILE_\] \[**--form** **copy**|**rebuilt**\] \[**--projects** _FOLDER_\] \[**--active-content** **allow**|**strip**|**refuse**\] \[**--no-sandbox**\] \[**--front-end**\] \[_EPUB_\]
+**bin/remediate-epub.py** \[**-o** _FILE_\] \[**--form** **copy**|**rebuilt**\] \[**--projects** _FOLDER_\] \[**--active-content** **allow**|**strip**|**refuse**\] \[**--keep-metadata**\] \[**--no-sandbox**\] \[**--front-end**\] \[_EPUB_\]
 <!-- /generated -->
 
 # DESCRIPTION
@@ -52,6 +52,10 @@ With `--front-end` the program takes an EPUB and a person's answers from another
 - **--active-content** **allow**|**strip**|**refuse**
 
   What's done with a script and anything else in the book that can run in a reader, as convert.py takes it (default: allow).
+
+- **--keep-metadata**
+
+  Leave in each picture, video, and sound what its file says of the people who made it, such as where a photo was taken; otherwise it's taken out, as from every output.
 
 - **--no-sandbox**
 

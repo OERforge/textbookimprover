@@ -22,6 +22,7 @@ prefs.defaults.update({
     "distribution": "",         # on Windows, WSL's distribution; "" for the default one
     "form": "copy",             # or "rebuilt"
     "strip": False,             # take out what can run in a reader
+    "strip_metadata": True,     # and what a picture's file says of who made it, and where
     "sandbox": True,
     "reviewer": "",             # the name on the answers a person gives
     "keep_original": True,      # as the book's ORIGINAL_EPUB
@@ -93,6 +94,12 @@ class Settings(QWidget):
         self.strip = self._box(
             form, "strip", "Take &scripts and other active content out of the book",
             "A quiz or an animation that needs a script stops working.")
+        self.strip_metadata = self._box(
+            form, "strip_metadata", "Take private &details out of pictures, such as where a photo "
+            "was taken",
+            "TextbookImprover does this in every format it writes. The rights, the credit, and "
+            "the picture itself stay. Turn it off to keep each picture's file as the publisher "
+            "made it.")
         self.sandbox = self._box(
             form, "sandbox", "Convert in TextbookImprover's sandbo&x",
             "Turn this off only for books you trust, on a machine where the sandbox can't work.")
@@ -122,11 +129,16 @@ class Settings(QWidget):
                 else prefs["distribution"],
                 "form": self.form.currentData(), "reviewer": self.reviewer.text().strip(),
                 "keep_original": self.keep_original.isChecked(), "strip": self.strip.isChecked(),
+                "strip_metadata": self.strip_metadata.isChecked(),
                 "sandbox": self.sandbox.isChecked()}
 
     def save(self):
+        """Keep the settings, on disk too: Calibre writes them there as the
+        block ends, or as each is set by name, and never for an update()."""
         self.stopped.set()
-        prefs.update(self.chosen())
+        with prefs:
+            for name, value in self.chosen().items():
+                prefs[name] = value
 
     # -- the check ----------------------------------------------------------
 

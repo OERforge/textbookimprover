@@ -21,6 +21,7 @@ from calibre.gui2.threaded_jobs import ThreadedJob
 from calibre.ptempfile import PersistentTemporaryDirectory
 from calibre_plugins.textbookimprover import book, talk
 from calibre_plugins.textbookimprover.config import command, environment, prefs
+from calibre_plugins.textbookimprover.done import DECIDE, PUT, Done, Questions
 from calibre_plugins.textbookimprover.review import Review
 from qt.core import QModelIndex, QToolButton
 
@@ -55,8 +56,11 @@ def work(arguments, around, request, epub, made, log=None, abort=None, notificat
 
 class RemediateAction(InterfaceAction):
     name = "TextbookImprover"
+    # With a key of its own, free in Calibre 6.0 and in 9.21: Tab never comes
+    # to Calibre's toolbar. Preferences > Shortcuts changes it.
     action_spec = ("Remediate EPUB", None,
-                   "Make the selected books' EPUBs more accessible with TextbookImprover", ())
+                   "Make the selected books' EPUBs more accessible with TextbookImprover",
+                   "Alt+Shift+R")
     popup_type = QToolButton.ToolButtonPopupMode.MenuButtonPopup
     action_add_menu = True
     action_type = "current"
@@ -79,6 +83,11 @@ class RemediateAction(InterfaceAction):
             menu, "textbookimprover-settings", "&Settings…",
             triggered=lambda *_checked: self.interface_action_base_plugin.do_user_config(
                 parent=self.gui))
+
+        self.questions = Questions(self.gui)
+
+    def shutting_down(self):
+        self.questions.end()
 
     def location_selected(self, loc):
         self.qaction.setEnabled(loc == "library")
@@ -127,6 +136,7 @@ class RemediateAction(InterfaceAction):
         person's answers."""
         request = {"do": "remediate", "title": one["title"][:1000], "form": one["form"],
                    "active_content": "strip" if prefs["strip"] else "allow",
+                   "metadata": "strip" if prefs["strip_metadata"] else "keep",
                    "sandbox": bool(prefs["sandbox"]), "by": prefs["reviewer"][:200]}
         if answers:
             request["answers"] = answers
@@ -157,21 +167,25 @@ class RemediateAction(InterfaceAction):
             return
         said, lines = job.result
         one["asked"] = said.get("asked") or {}
+        one["report"] = book.report(one["title"], said, lines)
         left = book.left(one["asked"])
-        message = [f"<b>{talk.as_html(one['title'])}</b> is remediated.",
-                   talk.as_html(book.summary(said))]
-        if left:
-            message.append(f"It leaves {left} for you to decide.")
-        message.append("Put the remediated EPUB in the library, in place of the one there now?")
-        # What came of it, as text in a window that reads markup.
-        report = "<pre style=\"white-space: pre-wrap\">" + talk.as_html(
-            book.report(one["title"], said, lines)).replace("<br>", "\n") + "</pre>"
-        extra = {"action_callback": self.review, "action_label": "Decide what's left…",
-                 "focus_action": True} if left else {}
-        self.gui.proceed_question(self.put_in_library, one, report,
-                                  "What TextbookImprover did", "EPUB remediated",
-                                  "<p>".join(filter(None, message)),
-                                  cancel_callback=self.forget, **extra)
+        one["said"] = [
+            f"{one['title']} is remediated.", book.summary(said),
+            f"It leaves {left} for you to decide." if left else "",
+            "Put the remediated EPUB in the library, in place of the one there now?"]
+        self.ask(one)
+
+    def ask(self, one):
+        """What came of the book, and what the person wants done with it."""
+        self.questions.ask(
+            lambda: Done(one["title"], one["said"], one["report"],
+                         bool(book.left(one["asked"])), self.gui),
+            lambda answer: {DECIDE: self.review, PUT: self.put_in_library}.get(
+                answer, self.leave)(one))
+
+    def leave(self, one):
+        self.gui.status_bar.show_message(f"{one['title']} is as it was.", 5000)
+        self.forget(one)
 
     def forget(self, one):
         shutil.rmtree(one["folder"], ignore_errors=True)
@@ -183,9 +197,7 @@ class RemediateAction(InterfaceAction):
         if window.exec() == window.DialogCode.Accepted:
             self.start(one, window.answers())
         else:
-            self.gui.status_bar.show_message(
-                f"{one['title']} is as it was. Remediate it again to decide.", 5000)
-            self.forget(one)
+            self.ask(one)           # back to where the person came from
 
     def put_in_library(self, one):
         """The remediated EPUB in the library, in place of the one it was made

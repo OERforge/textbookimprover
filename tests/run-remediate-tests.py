@@ -60,6 +60,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import warnings
 import zipfile
 import zlib
@@ -1449,12 +1450,66 @@ def case_not_taken(work):
            lambda: refused("form", dict(right, form="other"), body)
            and refused("active_content", dict(right, active_content="yes"), body)
            and refused("sandbox", dict(right, sandbox="no"), body)
+           and refused("metadata", dict(right, metadata=False), body)
            and refused("title", dict(right, title=["A"]), body)
            and refused("answers", dict(right, answers=["x"]), body)
            and refused("answers", dict(right, answers={"pictures": "x"}), body))
     yield ("and nothing is left behind by any of them",
            lambda: not os.path.exists(os.path.join(work, "projects")) and not os.listdir(scratch)
            or fail("something is"))
+
+
+def plugin_settings(disk):
+    """The plug-in's settings window with nothing of Qt's in it, its
+    settings in a class that writes to disk when Calibre's does
+    (calibre.utils.config.JSONConfig, read at 9.21.0)."""
+    class JSONConfig(dict):
+        def __init__(self, _name):
+            dict.__init__(self)
+            self.defaults, self.no_commit = {}, False
+
+        def commit(self):
+            if not self.no_commit:
+                disk.clear()
+                disk.update(self)
+
+        def __setitem__(self, name, value):
+            dict.__setitem__(self, name, value)
+            self.commit()
+
+        def __enter__(self):
+            self.no_commit = True
+
+        def __exit__(self, *_why):
+            self.no_commit = False
+            self.commit()
+
+    def module(name, **held):
+        made = types.ModuleType(name)
+        made.__dict__.update(held)
+        made.__getattr__ = lambda _name: type("Nothing", (), {"__init__": lambda *_a, **_k: None})
+        return made
+    stands = {"calibre": module("calibre"), "calibre.gui2": module("calibre.gui2"),
+              "calibre.utils": module("calibre.utils"),
+              "calibre.utils.config": module("calibre.utils.config", JSONConfig=JSONConfig),
+              "calibre_plugins": module("calibre_plugins"),
+              "calibre_plugins.textbookimprover": module("calibre_plugins.textbookimprover",
+                                                         talk=talk),
+              "qt": module("qt"), "qt.core": module("qt.core")}
+    before = {name: sys.modules.get(name) for name in stands}
+    sys.modules.update(stands)
+    try:
+        window = load(os.path.join(PLUGIN, "config.py"), "plugin_config").Settings
+    finally:
+        for name, was in before.items():
+            if was is None:
+                del sys.modules[name]
+            else:
+                sys.modules[name] = was
+    settings = window.__new__(window)
+    settings.stopped = threading.Event()
+    settings.chosen = lambda: {"folder": "~/ti", "strip_metadata": False}
+    return settings
 
 
 def case_plugin(work):
@@ -1575,6 +1630,19 @@ def case_plugin(work):
     yield ("a book's words are never markup in Calibre's windows, nor its report anything else",
            lambda: talk.as_html(markup) == "&lt;b&gt;&amp;&lt;/b&gt;<br>&quot;x&quot;"
            and "<b>" in book.report(markup, {"changed": {"rows": [["a", "page-changed", "x"]]}}, []))
+    kept = {"name": "before"}
+    settings = plugin_settings(kept)
+    settings.save()
+    yield ("the settings are on disk once they're saved, as Calibre's own class for them writes "
+           "them: as each is set by its name, and never for an update()",
+           lambda: kept == {"folder": "~/ti", "strip_metadata": False} or fail(repr(kept)))
+    code = {name: open(os.path.join(PLUGIN, name), encoding="utf-8").read()
+            for name in os.listdir(PLUGIN) if name.endswith(".py")}
+    yield ("nothing is asked in Calibre's pop-up, which no key reaches, and the button has a key",
+           lambda: not [name for name, text in code.items()
+                        if re.search(r"gui\.proceed_question\(", text)]
+           and re.search(r'action_spec = \((?:[^()]|\n)*"Alt\+Shift\+R"\)', code["action.py"])
+           or fail(repr(sorted(code))))
     builder = load(os.path.join(ROOT, "util", "build-calibre-plugin.py"), "builder")
     zips = [os.path.join(work, f"{n}.zip") for n in "ab"]
     for one in zips:
@@ -1585,6 +1653,50 @@ def case_plugin(work):
                     "images/icon.png", "LICENSE"} <= set(names)
            and not [name for name in names if "__pycache__" in name or name.endswith(".svg")]
            and open(zips[0], "rb").read() == open(zips[1], "rb").read() or fail(repr(names)))
+
+
+def case_metadata(work):
+    """What a picture's file says of who made it: taken out, unless it's
+    asked to be left."""
+    upstream = epub(os.path.join(work, "Noted.epub"), {
+        "a.xhtml": page('<h1>A</h1><p><img src="a.png" alt="A dot"/></p>')}, files={"a.png": NOTED})
+    request, made = {"do": "remediate", "title": "Noted"}, os.path.join(work, "made.epub")
+
+    def sent(**more):
+        said, _one = held(work, dict(request, **more), upstream, made)
+        with open(os.path.join(said["done"]["project"], "project.yaml"), encoding="utf-8") as fh:
+            return (members(made)["OPS/a.png"] == NOTED,
+                    any(what == "metadata-taken-out" for _w, what, _d in said["changed"]["rows"]),
+                    fh.read())
+    first, left, again = sent(), sent(metadata="keep"), sent(metadata="strip")
+    yield ("a front end that says nothing of it has it taken out, one that asks for it to be left "
+           "gets the publisher's own file, and the next that doesn't has it taken out again",
+           lambda: first[:2] == (False, True) and left[:2] == (True, False)
+           and again == first and left[2].count("\n  strip_metadata: report ") == 1
+           or fail(repr((first, left, again))))
+    folder = os.path.join(work, "projects", os.listdir(os.path.join(work, "projects"))[0])
+    path = os.path.join(folder, "project.yaml")
+
+    def by_hand(text, *arguments):
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        done = quiet([sys.executable, PROGRAM, upstream, "-o", made, "--projects",
+                      os.path.join(work, "projects"), *arguments])
+        return done, members(made)["OPS/a.png"] == NOTED, open(path, encoding="utf-8").read()
+    theirs = first[2].replace("project:\n", "project:\n  strip_metadata: report\n")
+    stands, deeper = by_hand(theirs), by_hand(re.sub(r"(?m)^(?= )", "  ", first[2]),
+                                              "--keep-metadata")
+    yield ("a line for it that a person wrote stands, and is said; and by hand --keep-metadata "
+           "leaves it, in a file that's indented another way too",
+           lambda: stands[1] and stands[2] == theirs and "sets strip_metadata itself, to report"
+           in stands[0].stdout and deeper[0].returncode == 0 and deeper[1]
+           and "\n    strip_metadata: report " in deeper[2]
+           or fail(repr((stands, deeper))))
+    flow, _kept, after = by_hand("project: {identifier: noted, title: Noted}\n", "--keep-metadata")
+    yield ("and where there's no place to write one, that's said and the file is as it was",
+           lambda: flow.returncode == 1 and "strip_metadata: report" in flow.stderr
+           and after == "project: {identifier: noted, title: Noted}\n"
+           or fail(flow.stdout + flow.stderr))
 
 
 def case_by_hand(work):
@@ -1669,6 +1781,7 @@ CASES = [
     ("a job stopped, and what was running with it", case_stopped),
     ("a request that isn't right", case_not_taken),
     ("the plug-in's own modules, away from Calibre", case_plugin),
+    ("what a picture's file says of who made it, taken out or left", case_metadata),
     ("the program as a person runs it", case_by_hand),
 ]
 

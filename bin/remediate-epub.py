@@ -93,6 +93,10 @@ COVER = """\
     cover:
       image: {}
 """
+# The line of project.yaml that has a run leave what pictures' files say of the
+# people who made them, and how it's known for this program's own.
+KEEPING = "{}strip_metadata: report        # by remediate-epub.py\n"
+KEPT = re.compile(r"(?m)^ +strip_metadata: report +# by remediate-epub\.py\n")
 FINDINGS = ROWS = 1000      # of each check, and of what changed, the most told a front end
 # An SVG drawn for a front end: in how many pixels each way at most, and how
 # long one may take; and how long all of a book's may, and how many bytes.
@@ -276,6 +280,31 @@ class Job:
                      f"which is what gives this form of the book. Add one, or delete the file "
                      "and it's written again")
 
+    def metadata(self, keep):
+        """Have the run take out of each picture what its file says of the
+        people who made it, which it does unless it's told otherwise, or
+        leave it there: one line of this program's own in project.yaml. A
+        line for it that a person wrote stands, and is said."""
+        path = projectpaths.of(self.folder).project_file()
+        with open(path, encoding="utf-8") as fh:
+            was = fh.read()
+        new = KEPT.sub("", was)
+        theirs = re.search(r"(?m)^ +strip_metadata:[ \t]*([^\s#]*)", new)
+        if theirs:
+            self.tell("said", line=f"{path} sets strip_metadata itself, to {theirs[1]}, and "
+                      "that's what the run goes by.")
+        elif keep:
+            # Under project:, as far in as what's there.
+            block = re.search(r"(?m)^project:[ \t]*(?:#.*)?\n(?=(?:[ \t]*(?:#.*)?\n)*( +)\S)", new)
+            if not block:
+                raise Failed(f"{path} has been edited, and has no project: block that a line can "
+                             "be written in to keep the pictures' metadata. Add "
+                             "strip_metadata: report to it")
+            new = new[:block.end()] + KEEPING.format(block[1]) + new[block.end():]
+        if new != was:
+            with projectpaths.open_below(self.folder, path, encoding="utf-8") as fh:
+                fh.write(new)
+
     def fetches_nothing(self):
         """Whether each of the project's targets makes one of the two forms,
         which name a picture or a sound that's on a server as the EPUB did
@@ -443,12 +472,13 @@ class Job:
         return self.checked(report)
 
     def remediate(self, epub, title, form="copy", answers=None, by="", active_content=None,
-                  sandbox=True, check_original=True):
+                  sandbox=True, check_original=True, keep_metadata=False):
         """Do it all, and return the EPUB made."""
         import decisions
         self.work, digest = os.path.dirname(epub), digest_of(epub)
         self.unpack(epub, title, digest, sandbox)
         target = self.target(form)
+        self.metadata(keep_metadata)
         if answers:
             try:
                 count = sum(decisions.answer(answers, by, self.folder, PART).values())
@@ -547,6 +577,7 @@ def answer_front_end(projects, incoming, tell):
         form = _chosen(request, "form", tuple(FORMS), "copy")
         active = _chosen(request, "active_content", ("allow", "strip", "refuse"), "allow")
         sandboxed = _chosen(request, "sandbox", (True, False), True)
+        keep = _chosen(request, "metadata", ("strip", "keep"), "strip") == "keep"
         answers = request.get("answers") or {}
         if not isinstance(answers, dict) or not all(
                 isinstance(entries, list) and all(isinstance(one, dict) for one in entries)
@@ -556,7 +587,8 @@ def answer_front_end(projects, incoming, tell):
         epub = os.path.join(work, slug(title) + ".epub")
         incoming.file(request, epub)
         job = Job(projects, tell, incoming.descriptor)
-        made = job.remediate(epub, title, form, answers, by, active, sandboxed)
+        made = job.remediate(epub, title, form, answers, by, active, sandboxed,
+                             keep_metadata=keep)
         tell.file("book", made)
         tell("done", project=job.folder)
         return 0
@@ -608,7 +640,8 @@ def by_hand(args):
     job = Job(projects, said_by_hand)
     try:
         made = job.remediate(epub, os.path.splitext(os.path.basename(epub))[0], args.form,
-                             active_content=args.active_content, sandbox=not args.no_sandbox)
+                             active_content=args.active_content, sandbox=not args.no_sandbox,
+                             keep_metadata=args.keep_metadata)
     except Failed as why:
         # Its first line: a warning after it was shown as it was heard.
         sys.exit(f"{args.epub} isn't remediated"
@@ -640,6 +673,10 @@ def main():
     parser.add_argument("--active-content", choices=("allow", "strip", "refuse"),
                         help="what's done with a script and anything else in the book that can "
                              "run in a reader, as convert.py takes it (default: allow)")
+    parser.add_argument("--keep-metadata", action="store_true",
+                        help="leave in each picture, video, and sound what its file says of the "
+                             "people who made it, such as where a photo was taken; otherwise "
+                             "it's taken out, as from every output")
     parser.add_argument("--no-sandbox", action="store_true",
                         help="convert without the sandbox, as convert.py takes it; only for a "
                              "book you trust")

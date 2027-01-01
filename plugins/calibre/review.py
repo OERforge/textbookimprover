@@ -406,6 +406,8 @@ class Review(Dialog):
         decided = sum(len(kind.decided()) for kind in self.kinds.values())
         self.state.setText(f"{decided} of {sum(len(k.entries) for k in self.kinds.values())} "
                            "decided.")
+        tell(self.ok, self.state.text())
+        tell(self.further, self.state.text())
         self.ok.setEnabled(decided > 0)
 
     def next_undecided(self):

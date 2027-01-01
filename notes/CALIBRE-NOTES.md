@@ -8,7 +8,13 @@ What Calibre does with a plug-in, a book's formats, and the programs it starts, 
 
 **A job in a thread is told to stop by an event, and what its function raises after that is a traceback of Calibre's own.** `ThreadedJob.kill` sets the event, marks the job killed, and drops the job's log at once, and the function goes on till it looks at the event. Where it then raises, `start_work` writes the exception to a log that's gone: `AttributeError: 'NoneType' object has no attribute 'exception'` on the console (measured). So the plug-in's returns. The callback is called either way, so it looks at `killed` first.
 
-**What a job reports, and Calibre's question when it's done, is read as markup.** The text given `proceed_question`, `error_dialog`, and `info_dialog` goes into a `QLabel` that takes HTML, and the log into a viewer that does. A title with `<img src=...>` in it is a picture there, so the plug-in escapes everything that isn't its own words (`talk.as_html`), and its own window's labels are set to plain text.
+**What a job reports is read as markup.** The text given `proceed_question`, `error_dialog`, and `info_dialog` goes into a `QLabel` that takes HTML, and the log into a viewer that does. A title with `<img src=...>` in it is a picture there, so the plug-in escapes everything that isn't its own words (`talk.as_html`), and its own window's labels are set to plain text.
+
+**Calibre's pop-up for a finished job can't be reached by keyboard** (`gui.proceed_question`, `gui2/proceed.py`, read at 9.21.0). It's a part of the main window, and it and each thing in it is set to take no focus (`NoFocus`), so Tab passes it by and a screen reader says nothing when it comes. The plug-in asked its question there at first, and someone trying it with NVDA on Windows couldn't get to it (Rob, 2026-12-31). It opens a window of its own now (`done.py`), on its words. Where another program is in use when a job ends, the window only shows, and has the focus once the person comes back to Calibre; over another of Calibre's windows that's modal it waits, since one opened then can be seen and not used (each tried in 9.21, under a window manager, 2026-12-31).
+
+**Calibre's toolbar is out of Tab's way**, its buttons taking no focus (measured, 6.0 and 9.21), so an action on it alone wants a key. Alt+Shift+R is free in 6.0's and 9.21's own shortcuts (`gui.keyboard.keys_map`). The main toolbar's last button is hidden behind a mark at the right end where the window is narrower than all of them, 1,390 pixels in 9.21 with the plug-in's among them.
+
+**A plug-in's settings are written to disk as each is set by its name**, `prefs[name] = value`, or as a `with prefs:` block ends, and never by `prefs.update(...)`, which is `dict`'s own (`XMLConfig` and `JSONConfig`, `utils/config.py`, read at 9.21.0). Settings updated so are right until Calibre is closed, and gone the next time.
 
 **`save_original_format` writes over an `ORIGINAL_EPUB` that's there** (`db/cache.py`). Polishing a book with Calibre's own tool does that each time it's asked to keep the original. The plug-in saves one only where the book has none, since the second time around the EPUB in the library is one TextbookImprover made.
 
@@ -26,7 +32,7 @@ What Calibre does with a plug-in, a book's formats, and the programs it starts, 
 
 ## Through WSL
 
-**After `--exec`, `wsl.exe` splits the rest of its command line as Windows' C programs do and hands Linux the pieces**, with no shell (`CommandLineToArgvW`, `WslClient.cpp`). Without it, the rest goes whole to the person's shell as `$SHELL -c`. Python's `subprocess` quotes a list of arguments by the same rules, so a list reaches Linux as it was given. Read, not tried: there's no Windows where this was written.
+**After `--exec`, `wsl.exe` splits the rest of its command line as Windows' C programs do and hands Linux the pieces**, with no shell (`CommandLineToArgvW`, `WslClient.cpp`). Without it, the rest goes whole to the person's shell as `$SHELL -c`. Python's `subprocess` quotes a list of arguments by the same rules, so a list reaches Linux as it was given. Read, and then used: the plug-in finds TextbookImprover and remediates a book from Calibre 9.21 on Windows 11 (10.0.26300), through WSL 3.0.5 and Ubuntu 22.04.5 (Rob, 2026-12-31).
 
 **`wsl.exe`'s own messages are in UTF-16 unless `WSL_UTF8` is `1`** in its environment (`WslClient.cpp`), so what it says of a distribution that isn't there reads as every other byte a NUL. The plug-in sets it, and reads both (`talk.readable`).
 
