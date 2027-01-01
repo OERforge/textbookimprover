@@ -688,6 +688,9 @@ class Copy:
         package.spine = [(path, linear) for path, linear in package.spine
                          if path == package.nav_path or not package.unread(path)]
         self.names = epubsource.page_names(package)
+        # With the contents page's, which a page's link to the navigation
+        # document leads to in the part's folder.
+        self.linked = epubsource.page_names(package, contents=True)
         self.version = "2" if package.version.startswith("2") else "3"
         self.title = (package.metadata["title"] or [""])[0]
         self.held = {info.filename for info in package.archive.infolist()}
@@ -755,8 +758,8 @@ class Copy:
             if source and os.path.isfile(source):
                 with open(source, encoding="utf-8", newline="") as fh:
                     markup, new = epubsource.restore_references(
-                        fh.read(), original, path, self.names, self.package.root,
-                        self.package.outside)
+                        fh.read(), original, path, self.linked, self.package.root,
+                        self.package.outside, self.package.nav_path)
             if path in whole:
                 self.say(path, "page-left-as-it-was", "some of its characters are in no "
                          "encoding it says, so it can't be written again without losing them")

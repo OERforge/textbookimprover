@@ -239,6 +239,25 @@ class Package:
             problems.append((name, str(why)))
             return None
 
+    def contents_title(self):
+        """What the navigation document calls the table of contents: the
+        words of its toc nav's own heading, or of the heading over it where
+        it has none, or None."""
+        nav = self._navigation(self.nav_path, [])
+        if nav is None:
+            return None
+        before = None
+        for element in nav.iter():
+            name = element.tag.rpartition("}")[2] if isinstance(element.tag, str) else ""
+            if name in _HEADINGS:
+                before = " ".join("".join(element.itertext()).split()) or before
+            elif name == "nav" and element.get("{%s}type" % NS["epub"]) == "toc":
+                own = next((one for one in element if isinstance(one.tag, str)
+                            and one.tag.rpartition("}")[2] in _HEADINGS), None)
+                return " ".join("".join(own.itertext()).split()) or before \
+                    if own is not None else before
+        return None
+
     def outline(self, problems=None):
         """The table of contents as (depth, title, archive path, fragment),
         from the navigation document, or from toc.ncx when there is none
@@ -514,6 +533,20 @@ def shows_only(markup, path, picture):
 _UNSEEN = ("title", "desc", "metadata", "style", "script")
 
 
+def names_page(markup, name):
+    """Whether a page's markup, its references rewritten, has one to the
+    page of this name."""
+    found = []
+
+    def one(value):
+        named = named_by(value)
+        if named and named[0] == name + ".html":
+            found.append(value)
+        return value
+    each_reference(markup, one)
+    return bool(found)
+
+
 def each_reference(markup, change):
     """markup with each reference in its start tags (REFERRING), as the
     page writes it, made change(reference), and nothing else touched."""
@@ -534,14 +567,19 @@ def each_reference(markup, change):
     return "".join(pieces) + markup[last:]
 
 
-def page_names(package):
+def page_names(package, contents=False):
     """{archive path: page name} for the spine, the navigation document
     left out. A name is the file's own, made safe for a link; two files
-    of one name in different directories take their directory as well."""
+    of one name in different directories take their directory as well.
+    With contents, the navigation document has one too, its own or a
+    numbered one where a page has that: the name of the contents page a run
+    writes in its place, which the pages that link to it link to."""
     names, taken, numbers = {}, set(), {}
-    for path, _linear in package.spine:
-        if path == package.nav_path:
-            continue
+    paths = [path for path, _linear in package.spine if path != package.nav_path]
+    if contents and package.nav_path:
+        # Last, so that no page is called otherwise for it.
+        paths.append(package.nav_path)
+    for path in paths:
         stem = safe_stem(posixpath.splitext(posixpath.basename(path))[0])
         if stem in taken:
             stem = safe_stem(posixpath.splitext(
@@ -572,9 +610,11 @@ def _written(path, fragment):
     return quote(path) + ("#" + html.escape(fragment, quote=True) if fragment else "")
 
 
-def _moved(value, doc_path, page_names, root, outside):
+def _moved(value, doc_path, page_names, root, outside, contents=None):
     """A content document's reference as its page has it: to another
-    content document, that one's page; to any other file of the package,
+    content document, that one's page; to contents, the navigation
+    document, the page that's in its place, and no place on it, since
+    none of its ids is there; to any other file of the package,
     where placed() puts it; anything else as it is. A place on
     the page itself is named by its id alone: InDesign names the page's
     own file in a note's reference (href="ch1.xhtml#fn-1"), which a reader
@@ -585,20 +625,25 @@ def _moved(value, doc_path, page_names, root, outside):
     target, fragment = named
     resolved = followed(posixpath.dirname(doc_path), target) if target else doc_path
     if resolved in page_names:
+        if resolved == contents:
+            return _written(page_names[resolved] + ".html", "")
         here_on = not target or resolved == doc_path and fragment
         return _written("" if here_on else page_names[resolved] + ".html", fragment)
     return _written(placed(resolved, root, outside), fragment)
 
 
-def rewrite_references(markup, doc_path, page_names, root, outside=None):
+def rewrite_references(markup, doc_path, page_names, root, outside=None, contents=None):
     """A content document's references, rewritten for where the page now
     sits: at the top of the unpacked directory, with the book's other
     files where placed() puts them. A reference to another content
-    document becomes a reference to its page."""
-    return each_reference(markup, lambda value: _moved(value, doc_path, page_names, root, outside))
+    document becomes a reference to its page, and one to contents, the
+    navigation document's path, to the contents page, where page_names
+    has it (page_names)."""
+    return each_reference(markup, lambda value: _moved(
+        value, doc_path, page_names, root, outside, contents))
 
 
-def restore_references(page, original, doc_path, page_names, root, outside=None):
+def restore_references(page, original, doc_path, page_names, root, outside=None, contents=None):
     """page, a page's markup as a run copied it, with every reference as
     the content document at doc_path has it in the archive: the inverse
     of rewrite_references. One that original, that document's markup, holds
@@ -611,7 +656,8 @@ def restore_references(page, original, doc_path, page_names, root, outside=None)
     came = {}                   # as the page has it -> as the document writes it, in turn
 
     def learn(value):
-        came.setdefault(_moved(value, doc_path, page_names, root, outside), []).append(value)
+        came.setdefault(_moved(value, doc_path, page_names, root, outside, contents),
+                        []).append(value)
         return value
     each_reference(original, learn)
     for ways in came.values():

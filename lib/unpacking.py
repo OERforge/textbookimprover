@@ -1264,6 +1264,27 @@ def place_unnamed(tree, order, named):
     return [node["page"] for run in runs.values() for node in run]
 
 
+def generated_contents(tree, name, title=None):
+    """The entry of the tree that's the page called name made one that a run
+    writes, the book's contents: with the title the navigation gives it, else
+    title, else none, which is the run's own word for it. One that opens a
+    group is the first of what's in it."""
+    nodes = list(tree)
+    while nodes:
+        node = nodes.pop()
+        nodes += node["items"]
+        if node.get("page") != name:
+            continue
+        entry = {"generate": "toc", "name": name, "title": node.get("title") or title}
+        if node["items"]:
+            del node["page"]
+            node["items"].insert(0, dict(entry, items=[]))
+        else:
+            node.clear()
+            node.update(entry, items=[])
+        return
+
+
 def write_contents(nodes, lines, indent, flagged, top=True):
     """No group around the whole book: it would push every page a level
     down in the cartridge and the EPUB's contents. An entry may say its
@@ -1278,7 +1299,8 @@ def write_contents(nodes, lines, indent, flagged, top=True):
             lines.append(f"{pad}- generate: {node['generate']}")
             if node.get("name"):
                 lines.append(f"{pad}  name: {page_name(node['name'])}")
-            lines.append(f"{pad}  title: {yaml_string(node['title'])}")
+            if node.get("title") is not None:
+                lines.append(f"{pad}  title: {yaml_string(node['title'])}")
             lines += extra
         elif items:
             lines.append(f"{pad}- title: {yaml_string(node['title'])}")

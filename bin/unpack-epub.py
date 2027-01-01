@@ -54,7 +54,7 @@ try:
     import unpacking
     import epubsource
     from unpacking import (SETTINGS_NAME, Placed, add_part_option, contents_tree,
-                           lost_pages, note_unread, outside_part, place_unnamed,
+                           generated_contents, lost_pages, note_unread, outside_part, place_unnamed,
                            project_yaml, say_lost, settings_names, sort_people,
                            write_file, write_report, summarize, zip_problem)
 except ImportError:
@@ -110,6 +110,12 @@ def main():
                                         if path != package.nav_path], "the spine", notes)
     package.spine = [(path, linear) for path, linear in package.spine if path not in lost]
     names = epubsource.page_names(package)
+    # The navigation document isn't a page: where a reader comes to it, in the
+    # reading order or by a page's link, the run writes the book's contents in
+    # its place, under a name of its own.
+    linked = epubsource.page_names(package, contents=True)
+    contents = linked.get(package.nav_path)
+    wanted = contents is not None and (package.nav_path, True) in package.spine
     if not names:
         sys.exit(f"{args.epub} has no page that can be read"
                  + (f" ({next(iter(lost.values()))})" if lost else "")
@@ -141,8 +147,9 @@ def main():
                             if place in found or unquote(place) in found}
         if package.cover and epubsource.shows_only(markup, path, package.cover):
             covers.append(names[path] + ".html")
-        rewritten = epubsource.rewrite_references(markup, path, names,
-                                                  package.root, package.outside)
+        rewritten = epubsource.rewrite_references(markup, path, linked, package.root,
+                                                  package.outside, package.nav_path)
+        wanted = wanted or contents is not None and epubsource.names_page(rewritten, contents)
         links_to_pages[path] = len(set(re.findall(
             r'href="([^"#]+\.html)', rewritten)))
         with open(P(out).source(names[path] + ".html"), "w",
@@ -193,7 +200,7 @@ def main():
                           f"declared {kind or 'nothing'}; begins "
                           + repr(data[:40].decode("latin-1").strip())))
 
-    tree, named = contents_tree(outline, names, notes,
+    tree, named = contents_tree(outline, linked if wanted else names, notes,
                                 lambda path, place: place in inside.get(path, ()))
     flagged = {}
     for path, count in links_to_pages.items():
@@ -206,12 +213,28 @@ def main():
                           "the book's own table of contents, 'generate: toc' "
                           "in contents replaces it"))
     inside = {names[path] for path, found in inside.items() if found}
-    for page in place_unnamed(tree, dict.fromkeys(names[p] for p, _ in package.spine
-                                                  if p in names), named):
+    order = [linked[path] for path, _linear in package.spine if path in names
+             or wanted and path == package.nav_path]
+    if wanted and contents not in order:
+        # A page links to it, and the spine hasn't got it: first, or after
+        # the cover.
+        order.insert(int(order[0] + ".html" in covers), contents)
+    for page in place_unnamed(tree, dict.fromkeys(order), named):
+        if page == contents:
+            continue
         notes.append((page + ".html", "not-in-navigation",
                       ("in the spine, and the navigation names only places inside it; in "
                        if page in inside else "in the spine, named by no navigation entry; in ")
                       + "contents where the spine has it, with no title"))
+
+    if wanted:
+        called = package.contents_title()
+        if called and called.lower() == " ".join((package.metadata["title"] or [""])[0].split()).lower():
+            called = None
+        generated_contents(tree, contents, called)
+        notes.append((contents + ".html", "contents-page",
+                      "the navigation document, which the book shows or links to as its contents: "
+                      "'generate: toc' in contents writes the book's as it now is"))
 
     # The cover is a page here like any other, and a book built again has one
     # of its own only where a setting names the picture.

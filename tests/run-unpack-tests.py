@@ -184,13 +184,15 @@ def case_unpack(work):
         ("the license the rights' Creative Commons deed names, by its SPDX identifier",
          lambda: project.get("license") == "CC-BY-SA-4.0"),
         ("the navigation is the contents: a chapter's page opens its group",
-         lambda: project["contents"][0]["title"] == "Chapter 1"
-         and [i["page"] for i in project["contents"][0]["items"]]
+         lambda: project["contents"][1]["title"] == "Chapter 1"
+         and [i["page"] for i in project["contents"][1]["items"]]
          == ["chapter-1", "section-1-1"]),
+        ("the navigation document, in the spine, is a contents page the run writes, where it "
+         "was, and is said to be", lambda: project["contents"][0]
+         == {"generate": "toc", "name": "nav"} and ("nav.html", "contents-page") in report),
         ("no group around the whole book, and no marks to say the pages "
          "are sources",
-         lambda: project["contents"][0]["title"] == "Chapter 1"
-         and "convert" not in read(P(out).project_file())),
+         lambda: len(project["contents"]) == 3 and "convert" not in read(P(out).project_file())),
         ("a spine page the navigation never names is listed last and "
          "reported",
          lambda: project["contents"][-1]["page"] == "credits"
@@ -439,7 +441,7 @@ def case_unnamed_pages(work):
     return [
         ("each is where the spine has it, in the group whose page it goes on with",
          lambda: result.returncode == 0 and contents == [
-             {"page": "title"},
+             {"generate": "toc", "name": "nav"}, {"page": "title"},
              {"title": "Chapter 1", "items": [
                  {"page": "chapter-1", "title": "Chapter 1"}, {"page": "chapter-1b"},
                  {"page": "section-1-1", "title": "Section 1.1"}, {"page": "section-1-2"}]},
@@ -489,10 +491,13 @@ def case_places_inside(work):
 
 
 def case_contents_linked(work):
-    """A page's link to the EPUB's own navigation document, which isn't
-    unpacked, and one to a page the book hasn't: in the EPUB built of it
-    each is its words, reported, and not a link to a file the EPUB hasn't,
-    which epubcheck calls an error; a link to a page it has still is one."""
+    """A page's link to the EPUB's own navigation document leads to the
+    contents page the run writes in its place, in the EPUB built of the
+    book and in a website, whose run had stopped at it; and its link to a
+    page the book hasn't is its words in the EPUB, reported, and not a link
+    to a file the EPUB hasn't, which epubcheck calls an error. A navigation
+    document that's out of the reading order, and nothing links to, isn't a
+    page; one that's only linked to is first, or after the cover."""
     os.makedirs(work)
     epub = os.path.join(work, "small.epub")
     build_epub(epub, OPF.replace(
@@ -511,26 +516,69 @@ def case_contents_linked(work):
     with open(P(out).config_file(), "w", encoding="utf-8") as fh:
         fh.write("targets:\n  epub:\n    format: epub3\n")
     built = tool("convert.py", "-d", out, "--quick")
-    text, names = "", []
+    text, listed = "", ""
     for path in glob.glob(os.path.join(P(out).target_dir("epub"), "*.epub")):
         with zipfile.ZipFile(path) as z:
-            names = z.namelist()
-            text = next((z.read(n).decode() for n in names if n.endswith(".xhtml")
-                         and "Show the" in z.read(n).decode()), "")
+            texts = [z.read(n).decode() for n in z.namelist() if n.endswith(".xhtml")]
+            text = next((t for t in texts if "Show the" in t), "")
+            listed = next((t for t in texts if 'id="page-nav"' in t), "")
     with open(P(out).report("output-check.csv"), encoding="utf-8-sig") as fh:
         dropped = [r["Detail"] for r in csv.DictReader(fh) if r["Check"] == "link-to-file-dropped"]
+
+    def contents_of(name, pages, nav="", spine=""):
+        """What project.yaml says contents is, of a book whose navigation
+        document has this heading and this place in the spine."""
+        path = os.path.join(work, name + ".epub")
+        small_book(path, pages, [(one, one[:-6].title(), ()) for one in pages], ("c.png",))
+        with zipfile.ZipFile(path) as old, zipfile.ZipFile(path + ".new", "w") as new:
+            for one in old.namelist():
+                data = old.read(one)
+                if one == "book.opf":
+                    data = data.replace(b"<spine>", b"<spine>" + spine.encode()).replace(
+                        b'href="c.png"', b'href="c.png" properties="cover-image"')
+                elif one == "nav.xhtml":
+                    data = data.replace(b'<nav epub:type="toc">',
+                                        b'<nav epub:type="toc">' + nav.encode())
+                new.writestr(one, data)
+        os.replace(path + ".new", path)
+        tool("unpack-epub.py", path, "-o", os.path.join(work, name))
+        import yaml
+        return yaml.safe_load(read(P(os.path.join(work, name)).project_file()))["project"]["contents"]
+    cover = {"cover.xhtml": ("Cover", '<div><img src="c.png" alt="Cover"/></div>')}
+    plain = {"one.xhtml": ("One", "<h1>One</h1><p>Words.</p>")}
+    linked = {"one.xhtml": ("One", "<h1>One</h1><p><a href='nav.xhtml'>All</a></p>")}
+    entry = {"page": "one", "title": "One"}
+    apart = '<itemref idref="nav" linear="no"/>'
+    site = os.path.join(work, "site")
+    after = contents_of("site", {**cover, **linked}, "<h2>What's <em>in</em> it</h2>")
+    with open(P(site).config_file(), "w", encoding="utf-8") as fh:
+        fh.write("targets:\n  html:\n    format: html\n")
+    web = tool("convert.py", "-d", site, "--quick")
     return [
         ("the book is built", lambda: built.returncode == 0 or print(built.stderr[-600:])),
-        ("a link to the publisher's contents, and one to a page that isn't there, are their "
-         "words", lambda: re.search(r'<span class="file-link" data-file="nav.xhtml">detailed\s'
-                                    r"contents</span>", text)
+        ("a link to the publisher's contents leads to the contents page in its place, and one to "
+         "a page that isn't there is its words",
+         lambda: re.search(r'<a\s+href="ch001\.xhtml#page-nav">detailed\s+contents</a>', text)
+         and "Section 1.1</a>" in listed
          and re.search(r'<span class="file-link" data-file="text/gone.html">what\sis\sgone'
-                       r"</span>", text) or print(text)),
-        ("and are reported", lambda: sorted(dropped) == ["nav.xhtml", "text/gone.html"]
-         or print(dropped)),
+                       r"</span>", text) or print(text, listed)),
+        ("which is reported", lambda: dropped == ["text/gone.html"] or print(dropped)),
         ("a link to one of the book's pages leads to its chapter",
          lambda: re.search(r'<a\s+href="ch\d+\.xhtml#page-section-1-1">Section 1\.1</a>', text)
          or print(text)),
+        ("one the spine hasn't is after the cover, by the navigation's own heading, and a website's "
+         "run gets to its end with the link leading there",
+         lambda: after == [{"page": "cover", "title": "Cover"},
+                           {"generate": "toc", "name": "nav", "title": "What's in it"}, entry]
+         and web.returncode == 0 and '<a href="nav.html">All</a>' in read(
+             P(site).target_dir("html"), "one.html")
+         or print(after, web.returncode, web.stderr[-600:])),
+        ("one out of the reading order is a page only where a page links to it, and the book's "
+         "title over it isn't its own",
+         lambda: [contents_of("apart", plain, spine=apart),
+                  contents_of("apart-linked", linked, "<h1>The  book</h1>", apart),
+                  contents_of("nowhere", plain)]
+         == [[entry], [{"generate": "toc", "name": "nav"}, entry], [entry]]),
     ]
 
 
@@ -1962,7 +2010,7 @@ def case_part(work):
          == open(epub, "rb").read()
          and project["parts"] == {"book": {"kind": "book", "from": {
              "file": "upstream/small.epub", "unpacker": "epub"}}}
-         and project["contents"][0]["title"] == "Chapter 1"),
+         and project["contents"][1]["title"] == "Chapter 1"),
         ("and what it unpacked is recorded for a later run to compare the part with",
          lambda: "# unpacker: epub" in read(proj, "output", "work", "unpacked", "book.txt")
          and "  chapter-1.html" in read(proj, "output", "work", "unpacked", "book.txt")),

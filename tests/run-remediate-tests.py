@@ -146,7 +146,7 @@ def epub(path, pages, files=(), version="3.0", metadata="", properties=(), extra
     contents = contents if contents is not None else [(name, name) for name in pages]
     if version.startswith("3"):
         rows = "".join(f'<li><a href="{name}">{said}</a></li>' for name, said in contents)
-        files["nav.xhtml"] = page(f'<nav epub:type="toc"><ol>{rows}</ol></nav>').encode()
+        files["nav.xhtml"] = page(f'<nav epub:type="toc" id="toc"><ol>{rows}</ol></nav>').encode()
         properties["nav.xhtml"] = "nav"
     else:
         rows = "".join(f'<navPoint id="n{n}" playOrder="{n}"><navLabel><text>{said}</text></navLabel>'
@@ -288,7 +288,8 @@ ODD = """<?xml version='1.0'  encoding='utf-8' ?>
 <body   class='x' ><h1>Odd</h1><p>It's &#x201C;odd&#x201d;&#160;&amp; so on: href="two.xhtml".</p>
 <p><a href='two.xhtml#t'>two</a> <a href="odd%20one.xhtml">itself</a><img alt='A dot'
  src='pics/its%20own.png'/></p><p id="p"><a href="./two.xhtml#t">two again</a>, <a href="#p">here</a>,
-<a href='odd%20one.xhtml#p'>and here</a></p></body></html>
+<a href='odd%20one.xhtml#p'>and here</a>, <a href="nav.xhtml#toc">all</a>, <a href='./nav.xhtml'>and
+all</a></p></body></html>
 """
 
 
