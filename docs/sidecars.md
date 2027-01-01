@@ -76,7 +76,7 @@ A run that reads a part writes only the reports that have something in them, and
 
 | Report | Fix it by |
 |---|---|
-| `image-alt-missing.csv` | Filling in the `Alt` column and appending the rows to `image-alt.csv`. |
+| `image-alt-missing.csv` | Filling in the `Alt` column and appending the rows to `image-alt.csv`. Where `CurrentAlt` is text that's right as it is, leave `Alt` blank in the row you append: that records that a person looked, and the image isn't listed again. |
 | `table-captions-missing.csv` | Filling in the `Description` column and appending to `table-captions.csv`. |
 | `table-headers-new.csv` | Pasting its rows into `table-headers.csv`. It holds a prefilled sidecar row for every data table the sidecar has none for, and exists only while there are any. |
 | `table-headers-report.csv` | Nothing directly: it records, for every data table, what the sidecar declared, what the guess said and why, and a status. Written whenever the part is read. |
@@ -135,8 +135,8 @@ What a banded table becomes is `tables.bands`, per target. `split`, the default 
 
 | Value | Meaning |
 |---|---|
-| text | Use this instead of the Word alt text |
-| *(blank)* | Reviewed; keep what Word supplied |
+| text | Use this instead of the source's own alt text |
+| *(blank)* | Reviewed; keep what the source supplied |
 | `[decorative]` | Emit `alt=""` so assistive technology skips it |
 | *(no row)* | Unreviewed; reported if absent, over the length limit, or saying nothing about the image |
 
