@@ -127,8 +127,33 @@ For comparing two whole conversion runs — which is still the right tool for a 
 
 Reminder for Claude: Prose in this repository—these pages, the README, the changelog, the roadmap, code comments, docstrings, and the descriptions in the schemas—is US English and uses contractions: *can't*, *doesn't*, *isn't*, *it's*. The expanded forms are for the rare place where the emphasis is the point, as in the roadmap's heading "What the PDF half can and cannot do". `tests/run-spelling-tests.py` holds the spelling mechanically, in prose and in the names of our own functions and settings, and says which file and line; a changelog entry naming an old spelling to say what became of it, a name that isn't ours (ARIA's `aria-labelledby`), and an old name kept working until 1.0 are left alone.
 
-Two things are not prose and are left alone: anything inside a code span or a fenced block, and any string the programs print. A message a user reads on their terminal is part of the interface, and restyling one is a change to the interface rather than to the documentation.
+Text inside a code span or a fenced block is not prose, and these rules don't apply to it.
 
 The three settings pages under `docs/` are generated from the schemas by `util/settings-reference.py`, so their wording is fixed in the schema's `description:` and regenerated, never edited in place. `tests/run-all.sh` fails when they drift.
 
 The manual pages' sources in `man/` are written by hand, except each program's SYNOPSIS and the list under its OPTIONS, which `util/man-pages.py` writes from the argument parser the program builds, and the overview's list of pages. An option's entry is therefore worded in the option's `help`, in the program, and regenerated; `man/README.md` says how the rest of a page is written. `tests/run-all.sh` fails when a generated part differs from what the program takes, or when a program in `bin/` or `util/` has no page. A program whose parser can't be read where the suites run, because a library it needs isn't installed, has its page skipped, which the run lists.
+
+### Write so that a reader without the context can follow
+
+These rules apply to the prose listed at the start of this section, to commit messages, and to every message or label that a program shows. Each sentence must make clear who does what, and to what, to someone who hasn't seen the code.
+
+- **Name who or what acts.** Write "TextbookImprover skips the file", not "the file is passed over".
+- **Use the exact verb**: prints, warns, stops, skips, lists, deletes. Don't use "say" or "said" for what a program does, and don't describe programs or files as people: they don't ask, tell, know, or want things.
+- **Name the thing.** Use "it", "each", or "one" only when the noun is in the same sentence or the one before.
+- **Make headings, labels, and list items clear on their own.**
+- **Define a term the first time a page uses it**, or link to its entry in [the glossary](glossary.md).
+- **To be brief, leave out less important points.** Don't compress the sentences that remain.
+
+| Instead of | Write |
+|---|---|
+| A named pipe given for a file is said, not read. | If a file is actually a named pipe, TextbookImprover reports it and doesn't open it. |
+| with no word said | without a warning |
+| The files as they came | The author's original files |
+
+A message that reports a problem should also:
+
+- state what went wrong, naming the file or setting;
+- tell the reader what to do next, if there is something they can do; and
+- if the program stopped, state whether it wrote or changed anything.
+
+Much of the existing text, including many messages, was written before these rules. Don't imitate it. Reword an existing message only when you're changing it for another reason or when readers find it unclear, because tests, documentation pages, and other programs may depend on its exact words. When you do reword one, search `tests/` and `docs/` for the old words.
