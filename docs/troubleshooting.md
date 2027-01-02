@@ -151,7 +151,7 @@ Check the lines that the warning shows, especially accented letters, dashes, and
 - **If every character is right**, you don't need to do anything.
 - **If a character is wrong**, TextbookImprover guessed the wrong encoding. Put the copy back in place of the sidecar, open it in Excel, and save it as "CSV UTF-8 (Comma delimited)".
 
-[A sidecar that isn't UTF-8](sidecars.md#a-sidecar-that-isnt-utf-8) has the details.
+[A sidecar that isn't UTF-8](sidecar-reference.md#a-sidecar-that-isnt-utf-8) has the details.
 
 ### "isn't UTF-8, and doesn't read as Windows-1252"
 
@@ -177,7 +177,7 @@ cp -p image-alt.csv mine.csv
 mv -f mine.csv image-alt.csv
 ```
 
-Don't solve this by running `convert.py` as the other user or as root, because the book's output files would then belong to that user. [Sidecar files](sidecars.md#sidecar-files) explains each of these cases.
+Don't solve this by running `convert.py` as the other user or as root, because the book's output files would then belong to that user. [Sidecar reference](sidecar-reference.md#a-sidecar-that-textbookimprover-cant-change-or-read) explains each of these cases.
 
 ### "has no byte-order mark"
 
@@ -267,7 +267,7 @@ python3 $T/util/contrib/serve-html.py
 
 ### Tables
 
-- **TextbookImprover can't write missing table headers.** If no cell in a table could be a header (a grid of measurements, for example), `table-headers-report.csv` lists the table as `needs-source`. Add the headers in the source: in Word, or as `<th>` cells in an HTML page. If the table does have header cells and they just aren't marked as headers, you don't need to change the source. Enter a value in `table-headers.csv` instead ([Sidecar files](sidecars.md#sidecar-files)).
+- **TextbookImprover can't write missing table headers.** If no cell in a table could be a header (a grid of measurements, for example), `table-headers-report.csv` lists the table as `needs-source`. Add the headers in the source: in Word, or as `<th>` cells in an HTML page. If the table does have header cells and they just aren't marked as headers, you don't need to change the source. Enter a value in `table-headers.csv` instead ([Sidecar reference](sidecar-reference.md#table-headers)).
 - **Tables with several levels of headers are only partly marked.** TextbookImprover marks each header cell as the header of a column or a row. In a table where one header spans several others, a screen reader may need more: a list, in each data cell, of the headers that apply to it (HTML's `headers` and `id` attributes). TextbookImprover doesn't add that list. If you can, divide the table into simpler ones.
 - **Strikethrough may not reach a screen reader.** Some screen readers don't announce struck-out text. If a table uses strikethrough to show words that were cut, explain that in the table's caption or a column heading.
 - **TextbookImprover can't detect Word's "Mark as layout table".** Word's Accessibility Checker offers this as a fix for a table with no header row. Word then removes the table's style, but records nothing in the file to show that you marked the table. If the shading of a header row came from the style, the row also stops looking like a header row, and TextbookImprover converts the table as if it had no headers. Do this instead:

@@ -1,186 +1,369 @@
-# Sidecars and reports
+# Filling in sidecars
 
-A run writes reports naming what still needs a person, and reads sidecar files holding what a person decided. Both are CSV files, which a spreadsheet opens: a part's sidecars in `sidecars/<part>/`, its reports in `output/reports/<part>/`. Reports are written again by every run that reads the part, which a run does when one of the part's targets is to be built ([What a run writes](layout.md#what-a-run-writes)); sidecars are read, and written only to make each one UTF-8 with the byte-order mark (one Excel saved in a code page rewritten as UTF-8, one without the mark given it), and hold the only thing in the pipeline no script can reproduce.
+TextbookImprover can fix many accessibility problems in a book or a set of slides by itself, but some need a person's judgment: what an image shows, for example, or whether a link needs a clearer name. This page is for the person who makes those decisions. You don't need to know how to run TextbookImprover. All the work is done in a spreadsheet program, such as Excel or LibreOffice Calc.
 
-## In brief
+If you also run the conversion, [Sidecar reference](sidecar-reference.md) explains how TextbookImprover reads these files and lists every report.
 
-The work goes in a loop: a run writes a report, you fill in its rows, you append them to the sidecar the report is for, and the next run applies them and reports what's left. A book with no sidecars yet converts all the same: nothing has been decided for it, and the reports say what there is to decide.
+- [What reports and sidecars are](#what-reports-and-sidecars-are)
+- [What you need](#what-you-need)
+- [The steps](#the-steps)
+- [Which report to fill in first](#which-report-to-fill-in-first)
+- [Describe images](#describe-images)
+- [Describe tables](#describe-tables)
+- [Mark table headers](#mark-table-headers)
+- [Decide what to do with bare links](#decide-what-to-do-with-bare-links)
+- [Check each page's language](#check-each-pages-language)
+- [Name pages cut from a longer file](#name-pages-cut-from-a-longer-file)
+- [Keep math as it was written](#keep-math-as-it-was-written)
+- [Slides](#slides)
+- [Check suggested answers](#check-suggested-answers)
+- [Use a spreadsheet program](#use-a-spreadsheet-program)
+- [Common mistakes](#common-mistakes)
 
-A part's reports and drafts are written to `output/reports/<part>/` (`output/reports/book/` for a book), and its sidecars are kept in `sidecars/<part>/`, each under the name this page gives it, so "append them to the sidecar" means to the file there ([A project's folders](layout.md)).
+## What reports and sidecars are
 
-| Sidecar | Holds | Its rows come from | Described |
+Both are CSV files: plain tables that any spreadsheet program can open.
+
+- A **report** is a list of questions. TextbookImprover writes it, with one row for each image, table, link, or slide that needs a decision.
+- A **sidecar** is a list of answers. It holds the rows that a person has filled in. TextbookImprover applies these answers every time it converts the book, so you make each decision only once, and the author's original files don't have to change.
+
+Each report has a matching sidecar. For example, `image-alt-missing.csv` is a report that lists images without a usable description, and `image-alt.csv` is the sidecar that holds the descriptions. When you fill in a row of a report and add it to the sidecar, TextbookImprover uses your answer and leaves that row out of the next report.
+
+## What you need
+
+- **The reports**, and any sidecars that already exist.
+- **The converted pages**, so that you can see each image and table where it appears. They're web pages: double-click one to open it in your browser.
+- **The original book or slides**, if the converted pages don't make something clear.
+
+**If someone sends you the files**, ask them for all three. You'll send back the files that you fill in.
+
+**If you work in the project's folder**, this is where the files are. The folders named `book` are for a book, and a project can have others, such as `slides`:
+
+| Files | Location in the project's folder |
+|---|---|
+| Reports | `output/reports/book/` |
+| Sidecars | `sidecars/book/` |
+| Converted pages | `output/html/` |
+| The author's original files | `src/book/` |
+
+The rest of this page applies in both situations, except where it states otherwise.
+
+## The steps
+
+1. **Open a report** in your spreadsheet program. ([LibreOffice shows a window of settings first](#libreoffice-calc).)
+2. **Fill in the answer column** of each row. The sections below explain each report. Don't change the first column, because TextbookImprover uses it to match your answer to the image, table, link, or slide.
+3. **Enter your name or initials in the `Reviewed` column**, with the date if you like: `RS 2026-12-17`.
+4. **Delete the rows that you haven't decided.** In most reports, a blank answer means "I checked this, and it should stay as it is", and TextbookImprover doesn't list the item again. A row that you delete appears in the next report.
+5. **Save your answers** as a CSV file in UTF-8. In Excel, the file type is "CSV UTF-8 (Comma delimited)", not "CSV (Comma delimited)". See [Use a spreadsheet program](#use-a-spreadsheet-program).
+
+Where you save your answers depends on how you work.
+
+### If someone sent you the files
+
+Save each report under the name it already has, and send it back. The person who runs TextbookImprover adds your rows to the sidecars.
+
+If you were sent a sidecar to check or correct, edit it directly and send it back in the same way.
+
+### If you work in the project's folder
+
+Put your answers in the sidecar, not only in the report: **the next conversion replaces the reports.**
+
+- **If the sidecar doesn't exist yet**, save the filled-in report as the sidecar. For example, save `output/reports/book/image-alt-missing.csv` as `sidecars/book/image-alt.csv`.
+- **If the sidecar already exists**, open it, copy the rows that you filled in from the report, and paste them below its last row. You can paste the row of column names too, because TextbookImprover skips it.
+
+Then convert the book again, or ask the person who runs TextbookImprover to do it. The new reports list only what is still undecided. To change an answer later, edit its row in the sidecar. If a sidecar has two rows for the same item, TextbookImprover uses the last one.
+
+## Which report to fill in first
+
+TextbookImprover writes a report only if there's something to decide, so you may not have all of these. They're listed roughly in order of how much they help a reader who uses a screen reader, which is a program that reads a page aloud.
+
+| Report | Sidecar | The question |
+|---|---|---|
+| `image-alt-missing.csv` | `image-alt.csv` | [What does this image show?](#describe-images) |
+| `table-headers-new.csv` | `table-headers.csv` | [Which cells are this table's headers?](#mark-table-headers) |
+| `table-captions-missing.csv` | `table-captions.csv` | [What is this table about?](#describe-tables) |
+| `slide-titles-new.csv` | `slide-titles.csv` | [What is this slide's title?](#give-slides-titles) |
+| `reading-order-new.csv` | `reading-order.csv` | [In what order should this slide be read?](#correct-the-reading-order) |
+| `drawn-lists-new.csv` | `drawn-lists.csv` | [Is this group of text boxes a list?](#confirm-lists-drawn-with-shapes) |
+| `languages-new.csv` | `languages.csv` | [Is this page in another language?](#check-each-pages-language) |
+| `bare-links-new.csv` | `bare-links.csv` | [Should this link's text change?](#decide-what-to-do-with-bare-links) |
+| `math-repaired.csv` | `math-keep.csv` | [Did TextbookImprover change math that it shouldn't have?](#keep-math-as-it-was-written) |
+| `page-names-new.csv` | `page-names.csv` | [Do you want different file names for these pages?](#name-pages-cut-from-a-longer-file) |
+
+You can ignore a report that isn't in this table. The others are for the person who runs TextbookImprover.
+
+## Describe images
+
+**Report:** `image-alt-missing.csv`. **Sidecar:** `image-alt.csv`.
+
+Alt text is a short description of an image. A screen reader reads it aloud to a person who can't see the image. This report lists each image whose alt text is missing, is too long, or doesn't describe the image.
+
+| Column | What it holds |
+|---|---|
+| `Image` | The image's file. Don't change it. |
+| `Alt` | **Your answer goes here.** |
+| `Source` | The page that shows the image. |
+| `Reason` | Why the image is listed, such as `missing` or `too long (199 characters)`. |
+| `CurrentAlt` | The alt text that the image has now, if any. |
+
+For each row, open the page that `Source` names (`chapter-1` is the file `chapter-1.html`), find the image, and read the text around it. Then fill in `Alt`:
+
+- **If the image tells the reader something**, describe what it tells them, normally in 120 characters or fewer.
+- **If the image is only decoration**, enter `[decorative]`, with the brackets. Screen readers then skip the image.
+- **If the text in `CurrentAlt` is already right**, leave `Alt` blank. That records that you checked it. Don't do this for an image that has no alt text: TextbookImprover would leave the image without a description and stop listing it.
+
+To write a good description:
+
+- **Describe what the image means on this page**, not everything in it. The same photograph of a factory might illustrate pollution in one chapter and employment in another.
+- **For a graph or chart, give its main point**, with the most important numbers.
+- **If the image contains words that matter, include them.**
+- **Don't begin with "Image of" or "Picture of".** Screen readers already announce that it's an image.
+- **Don't repeat the caption or the text next to the image.**
+- **If 120 characters aren't enough**, give the main point in `Alt`, and ask the author to put the details in the text, where every reader can use them.
+
+For example, for a line graph in a section on gasoline prices:
+
+| | `Alt` |
+|---|---|
+| Not useful | graph.png |
+| Not useful | A line graph |
+| Useful | Gasoline prices rose from $2.17 in 2020 to $3.95 in 2022, then fell to $3.52 in 2023. |
+
+The W3C's [alt decision tree](https://www.w3.org/WAI/tutorials/images/decision-tree/) helps with harder cases, such as an image that is also a link.
+
+## Describe tables
+
+**Report:** `table-captions-missing.csv`. **Sidecar:** `table-captions.csv`.
+
+A caption tells a reader what a table is about before they read it. This report lists each table that has only a number ("Table 2.1"), or no caption at all.
+
+| Column | What it holds |
+|---|---|
+| `Label` | The table's number, such as `Table 2.1`. If the table has no number, this is the page's name and the table's position on the page: `chapter-3#table-2` is the second table on the page `chapter-3`. Don't change it. |
+| `Description` | **Your answer goes here.** |
+| `Source` | The page that holds the table. |
+| `Excerpt` | The first words in the table, to help you find it. |
+
+Write a short phrase that tells the reader what the table compares or lists. Don't include the table's number, because TextbookImprover adds it. For example:
+
+| `Label` | `Description` |
+|---|---|
+| `Table 2.1` | Price and quantity demanded of gasoline |
+| `chapter-3#table-2` | Chart types and when to use each |
+
+If you leave `Description` blank, the table stays as it is, and TextbookImprover doesn't list it again.
+
+Positions such as `chapter-3#table-2` count only tables of information. A table that holds nothing but an image isn't counted.
+
+## Mark table headers
+
+**Report:** `table-headers-new.csv`. **Sidecar:** `table-headers.csv`.
+
+A header is a cell that names a column or a row, such as "Price" at the top of a column of prices. When a person moves through a table with a screen reader, it announces the headers that apply to each cell, but only if the headers are marked. Many books don't mark them, so TextbookImprover suggests an answer for each table. **Your job is mostly to check the suggestions.**
+
+| Column | What it holds |
+|---|---|
+| `key` | A long code that identifies the table. Don't change it. |
+| `headers` | **The suggested answer. Correct it if it's wrong.** |
+| `split-at`, `caption-rows`, `part-captions` | Answers for tables with title or group rows, explained below. |
+| `source`, `label` | The file that holds the table, and the table's number if it has one. |
+| `preview` | The first row of the table, to help you find it. |
+| `drafted-by` | `TI` if TextbookImprover suggested the answer. |
+| `reviewed` | **Your name or initials, once you've checked the row.** |
+
+Find the table on its page, and choose the value of `headers` that fits:
+
+| Value | Meaning | Example |
+|---|---|---|
+| `first-row` | The top row names the columns. | A list of years and prices, with "Year" and "Price" at the top |
+| `first-column` | The first column names the rows. | Two columns: terms on the left, definitions on the right |
+| `both` | The top row names the columns, and the first column names the rows. | Regions down the side, years across the top |
+| `none` | No cell is a header. | A grid of numbers with no labels |
+| `layout` | The table doesn't hold information. It only positions things on the page. | A picture beside a paragraph |
+
+Type the value exactly as it appears here, in lowercase. TextbookImprover treats any other value as a blank.
+
+If `headers` is blank, TextbookImprover couldn't work out which cells are headers. If you can't either, delete the row so that the table stays on the list. If a table needs headers that it doesn't have, tell the author: headers must be added in the original file, not here.
+
+### Tables with a title row or group rows
+
+Some tables have a row that is a single wide cell. TextbookImprover suggests what to do with these rows in the next three columns, by row number. Count every row, starting with 1 at the top of the table.
+
+In this table, rows 2 and 5 name groups:
+
+| Row number | First cell | Second cell | Third cell |
 |---|---|---|---|
-| `image-alt.csv` | Alt text for an image, or that it's decorative | `image-alt-missing.csv` | [Sidecar files](#sidecar-files) |
-| `table-captions.csv` | A description for a table that has none | `table-captions-missing.csv` | [Sidecar files](#sidecar-files) |
-| `table-headers.csv` | Which cells of a table are its headers, or that it's a layout table | `table-headers-new.csv`, with the run's guess filled in | [Sidecar files](#sidecar-files) |
-| `bare-links.csv` | What to do with a link whose text is its address | `bare-links-new.csv` | [Bare links](bare-links.md) |
-| `math-keep.csv` | Math the repairs should leave as it was | `math-repaired.csv` | [Math kept as it was](#math-kept-as-it-was) |
-| `languages.csv` | A page's language, where it isn't the book's | `languages-new.csv` | [A page's language](#a-pages-language) |
-| `page-names.csv` | The name of a page cut from a longer source | `page-names-new.csv` | [Naming the pages](splitting.md#naming-the-pages) |
-| `slide-titles.csv`, `reading-order.csv`, `drawn-lists.csv` | A deck's slide titles and its own title (a row keyed on its name alone), the order its slides are read in, and its lists drawn with marks | `slide-titles-new.csv`, `reading-order-new.csv`, `drawn-lists-new.csv` | [Slides](slides.md#the-reports-and-the-sidecars) |
+| 1 | Region | 2020 | 2021 |
+| 2 | North America (one wide cell) | | |
+| 3 | Canada | 10 | 12 |
+| 4 | Mexico | 8 | 9 |
+| 5 | Europe (one wide cell) | | |
+| 6 | France | 7 | 8 |
+| 7 | Spain | 6 | 6 |
 
-The sections below take the less common sidecars first. [Reports](#reports) lists every report, and [Sidecar files](#sidecar-files) has the three most books need, after what applies to all of them: opening one in a spreadsheet, and what the run does with one it can't read or change.
+- **`split-at`** lists the rows that name groups: here, `2,5`. In web pages, EPUBs, and PDFs, TextbookImprover makes a separate table for each group, because NVDA, the screen reader used most in testing, reads that better than one table with groups.
+- **`caption-rows`** lists rows at the top that are really the table's title, such as `1`. TextbookImprover moves their words into the caption.
+- **`part-captions`** is usually blank, and then TextbookImprover makes each group's caption from the table's caption and the group's name. To write the captions yourself, enter them in order with `|` between them. Give each caption in full, including the table's number: `Table 3.2: Sales in North America|Table 3.2: Sales in Europe`.
 
-## Bare links
+If TextbookImprover lists a row that isn't a title or a group, delete that row's number.
 
-`bare-links.csv` decides each link whose text is its own address: a URL Replacement (a shortDOI, say) replaces the address and the text, other text replaces only the text, and a Title sets the link's title. `bare-links-new.csv` reports the undecided ones, one row per address with the citation before it. [Bare links](bare-links.md) has the detail, the shortDOI helper, and why a description can't do what it seems it should.
+## Decide what to do with bare links
 
-## Math kept as it was
+**Report:** `bare-links-new.csv`. **Sidecar:** `bare-links.csv`.
 
-`math-keep.csv` lists math the [math repairs](configuration.md#math) would change and shouldn't: a micro sign that really means micro, text that looks like an expression and isn't. Its rows are copied from `math-repaired.csv`, whose first three columns (`Kind`, `Page`, `Before`) name each change; any column after those is ignored, so a whole row can be pasted. An `equation` row keeps that equation unrepaired, an `expression` or `symbol` row keeps that text as text, the whole of it, and a `minus` row keeps the en dashes of its stretch of text, a number with its sign or a run of arithmetic, as they are. A blank `Page` keeps it on every page. A Word source's remediated copy follows the sidecar too: a kept equation is left as it was, found by the TeX Pandoc reads from it, kept text is never made an equation, and a kept en dash stays one. So does a deck's copy, and its page, where a row's `Page` is the deck's file name without `.pptx`, and its `Before` the equation's TeX, as a deck's report writes it; a row naming the equation written out in one line, as the report wrote it before, keeps it in the copy alone ([Slides](slides.md#the-reports-and-the-sidecars)). A row that keeps nothing in a run, since the book no longer has that math as written there, or the repairs wouldn't change it, is warned about and listed, unless the setting that makes its kind is off in every target, when it couldn't have kept anything.
+A bare link shows its own web address as its text, as in many reference lists. A screen reader reads the whole address aloud, which can take a long time.
 
-```csv
-Kind,Page,Before
-equation,chapter-2,5 µm
-symbol,,μ
-minus,chapter-4,"–1,"
-```
-
-## A page's language
-
-Every page has a language, worked out once and given to every target. It's the page's row in `languages.csv` if it has one; otherwise the language its own file declares; otherwise the project's (`project.language`). A file's own language that differs from the project's only in region, `en-GB` in a book in `en-US`, or `es` in one in `es-MX`, doesn't override it, since a Word file's language is often just the one the copy of Word that made it was set to, whatever the book is in.
-
-What a file declares depends on its kind:
-
-- **A Word file**: the language most of its letters are in, as Word resolves each one's, from the run's own properties, its character style, its paragraph style, and the document's default. A Chinese, Japanese, or Korean letter takes the East Asian language, and a letter of a right-to-left or complex script the complex-script one. Pandoc reads no language from a Word file at all, so this is read here. A file with no language on any letter is in the language in its core properties, if it has one.
-- **A PowerPoint deck**: the language most of its runs say, else its default text style's, else its masters'.
-- **A Word file or a deck from OpenStax**: the custom property `language`, when the custom property `company` is `OpenStax`. OpenStax's Word files are Pandoc's output on OpenStax's own template, whose default is US English, and nothing in them says otherwise, so a section of a Spanish book is English throughout to Word (as one section of *Precálculo 2ed* shows; others aren't checked here). OpenStax writes the language in that property, which Word doesn't read. Other producers are added when their files are known to carry their language there too.
-- **A Markdown file**: `lang` in its YAML. **An HTML page**: the `lang` of its `<body>`, else of its `<html>`, as Pandoc's reader takes it, so a page the CNX unpacker writes for a module in another language than its book is in the module's. **An AsciiDoc file**: its `lang` attribute. **A LaTeX book's pages**: the language its preamble gives, as babel's main language, its options' or the one the last `\babelprovide` with `main` makes it, by its `import=` tag or its name, polyglossia's, or `\DocumentMetadata`'s.
-
-A page in another language than the book's says so in every target, and the book's packages keep the book's language: the EPUB's and the cartridge's, and the PDF's catalog.
-
-- **An HTML page** has the page's `lang`, and what the book puts on every page, the `header` setting's banner, the `footer` setting's footer, the menu, and the notes' heading, the book's.
-- **An EPUB** has the page's language on the root of each of its chapter files, and the `footer` setting's footer the book's. Pandoc's writer gives every chapter file the book's language, so it's set after the EPUB is built.
-- **A listing of the book's pages** has the page's title in the page's language: an entry of the contents page (`generate: toc`), of the menu, and of an EPUB's contents and its navigation, and a link to the page in the pager, `lang` on each (and `xml:lang` too in an EPUB). A group's title is in the language of the page its line stands for, its opening page's, or else the one all its pages are in. On the Notes page (`notes.placement: book`), so is the heading over a page's notes.
-- **A note moved to another page** (`notes.placement: group` or `book`) keeps its page's language where the page it's moved to is in another.
-- **A PDF** has the page in a passage of its language, tagged as any passage in another language is ([Formats](formats.md#pdf)): its text in its language, its headings' words too. A LaTeX book's PDF built from its own files, the `pdf` target's default for one, is built from the book's copy, and has each page in its language as the copy does (below), but for a page of the master's own text, which isn't tagged in its own there (veraPDF can't tell), where `pdf.from: pages` builds a PDF that has it.
-- **A Word, Markdown, or AsciiDoc target's file** has the page's language as its own. A Markdown or AsciiDoc file keeps its source's `lang` where it differs from the page's only in region, since it's what the author wrote, and says none where the page is in the project's language and its source gave none. A file `merge: groups` makes of pages in more than one language is in the book's, each page in another language a passage in its own.
-- **A deck's outputs** are in the deck's language: its page, its PDF, its PowerPoint file, and its reveal.js presentation.
-- **A `source` target's copy** gets the page's language where it declares none. Where a row of `languages.csv` gives the page another language than its own, the copy gets the row's in its place: a Word file's default and every run, style, and part that said the language the file was in, a deck's default text style, its masters', and every run that said it, an HTML page's `lang`, and a Markdown file's. So does a copy whose file says it's in another language than OpenStax's property, or the project's, gives it: an OpenStax Word file's US English is Spanish in a Spanish book's copy. A passage marked in a third language keeps it. A LaTeX book's tagged copy gets the project's language, when the project declares one, as its master's `\DocumentMetadata`'s where that names none. Every copy has each page in another language than the copy's marked to be tagged in its own wherever it's built with LaTeX's tagging: a copy made for it (`tagging: "on"`), one whose master's own `\DocumentMetadata` says `tagging=on` or names a `testphase` that turns it on, or any copy a person builds so later. Built without tagging, the marks tag nothing. A page in the project's language is in the copy's, whatever region the copy's preamble gives it: babel's `american` beside the project's default, `en`, marks nothing. Lines in the master's preamble have LaTeX set its key for a language (`text/lang`) as it begins to read the page's `\include`-d file and set it back when the file ends, so no file of the author's changes but the master, and what a file defines still reaches the files after it, which a group around the file would end. Each file is the page the conversion read it as, so of an `\include` in each branch of a conditional, the one the conversion didn't read is in the copy's language. Once one page is marked, every other page a file begins is marked in the copy's language, or in the one the book's babel commands have selected there ([The source target](latex.md#the-source-target)), and so is each chapter the master sets itself, which is a page of its own, since a heading or a paragraph with no language of its own takes the one around it: an English file of sections after a French chapter would be in that chapter, French, and so would an English chapter after a French file that opens a part, or one the master sets in that part. A document that `\include`s nothing is in its page's language whole, as its `\DocumentMetadata`'s, which its title and bookmarks take too, or from `\begin{document}` in a copy without one. The chapter's section, its heading, and its text take the language, and so does what the master sets after a file that opens a chapter, before the next chapter, which the pages take as the chapter's, but not a contents entry for it, which keeps the book's. In a class without chapters (`article`), a section the master sets after a section's file is a section of its own, in the book's language, though the pages take it as the file's: setting it in the file's would put an index or a bibliography the master sets after the file in it too, since LaTeX heads those with the same command. The heading's label ("Chapter 2") is tagged in it too, though LaTeX writes the label in whatever language babel is set to, the book's unless the author marks the chapter for babel, which also changes its hyphenation. A page of the master's own text, before its first `\include` or a part or chapter it sets between them, has no file of its own to mark, so it's in the copy's language, and the run names one that should be in another. Moved into a file of its own that the master `\include`s, its row in `languages.csv` named for that file, such a page is tagged in its own; `pdf.from: pages` builds a PDF that tags each in its own as it is. A passage inside a page that the book's babel commands put in another language is tagged in it too; after one in a group, as `otherlanguage` makes, the page is in its own again, and after a `\selectlanguage`, in that one until another.
-
-`languages.csv` is keyed on the page's source, as `page-names.csv` is: the page's name, which is its file's name without the extension, made safe for a link, or the file's name itself. A deck's row can name it as its other sidecars do, by its file's name without `.pptx`. Its columns are the report's, of which the run reads the first two: the page and its language, a BCP 47 tag such as `es`, `fr-CA`, or `zh-Hant`.
-
-```csv
-source,language,found,drafted-by,reviewed
-chapter-3,es,chapter-3.docx: most of its text,TI,RS 2026-10-23
-intro,fr-CA,,,
-```
-
-The run says which pages are in another language than the book's, and where each one's language came from. `languages-new.csv` drafts a row for each page whose own file put it there and that `languages.csv` has no row for, `found` saying where in the file the language was found, `TI` in `drafted-by`. A drafted language is used as it stands, whether or not it's in `languages.csv`, since it's the file's own; append a row there to keep it, or correct it, and fill in `reviewed` once a person has checked it. A row whose source names no page, or whose language isn't a tag, is warned about and not used. Of two rows for one page, the later is used. A hand-written page in the pass-through directory is copied into an HTML target as it stands, its `lang` too; in an EPUB or a PDF, its language is decided as any page's is.
-
-Where the project declares no language, the book's is `en`, the default. When every page's own file says it's in one other language, the run says so, since `project.language` would make that the book's.
-
-## Reports
-
-A run that reads a part writes only the reports that have something in them, and deletes the others. A report existing at all means there's work outstanding.
-
-| Report | Fix it by |
+| Column | What it holds |
 |---|---|
-| `image-alt-missing.csv` | Filling in the `Alt` column and appending the rows to `image-alt.csv`. Where `CurrentAlt` is text that's right as it is, leave `Alt` blank in the row you append: that records that a person looked, and the image isn't listed again. |
-| `table-captions-missing.csv` | Filling in the `Description` column and appending to `table-captions.csv`. |
-| `table-headers-new.csv` | Pasting its rows into `table-headers.csv`. It holds a prefilled sidecar row for every data table the sidecar has none for, and exists only while there are any. |
-| `table-headers-report.csv` | Nothing directly: it records, for every data table, what the sidecar declared, what the guess said and why, and a status. Written whenever the part is read. |
-| `page-names-new.csv` | Editing the `name` column and appending the rows to `page-names.csv`, if the names derived from headings aren't the ones you want. Written only when `pages.split_level` is on; see [Splitting pages](splitting.md#naming-the-pages). |
-| `page-names-report.csv` | Nothing: it records every page the split wrote, its source, and which part of how many it is. |
-| `spacer-images.csv` | Nothing — it records what the spacer rule did. |
-| `math-repaired.csv` | Nothing, unless a row shouldn't have changed: it records each equation whose characters were repaired, a deck's too, each piece of text made an equation, and each stretch of text whose en dashes were made minus signs ([Math](configuration.md#math), [Slides](slides.md#the-reports-and-the-sidecars)). Copy a row into `math-keep.csv` to keep that one as it was; `math.repair_equations`, `math.from_text`, and `math.minus_in_text` turn a whole kind off. |
-| `ids-renamed.csv` | Nothing, unless a link meant the element renamed: two elements on a page had each id in it, and it names the page, the element that kept the id, the one renamed, and its new id. A link to the id reaches the one that kept it, so where it meant the other, give one of them another id in the source. An HTML page's heading with no id of its own gives way to anything else's without a row: Pandoc made its id from its words, so nothing can link to it. |
-| `output-check.csv` | Fixing what it names: dead links, images with no alt, headings that skip, tables with no headers. Written when the [output check](checking.md) finds anything. |
-| `media-unresolved.csv` | Replacing the images named in it. Written when the run stops, or when it gives an EPUB back without them ([The publisher's EPUB, remediated](epub-input.md#the-publishers-epub-remediated)). |
-| `table-headers-unmatched.csv` | Looking at each row, whose key matches no table now: the table's text or shape changed, or it's gone. The table's row as it is now is in `table-headers-new.csv`. |
-| `table-headers-sample.csv` | Renaming it to `table-headers.csv` once you've looked: the sidecar without the unmatched rows, and with `drafted-by` and `reviewed` added if it had no such columns. Written with `table-headers-unmatched.csv`, or when the sidecar predates the two columns. |
-| `fidelity.csv` | Nothing in the book: it says what a target's files can't carry, a row per page and kind, so reading them back won't restore it. See [Word output](formats.md#word-output). |
-| `slide-titles-new.csv` | Filling in the `Title` column and appending the rows to `slide-titles.csv`: a PowerPoint deck's slides with no title, and those with a title an earlier slide has, whose rows are drafted ([Slides](slides.md#the-reports-and-the-sidecars)). |
-| `reading-order-new.csv` | Checking each drafted `Order` and appending the rows to `reading-order.csv`: a PowerPoint deck's slides read in another order than they're laid out ([Slides](slides.md#the-reports-and-the-sidecars)). |
-| `drawn-lists-new.csv` | Checking each drafted list and appending the rows to `drawn-lists.csv`: a PowerPoint deck's lists drawn with a shape or a number for each item, not PowerPoint's bullets ([Slides](slides.md#the-reports-and-the-sidecars)). |
-| `slides-check.csv` | Fixing what it names, in the deck or through the sidecars: every finding in a folder of PowerPoint decks, written whenever a slides run reads the part ([Slides](slides.md#whats-checked)). |
-| `epub-copy.csv` | Nothing, unless a row ends in `left-as-it-was` or is `names-no-file`: it records what a `source` target changed in the publisher's EPUB, file by file, and each statement it wrote in its metadata ([The publisher's EPUB, remediated](epub-input.md#the-publishers-epub-remediated)). |
-| `languages-new.csv` | Checking each drafted `language` and appending the rows to `languages.csv`: a page in another language than the book's, as its own file says, that the sidecar has no row for ([A page's language](#a-pages-language)). |
+| `URL` | The address. Don't change it. |
+| `Replacement` | **Your answer: a shorter address or other text.** |
+| `Title` | **Your answer, if you want one: text that appears when the mouse is over the link.** |
+| `Source` | The pages that have the link. |
+| `Context` | The text just before the link, which is often the citation. |
 
-### Who drafted a value, and whether it's been reviewed
+Choose one of these for each link:
 
-The reports a person fills in, and so the sidecars their rows are pasted into, end with two columns: `Drafted by` and `Reviewed` (`drafted-by` and `reviewed` in `table-headers.csv` and `languages.csv`, whose columns are lowercase). `Drafted by` is blank when a person wrote the value, `TI` when TextbookImprover guessed it, as it does every table's headers, and a model's name when a model suggested it. `Reviewed` is blank until a person has checked the value; then a name or initials, and a date if you like. A row without the columns, as in every sidecar written before them, counts as a person's. That is true of `image-alt.csv`, `table-captions.csv`, and `bare-links.csv`, whose values only a person ever wrote, so they need nothing. It isn't of `table-headers.csv`, whose rows were mostly pasted from `table-headers-new.csv`, TextbookImprover's guesses unchecked: when it has no `drafted-by` column, the run writes `table-headers-sample.csv`, the sidecar with the two columns added, `TI` on each row that says what the guess says now and blank on each that differs, since a person changed it. The sidecar itself is left alone; rename the sample to `table-headers.csv` once you've looked.
+- **To keep the link as it is**, leave both answers blank. This is a good choice for a short address in a reference list.
+- **To use a shorter address**, enter it in `Replacement`. TextbookImprover changes both the link's text and where it leads. For an address that begins with `https://doi.org/`, the [shortDOI service](https://shortdoi.org/) gives a short one that leads to the same place, such as `https://doi.org/10/b8xx35`.
+- **To show words instead of the address**, enter the words in `Replacement`. The link still leads to the same place. In a reference list, keep an address, because readers of a printed copy need it.
 
-A drafted value is used whether or not it's been reviewed, as the table-header guesses always have been: a plausible description serves a reader better than none. The run says how many drafted values haven't been reviewed, sidecar by sidecar, so they can be found and checked. Filling in `Reviewed` once you've checked a value, whether you kept it or changed it, keeps the record of where it came from as well as who stands behind it.
+[Bare links](bare-links.md) explains the reasons behind these choices.
 
-### Sidecar files
+## Check each page's language
 
-The sidecars hold your corrections. Each is plain CSV, read afresh each run, and survives re-conversion from updated sources. This section says what's true of every sidecar, and then describes `table-headers.csv`, `image-alt.csv`, and `table-captions.csv`; the others are described where [In brief](#in-brief) says. `page-names.csv` is read only when `pages.split_level` is on; see [Splitting pages](splitting.md).
+**Report:** `languages-new.csv`. **Sidecar:** `languages.csv`.
 
-**In a spreadsheet.** Every report starts with a UTF-8 byte-order mark, and so does every file of rows written to become a sidecar (`table-headers-sample.csv`, the CNX unpacker's `table-captions.csv`). Excel opens a UTF-8 CSV with the mark normally, as Microsoft documents ([Opening CSV UTF-8 files correctly in Excel](https://support.microsoft.com/en-us/excel/opening-csv-utf-8-files-correctly-in-excel)); one without it, it reads in the computer's code page, Windows-1252 in the US, where an en dash shows as "â€“" and a minus sign as "âˆ’", as a sidecar written without the mark showed. To keep a sidecar's characters when you save it from Excel, choose "CSV UTF-8 (Comma delimited)", which by many accounts writes the mark, not plain "CSV", which saves in the code page; neither is tried here. A sidecar is read with the mark or without it, at the file's start and at the start of any line, where appending a report to a sidecar, its header row and all, leaves one; and the header row appended with it is skipped wherever it is. Every sidecar is made UTF-8 with the mark, by the run and by the tools that read a sidecar on their own, so that each is read and written alike. One without the mark is given it, and nothing else in it changes, the run saying so. One of ASCII alone reads the same either way and gets it all the same, so that a script reading sidecars finds the mark in each from the start, not in one that comes to hold a character outside ASCII later: read them as `utf-8-sig`, which drops it. One that holds a character outside ASCII gets it so that Excel opens it with its characters, not "Ã©" for "é", which saved from Excel again would become the sidecar's text. For such a file, the run shows its lines outside ASCII as they read: a file Excel saved in a code page can happen to read as UTF-8 ("Gauß’s" in Windows-1252 reads as "Gauߒs"), and with the mark Excel shows it so too, so put such a character right in Excel. One Excel saved as plain "CSV" is rewritten as UTF-8 by the run ([A sidecar that isn't UTF-8](#a-sidecar-that-isnt-utf-8), below).
+A screen reader needs to know a page's language to pronounce it correctly. This report lists each page whose file is marked with a different language than the rest of the book.
 
-**A cell a spreadsheet would take for a formula** is written with an apostrophe before it, in every report, every file of rows written to become a sidecar, and every record a tool keeps (`util/import-files.py`'s and `util/swap-in-pptx.py`'s): one that begins with `=`, `+`, `-`, or `@`, a tab or a line end, or the full-width forms of the first four, as [OWASP advises](https://owasp.org/www-community/attacks/CSV_Injection) against a cell Excel or LibreOffice Calc would run as a formula when the file is opened. Such a cell holds text a book gave it, an alt text that begins with a minus sign (`'-40 degrees on a thermometer`), a formula's TeX in `math-repaired.csv` (`'= 0.450 – 0.050`), a caption, or a link's words, so a book could put a formula there. A cell that begins with apostrophes of its own before such a character is given one more. Every reader of a sidecar, the run's filters and its tools alike, takes that one apostrophe off, so rows taken from a report into a sidecar read as the report meant; a cell you type without one reads as you typed it, and one you type with one, as Excel has you type text that begins with `=`, reads without it. A script that reads a report with Python's `csv` module finds the apostrophe; `lib/sidecars.py`'s `csv_rows` and `dict_rows` read as the run does. Excel for Microsoft 365 (version 2610) opens such a file with the apostrophe in each cell's text and saves it as CSV UTF-8 unchanged, byte for byte, so the run reads each cell back as it was meant; the same cells written without the apostrophe, Excel runs `=1+2` and `=UPPER("abc")` as it opens the file and saves their results, `3` and `ABC` (Rob's test, 2026-11-12). Excel won't take text typed into a cell that begins with `-` and goes on with words, such as `-5 below zero`, calling it a formula with an error, unless it's typed with an apostrophe before it.
-
-**One the run can't change, or can't read.** A sidecar the run can't rewrite is read all the same, as written, and left as it is. That's one that's read-only, with no write bit, even to a run as root, or that the user running the conversion may not write (or root can't, as with a file marked immutable); one on a disk mounted read-only; one with another link to it, which rewriting it would part from it; one in a folder that can't be written; and on Windows one that Excel has open, since Excel is reported to lock a file it has open there (not tried here). Another user's is read and left as it is too, unless the run is root's, which keeps its owner, even when the user running the conversion may write it: rewritten, it would be that user's, not its owner's. The run says which, and why, in a warning, and what would let a run rewrite it. One of ASCII alone, which reads the same either way, gets a note instead, unless it's another user's that nothing but whose it is keeps the run from rewriting, as nothing would were it yours: whatever that one holds, it's a warning, which says the file *isn't* given the mark, or *isn't* rewritten, where the others say it *can't be*. That's so whether you may write the file or only its owner may, as most files are made. A link to another user's file says whose file it leads to. To let a run rewrite it, make it writable; give the user running the conversion permission to write it; close the program that has it open (on Windows, which answers "access denied" both for that and for a file the user may not write, the run says either); or, for another user's, replace it with a copy of your own made with `cp -p`, which keeps its mode, so a shared folder's people can still write it (`cp -p image-alt.csv mine.csv`, then `mv -f mine.csv image-alt.csv`, where the folder is yours to write; without `-f`, `mv` asks before it replaces a file you may not write), or ask its owner to save it as UTF-8 with the mark: from Excel as "CSV UTF-8 (Comma delimited)" if Excel saved it, from a text editor as "UTF-8 with BOM" if it's UTF-8 already. In a folder with the sticky bit, as `/tmp` has on Linux (`ls -ld` shows it as a `t` or a `T` at the end of the folder's permissions, `drwxrwxrwt` or `drwxrws--T`), only a file's owner, the folder's owner, or root may replace or remove a file there, so unless the folder is yours a copy of your own can't take another user's file's place, and the run says to ask its owner (tried here, on Linux). Having its owner, or root, run the conversion instead would make the book's outputs theirs. A run as root that can't give a rewritten sidecar its owner, as root in a rootless container can't give a file a user outside it has, leaves it as it is, and says so as of another user's, and so does one of a user outside the container that root there may not write, which it sees as nobody's (both tried here, in a user namespace on Linux). A sidecar that already has the mark is read without a word, whoever it belongs to. One in a code page is read in it, as the run would rewrite it, the filters reading a copy in UTF-8. A sidecar that's there but can't be read (one the user running the conversion may not read, a link to a file that isn't there, a pipe) is gone without, the run saying so in a warning, and left as it is: nothing writes over it. One that can't be read for another reason, a disk's error or a network share gone stale, stops the run, since going on would make a book without what the sidecar holds. A sidecar that is a link leading out of the part's own folders stops the run, whether or not the file is there ([What a part reads](layout.md#what-a-part-reads)); only a link that stays inside them, to a file that isn't there, is gone without.
-
-The run can't tell whose a file is on Windows, so there it rewrites another user's sidecar it may write, which then belongs to whoever ran the conversion (not tried here). On Linux, a rewritten sidecar keeps its user attributes, its access control list, and its SELinux label, so a colleague given a shared sidecar keeps it (tried here), but not an attribute that describes the file's old contents, as integrity measurement's do; on macOS a file's own access control list isn't kept (not tried here).
-
-**Where to keep them.** In `sidecars/<part>/`, each under the name this page gives it: `sidecars/book/image-alt.csv` for a book's alt text. That folder is apart from `output/`, which is the one you delete to rebuild from scratch, and from `src/`, which is what you replace when the publisher reissues the source. Sidecars are the only files in a project that no script can reproduce, so once you've spent real time on them, keep the project, or at least its settings and `sidecars/`, under version control or in your backups.
-
-No setting moves them. `conversion.yaml` once took a `sidecars:` block giving each file's path, and a `reports:` block; a run now stops on either, naming the setting and where a sidecar goes, since a path given there could lead anywhere. [`util/move-to-src.py`](utilities.md) brings a book's sidecars from wherever those settings named them into `sidecars/<part>/`, and takes the settings out.
-
-`table-headers.csv` says where each data table's headers are, or that a table is a layout table, and is the one sidecar the run helps you write. Its `headers` column takes `first-row`, `first-column`, `both`, `none`, or `layout`; `matrix` and `grid` are accepted for `both` and `none`. The key is a hash of the table's content and shape, so a row survives anything the pipeline does to the table and detaches only when the source table itself changes. You never type a key: the first run writes `table-headers-new.csv` with a prefilled row for every data table—the guess in `headers`, the source file and first cells beside it so you can find the table—and you move that file to `sidecars/<part>/table-headers.csv`, or paste its rows in on later runs when tables have been added. A row whose key matches no table, because the table's text or shape changed or it's gone, isn't silently dropped: the run warns and goes on, the row goes to `table-headers-unmatched.csv`, the table's row as it is now to `table-headers-new.csv`, and `table-headers-sample.csv` is the sidecar without the unmatched rows, to adopt once you've looked. This happens whenever a table is edited in its source, as when a Word file converted once is edited in Word and converted again. Values this version does not act on yet (`manual`, `list`) are accepted and kept, so a book can start carrying them. The value in effect—the sidecar's where one was declared, the guess otherwise—is applied when the page is built.
-
-The guess is `none` only with evidence that a table has no headers: every filled cell is a number or an amount, the cells are a list laid out in columns, reading in order down each one, or a note on the rows above it runs across the table before its last row (below), which no column could head, and nothing marks a header row. Where no rule recognizes a table's headers and nothing shows it has none, the guess is `unknown`, the reason says so, and the table is converted as the source marks it, so the report sends a person to look rather than claiming to know. Across the nine books in the test corpus, 20 of 1,045 data tables are `unknown`: payoff matrices, tables laid on their side, and formula glossaries, among others.
-
-`layout` says a table only lines things up: a worked example's steps beside their results, say, or a picture beside its words. It has no headers to declare and no caption to write, and every target writes it as one. It has no header cells either: a head it comes with, a row Word repeats as a header, say, which Pandoc's reader puts in the table's head, is written as rows like the others. The pages and the EPUB give it `role="presentation"`, with no scroll region around it, which only a data table needs, and on a narrow screen its cells stack, each row's one under another; the PDF tags it as a division of paragraphs, a row's cells in turn, not a table (LaTeX's `table/tagging=div`), its caption, if it has one, a paragraph before it; and a Markdown target writes it as HTML with its role, so it reads back as one. Nothing asks a description of it, and the output check doesn't count it as a table without headers. It keeps its place among its page's tables, so the keys `table-captions.csv` gives the tables after it don't move; a description that file has for it isn't used, and the run says so. A page can say so itself, with `role="presentation"` or `role="none"` on the table (ARIA's two names for the same thing), and so can a LaTeX book, with `\tagpdfsetup{table/tagging=div}` before it: such a table is in `table-headers-new.csv` as `layout`, the report naming `source` as the supplier, and a row naming its headers, `none` among them, makes it a data table. One the header guess counts no table at all isn't listed, as an unmarked one isn't: a single cell, or pictures alone, which become a figure. A table of one cell is a layout table whatever its source, since one cell has nothing to head (a Word file's box around a note, a byline), unless its source makes the cell a header cell (a page's `<th>`, a LaTeX longtable's head, a Markdown table's header row, a Word table's row marked to repeat as a header, but not the header row Word's table look makes of a box's, as Word makes one of every table it inserts), or a caption, its own or a label beside it ("Table 25.5"), presents it as a table, which a PDF numbers. Word records nothing for its "Mark as layout table" ([Troubleshooting](troubleshooting.md)), so a Word table of more cells than one is a layout table only by a row here. A `source` target writes a row's `layout` into an HTML page, as its role, and into a LaTeX book, as its tagging, but can't into a Word file, and says so. A deck's tables don't take it.
-
-A Word table can declare its own headers too, with the bookmarks [Freedom Scientific documents for JAWS](https://doccenter.freedomscientific.com/doccenter/archives/training/samplefiles/usethebookmarkfeatureinwordfortableheaders-oldertechnique.htm): `Title` for a header row and a header column, `ColumnTitle` for a header row, `RowTitle` for a header column, anything after it keeping the name unique (`ColumnTitle_2`), in one of the table's cells. Such a table is declared, not guessed, and the report names `source` as the supplier. A Word target writes them, so its tables read back as declared. What JAWS does with them is documented, on a page that calls the method an older technique, and not tested here.
-
-An HTML source's tables are in the same sidecar, the same report, and the same new-rows file. The key is computed the same way from the table as Pandoc reads it. A table whose page marks its header cells with `<th>` says so itself, and the report names `source` as the supplier; the sidecar outranks that as it outranks the guess. A row of the table's head that is one cell across it is its title or a band, not a header row. The rest are guessed from what survives reading, which is the cells' text and their bold. Their merged title rows and grouping bands are inferred as a Word table's are (`caption-rows`, `split-at`), captions for the parts can be written in `part-captions` as for a Word table, and a table the page already groups counts as banded without being told: a `<tbody>` headed by one cell across the table, or, in a table with no `<thead>`, `<tbody>`s that each open with a row of `<th>` like the others but for the group's name in its first cell, a group's own header row, which heads its part.
-
-What a banded table becomes is `tables.bands`, per target. `split`, the default for HTML, EPUB, and PDF, makes one table per band with the band in each part's caption; that's what NVDA handles fully, tested in Chrome and Firefox: it reads a part's caption on arrival. NVDA announces only the header of the dimension that changed (the row header moving down, the column header moving across), and of HTML's grouped forms it names a group for a data cell only when the group's heading is a column of its own spanning its rows, and then only moving down; a band as a row of its own, with or without `headers` ids, it names only on the band's own cell. `column`, never the default, keeps one table and gives the bands a column of their own at its left, each spanning its rows: the form NVDA names with the row header on every data cell moving down, for trying in HTML before anything relies on it, since NVDA announced the column header inconsistently in it and no other screen reader has been tried. Only a table whose parts share their column headers takes it; any other is split. `group`, the default for Markdown, AsciiDoc, and DOCX, keeps the author's one table with a body per band, so a Markdown or AsciiDoc target's output reads back as the table it was, and splits again for HTML. A table whose groups each open with a header row of their own reads back as it was too, written as HTML in either, and splits again for HTML into the same parts. A header row above the first band, marked as such or not, heads every part, and a row of several cells named in `split-at`, a group's own header row with the group's name in its corner, heads its part, the corner's words in the part's caption. What a split repeats keeps its ids in one place, which a link to them names: the table's own id on the first part, the others numbered from 2 (`costs-2`); a header row's, and those of its cells, on the first part's copy, the table's caption's on the first part's caption, and a corner's on its row. A band's own ids, its row's, its cell's, and any in its words, open the caption it's made. A cell's `headers` attribute, an HTML page's way to name a cell's header cells by their ids, names only the header cells its own table has as it's written: a later part's cells have none, since the ids stay with the first part, and the `scope` on each part's header row says the same. A part laid out on fewer columns than the table, each of its cells across two (*Foundations of Information Systems*' normal forms), loses the columns no cell of it begins in, which HTML doesn't allow, each cell spanning one fewer. A band heads the rows under it, so a merged row with nothing but bands under it to the table's end, a note across a table's foot, stays a row of the table, and a merged first row right over another band is the table's title, which the guess makes a caption row, unless a band stands right over another further down, which makes the pair at the top a group of groups too. Nor is a note on the rows above it a band: a merged row that ends as a sentence does, right after a row of the table's cells, in a table that ends with such a row, as *Prealgebra 2e*'s Table 3.1 closes each pair of its cases, stays a row of the table, and since no cell of a note's row could head it, the guess gives a table with one before its last row no header column: a guess of `both` is `first-row`; one of `first-column` is `first-row` where the source marks a header row, as a `<thead>`, a Word table's first row its table look formats, or a row marked to repeat does, and `none` where nothing does; and one of `unknown` is `none` where nothing marks a header row and none is below a data row. A table that opens with such a sentence is one of bands, as a self-test closed by its total's line is, and a line at a table's foot that says where it comes from ("Adapted from …") is no note, nor a row a note comes before. A band right over another names a group of groups: both go into the caption of the part below ("Table 3.2: Part Two: Group B"), or into its body's head in `group`. A row named in `split-at` that heads no rows of its own is named in the run's output, and the table isn't split there, and so is a `part-captions` that gives more or fewer captions than the table has parts. A table's foot, an HTML table's `<tfoot>`, comes after its last part, or stays at the foot of the table kept whole, and the guess makes none of its rows a band. A band at the end of the table's head, where Pandoc's Word reader puts a first row Word's table look formats (Word's default), heads the first part alone. A merged first row over a header row every part shares, in the table's head or with nothing marking the header row and the first band right under it, is the table's title, which the guess makes a caption row; where a band below has a header row of its own, the header row again or one reading as a header row over its rows, or rows with their cells elsewhere, it's the first band, and from the head it takes the header row under it to the first part. Any other band above a header row in the head stays in every part's head with it. A status of `needs-source` in the report means no cell of the table could serve as a header, so no value can help and headers have to be written in the source, in Word or as an HTML page's `<th>` cells; that's the one thing the old `table-headers-missing.csv` reported, and it's now a row in the report rather than a file.
-
-`image-alt.csv` keys on the image path. A page's picture in the book's own `media/` folder, as the CNX unpacker writes one, is keyed under its page's name, as a Word file's media are, and by its path as Pandoc's reader writes it, a space as `%20` (`3-2-add-integers/media/my%20pic.png`); `image-alt-missing.csv` gives it so, and the pages and a source's copy both take that row. A row whose path doesn't match exactly still applies when it differs only by extension, because conversion renames Word's extracted media by content type, but only when no other file in that directory shares the name: `images/logo.png` and `images/logo.svg` are two images, and a row for one doesn't describe the other. Four states for the `Alt` column:
-
-| Value | Meaning |
+| Column | What it holds |
 |---|---|
-| text | Use this instead of the source's own alt text |
-| *(blank)* | Reviewed; keep what the source supplied |
-| `[decorative]` | Emit `alt=""` so assistive technology skips it |
-| *(no row)* | Unreviewed; reported if absent, over the length limit, or saying nothing about the image |
+| `source` | The page. Don't change it. |
+| `language` | **The suggested answer. Correct it if it's wrong.** |
+| `found` | Where TextbookImprover found the language. |
+| `drafted-by`, `reviewed` | See [Check suggested answers](#check-suggested-answers). |
 
-A blank cell deliberately doesn't mean decorative. "I checked this and it is fine" and "this image carries no meaning" are different decisions.
+Open the page, and check that it's in the language given. The answer is a language code: `es` for Spanish, `fr` for French, or `fr-CA` for Canadian French. The W3C's [Choosing a language tag](https://www.w3.org/International/questions/qa-choosing-language-tags) explains how to find others. If the page is really in the book's own language, enter that language's code.
 
-Alt text that says nothing about its image is reported as a missing one is, by the rules a deck's pictures are judged by ([Slides](slides.md#whats-checked), `lib/alttext.py`), with the reason in the `Reason` column: a file name or extension (`chart.png`), its own picture's file name without the extension (`Alice` for `assets/Alice.jpg`), punctuation alone, a word such as "image" or "picture", a camera's or tool's name for a file (`IMG_2041`), a shape's default name (`Picture 3`), a clip-art id, a description Office generated ("Description automatically generated", which Office asks a person to review), a web page's title copied with the picture (`Marketing Mix Explained | Quizlet`), a credit in place of a description (`By Jane Roe - Own work, CC BY-SA 4.0`), or a pattern the project lists in `images.alt_placeholders`. So is alt text no other rule names that a different image of the book has too (`shared with 1 other image`), case and closing punctuation aside, or, in a folder of decks written in Markdown, of the deck: images are told apart by their files' content, so the same picture in two pages' files isn't named, and the alt text a row of `image-alt.csv` gives is what's compared, so describing one of two images anew settles the other. A row with a blank `Alt` says the alt text was reviewed and stands, and the image isn't reported again.
+TextbookImprover uses the suggested language even if you don't add the row to the sidecar. So the rows that need the most attention are the wrong ones.
 
-`table-captions.csv` keys on the table's label, such as `Table 2.1`, whether the label is a paragraph beside the table or the table's own caption: an HTML page's `<caption>Table 2.1</caption>`, a Markdown table's `Table: Table 2.1`, or a Word paragraph in a caption style beside the table, which Pandoc reads as its caption. A label that says nothing more is reported for a description either way. A table the source never labeled has no such key, so it's reported under a positional one instead:
+If a page is in another language but isn't in the report, you can add a row for it. Enter the page's name in `source` and the code in `language`.
 
-```
-BC-08#table-1,Comparison of chart types and when to use each
-```
+## Name pages cut from a longer file
 
-That is page stem, then which table it's on the page. The key is stable as long as no table is inserted or removed above it on that page — the trade for being able to caption a table the source never named. Labeled tables are unaffected and keep their label as the key.
+**Report:** `page-names-new.csv`. **Sidecar:** `page-names.csv`.
 
-A row keyed by a page's name and the label (`2-practice#Table 2.1`) is looked up before the label's own row, for every page, and describes that page's table and no other of the same label. `import-pages.py` gives the pages it imports rows of this kind ([Importing pages from another book](archives.md#importing-pages-from-another-book)), so that the other book's `Table 2.1` can't describe the part's own.
+If a book has a long file for each chapter, TextbookImprover can cut each one into shorter web pages. This report lists the file name that TextbookImprover gave to each page, such as `chapter-7--economies-of-scale`. The names appear in the pages' web addresses.
 
-A variant file ([A variant file for an audience](configuration.md#editions), or a target's own) shares its page's sidecars, and its tables' rows are its own before its page's. A variant's table takes, in order, a row keyed by the variant's file name without its extension and the label (`ch03.instructors#Table 2.1`), one keyed by that name and its place in the variant (`ch03.instructors#table-2`), the label's own row (`Table 2.1`), and the row of the page's table with the same cells, by the page's place for it (`ch03#table-1`). That last one goes by the cells, not the place, so a variant with a table of its own ahead of the page's doesn't give the page's description to the wrong table. A variant's table with none of these is reported under the page's key where the page has the same table, since one row serves both, and under the variant's own otherwise. The same cells means the same words in each cell, white space aside. `table-headers.csv` needs nothing of this, since it keys a table on its cells already, and a Word variant's pictures have paths of their own (`ch03.instructors/media/rId10.png`), with the row of the page's picture with the same bytes where they have none ([Configuration](configuration.md#editions)).
+Fill in this report only if you want different names. Change `name` in the rows that you want to change, and delete the other rows. A name can contain only letters, digits, periods, underscores, and hyphens. Don't change the other columns.
 
-A `source` target writes each description into a Markdown file's copy as the table's `Table:` line, except for a table written in HTML in the file, which gets its own in the pages, the EPUB, and the PDF but not in the copy ([Formats](formats.md#source)).
+Decide on names early. Once readers have links to a page, changing its name breaks those links.
 
-One alt per image file. If the same image appears twice on a page with different alt text, you get a warning and the first entry wins.
+## Keep math as it was written
 
-A PowerPoint deck's rows are in the same `image-alt.csv`, with the same four states, keyed differently: a picture on its image's content (`media/` and the first 16 characters of its SHA-256), so one row covers every copy of it in every deck, and any other object on its deck, slide, and shape (`deck/slide-N/shape-M`), as is a copy of a picture cropped to show another part of its image than the image's other copies show. Its tables are in `table-headers.csv` as a book's are, its untitled slides, and slides titled as an earlier one is, get titles from `slide-titles.csv`, its slides a reading order from `reading-order.csv`, its lists drawn with marks their items from `drawn-lists.csv`, and its bare links and the equations it keeps as they were are in `bare-links.csv` and `math-keep.csv`, as a book's are ([Slides](slides.md#the-reports-and-the-sidecars)).
+**Report:** `math-repaired.csv`. **Sidecar:** `math-keep.csv`.
 
-#### A sidecar that isn't UTF-8
+There's nothing to fill in here. This report lists the changes that TextbookImprover made so that screen readers read math correctly. For example, it replaces a dash that stands for a minus sign with a real minus sign, and turns math that was typed as text, such as "μ = 34", into an equation.
 
-Excel's plain "CSV" saves a file in the computer's code page, not UTF-8, so a sidecar saved that way that holds a character outside ASCII (an en dash, a curly quote, an accented letter) can't be read as written. The run rewrites such a sidecar as UTF-8 before anything is converted, whether or not it reads it, and so do the tools that read one on their own (`table-headers.py`, `split-pages.py`, `util/remediate.py`, `util/round-trip-decks.py`, and `util/shortdoi.py`):
+| Column | What it holds |
+|---|---|
+| `Kind` | The kind of change: `equation` (a character in an equation was replaced), `expression` or `symbol` (text became an equation), or `minus` (a dash became a minus sign) |
+| `Page` | The page with the change |
+| `Before`, `After` | The math before and after the change |
 
-- The lines that aren't UTF-8 are read in the code page Excel saved them in. In the US and Western Europe, that's Windows-1252 for Windows Excel's "CSV (Comma delimited)" and Mac OS Roman for Excel for Mac's "Comma Separated Values". (That's how others report Excel saves a file; it isn't tried here.) The characters tell which: read in the wrong one, curly quotes, dashes, signs, and accented letters turn into characters that sit where text's don't, so that "don’t" reads as "donÕt", "café" as "cafÈ", "1990–2000" as "1990ñ2000", and "100 °C" as "100 ¡C", and the one with fewer of those is taken. Where they have as many, the line ends decide: Mac OS Roman if they end with a carriage return alone, as Excel 2011 for Mac saved them, and Windows-1252 if not, Excel for Mac since 2016 ending them as Windows does.
-- A line that is UTF-8, such as rows appended from a report, is kept as it is.
-- The file as it was is kept beside it, the code page's name after its own: `image-alt.csv.windows-1252` or `image-alt.csv.mac-roman`, and `.2` after that when the name's taken, never written over.
-- The sidecar is written as Excel's "CSV UTF-8" writes one, the mark first, so Excel opens it with its characters from then on, its owner and its mode kept. It's written beside the old one and moved into its place, so a write that fails leaves the old one as it was, with no copy beside it. Either way, a file the run doesn't rewrite, read-only or another user's say, is read in its code page all the same, and left as it is ([One the run can't change, or can't read](#sidecar-files), above).
-- The run says so in a warning, showing the first ten lines it read in the code page as it now reads them, and then the first ten it kept as UTF-8 that hold a character outside ASCII; a character that shows as nothing, a no-break space or a soft hyphen, is shown by its number (`<U+00A0>`).
+Look for changes that are wrong: for example, a micro sign (µ, as in 5 µm) that became the Greek letter mu, or a phrase that isn't math. Some of these characters look alike, so `Before` and `After` can seem identical.
 
-Check those lines. A character that isn't the one written means the file was saved in another code page, as Excel in Central or Eastern Europe, Greece, Turkey, Russia, or East Asia saves one, and "CSV (MS-DOS)" too, or that the wrong one of the two was taken. That happens most to Mac OS Roman with CR LF line ends whose characters outside ASCII read as plausibly in Windows-1252: "señor" reads as "se–or", "schön" as "schšn", "Noël" as "No‘l", "x≤y" as "x²y", "« Bonjour »" as "Ç Bonjour È", "∞ loop" as "° loop", and "† note" as a no-break space before "note", which the warning shows as `<U+00A0>`. A letter's name alone can be taken for a dash ("la letra Ñ" in Windows-1252 reads as "la letra —"). A line kept as UTF-8 can be wrong too, where a line in the code page happens to be UTF-8: in Windows-1252, "Gauß’s" is UTF-8's "Gauߒs" and "20 Å²" its "20 Ų", and in Mac OS Roman, "jusqu’à" is its "jusquՈ". A file that's UTF-8 throughout is read as UTF-8 and not rewritten at all, so a sidecar of such lines alone is read wrongly with nothing said. A file whose lines, two of them or more, all read with a character misplaced in each code page stops the run instead, saying how each reads them, as most files saved in Cyrillic or Greek do, and so does one with a byte Windows-1252 has no character for whose lines all read with one misplaced in Mac OS Roman, as "CSV (MS-DOS)" saves "Müller", and one with a control character; each is left as it was, as is a file of Excel's "Unicode Text", which is UTF-16 with its columns apart by tabs, not a CSV. Either way, save the file as UTF-8 yourself:
+Copy only the rows with wrong changes into `math-keep.csv`, without editing them. TextbookImprover then leaves that math as the author wrote it. If someone sent you the files, save those rows in a new file named `math-keep.csv`, and include the row of column names.
 
-1. If the run rewrote it, delete the rewritten file and rename the one it kept back to the sidecar's name (`image-alt.csv.windows-1252` to `image-alt.csv`).
-2. Open it in Excel on the Windows computer that saved it. Excel reads a file without the mark in that computer's code page, which is the one it was saved in, so its characters show as written; check a few. Excel for Mac is reported to read such a file as Windows-1252 whatever saved it, so on a Mac use LibreOffice instead (below).
-3. Save it with Save As, choosing "CSV UTF-8 (Comma delimited)" as the file type, under the same name.
-4. Run `convert.py` again.
+To keep the same math unchanged on every page, delete the page's name from `Page` in that row.
 
-In LibreOffice Calc, open the file and choose its character set in the import dialog ("Western Europe (Windows-1252/WinLatin 1)", "Western Europe (Apple Macintosh)", "Eastern Europe (Windows-1250/WinLatin 2)", and so on), then save it with Save As as "Text CSV", with "Edit filter settings" checked, choosing "Unicode (UTF-8)" as its character set. If you know the code page, Windows-1250 say, `iconv -f WINDOWS-1250 -t UTF-8 image-alt.csv.windows-1252 > image-alt.csv` converts it at a terminal. Saved as "CSV UTF-8" from then on, a sidecar needs nothing done.
+## Slides
 
-## After a Markdown round trip
+Reports about PowerPoint slides are in a folder of their own, usually `output/reports/slides/`, and their sidecars are in `sidecars/slides/`. Images, table headers, bare links, languages, and math work as described above, with these differences:
 
-A markdown target writes every decision a sidecar holds into the source: captions as captions, alt text and `{.decorative}` on the images, the header declaration as the marker div. An asciidoc target does the same in AsciiDoc's forms: a named alt, `role=decorative`, and the marker as an open block's role. A book maintained from that Markdown needs no sidecar for those decisions, and a report that lists them again is listing what the source already says; the sidecars stay useful for a book whose source stays Word.
+- **Images:** the `Image` column names a copy of the image, such as `media/91a31086d5a20bcc.png`, that TextbookImprover saves next to the report. Open that file to see the image. One row covers every copy of the image, on every slide, and `Source` lists the slides. If the slides crop the image to show different parts, each copy has its own row.
+- **Shapes, charts, and videos:** an entry such as `week1/slide-259/shape-3` has no image file. To find it, use `Source`, which gives the slide's number in PowerPoint: `week1.pptx slide 4`. The number in `slide-259` is PowerPoint's own code for the slide, not its position.
+- **Table headers:** `split-at`, `caption-rows`, and `part-captions` have no effect. `layout` isn't available.
+
+### Give slides titles
+
+**Report:** `slide-titles-new.csv`. **Sidecar:** `slide-titles.csv`.
+
+People who use a screen reader often move through a presentation by its slide titles. This report lists each slide that has no title, or that has the same title as an earlier slide.
+
+Check the suggestion in `Title`, and replace it if you have a better one. For example, TextbookImprover suggests `Market Basics (2)` for the second slide titled "Market Basics", but "Market Basics: Supply" tells the reader more. TextbookImprover puts the new title on the slide in place of the repeated one, so everyone sees it. If you leave `Title` blank, the slide stays as it is.
+
+A row with only a presentation's name in the `Slide` column is for the title of the whole presentation.
+
+### Correct the reading order
+
+**Report:** `reading-order-new.csv`. **Sidecar:** `reading-order.csv`.
+
+A screen reader reads the items on a slide in an order that PowerPoint stores, which can differ from how they're arranged. This report lists each slide where the two differ.
+
+| Column | What it holds |
+|---|---|
+| `Slide` | The slide's code. Don't change it. |
+| `Order` | **The suggested order: the items' numbers, in the order they should be read. Correct it if it's wrong.** |
+| `Source` | The presentation and the slide's number. |
+| `Shapes` | Each item's number, name, and text, in the order they're read now. |
+| `Note` | Anything that kept TextbookImprover from suggesting a better order. |
+
+Look at the slide, and decide the order in which you'd read it aloud. For example, suppose that `Shapes` contains `2 TextBox 1 "Why prices move"; 3 TextBox 2 "Lower text"; 4 TextBox 3 "Upper text"`. Then `2 4 3` reads the heading, the upper text, and the lower text. If you leave `Order` blank, the slide stays as it is.
+
+If two items overlap, changing their order can change which one is in front. If `Order` is blank because a background picture is in the way, enter `[decorative]` for that picture in the image report. That usually solves the problem.
+
+### Confirm lists drawn with shapes
+
+**Report:** `drawn-lists-new.csv`. **Sidecar:** `drawn-lists.csv`.
+
+Some slides show a list as separate text boxes with a shape or a number beside each one. A screen reader reads them as separate items, not as a list. This report lists each group that looks like a list. `Items` holds the numbers of the text boxes, from top to bottom, `Kind` is `bulleted` or `numbered`, and `Text` shows the first words.
+
+If the group is a list, and its items are in the right order, leave the row as it is and fill in `Reviewed`. If it isn't a list, clear `Items`.
+
+## Check suggested answers
+
+In some reports, TextbookImprover has already filled in an answer. Another person, or an AI model, may also have drafted answers for you to check. Two columns at the end of each row keep track of this:
+
+- **`Drafted by`** shows who suggested the answer: `TI` for TextbookImprover, the name of an AI model, or blank if a person wrote it. Don't change it, even if you correct the answer.
+- **`Reviewed`** is blank until a person has checked the answer. Enter your name or initials, and the date if you like.
+
+TextbookImprover uses a suggested answer even if nobody has reviewed it, and prints how many are still unreviewed. So fill in `Reviewed` only if you've compared the answer with the page. An AI model's description of an image can sound right and still be wrong, especially about numbers and the names of people.
+
+`math-repaired.csv` and `page-names-new.csv` don't have these columns.
+
+## Use a spreadsheet program
+
+### Excel
+
+1. Open the report by double-clicking it.
+2. When you save, choose File > Save As, and choose **CSV UTF-8 (Comma delimited)** as the file type.
+3. If Excel warns that some features might be lost, keep the CSV format. The warning is about formatting, such as colors and column widths, which these files don't use.
+
+The other type, "CSV (Comma delimited)", can damage accented letters, dashes, and curly quotation marks. TextbookImprover can usually repair such a file, but it's safer not to need that.
+
+### LibreOffice Calc
+
+1. When you open a report, a window of settings appears. Choose **Unicode (UTF-8)** as the character set and **Comma** as the separator.
+2. When you save, choose File > Save, and then "Use Text CSV Format!". If you use Save As, choose "Text CSV" as the file type and "Unicode (UTF-8)" as the character set.
+
+### An answer that begins with `=`, `+`, `-`, or `@`
+
+A spreadsheet program treats such a cell as a formula. Type an apostrophe first: `'-40 degrees on a thermometer`. TextbookImprover removes the apostrophe. For the same reason, you may see an apostrophe at the start of some cells in a report. Leave it there.
+
+### Letters or dashes that look wrong
+
+If you see characters such as `â€“` or `Ã©` in a file, the program opened it with the wrong character set. Close the file without saving it. In LibreOffice Calc, open it again and choose "Unicode (UTF-8)". In Excel, use Data > From Text/CSV, and choose "65001: Unicode (UTF-8)" as the file origin.
+
+### A page name that turns into a date
+
+Excel can change a page name such as `3-1` into a date such as `1-Mar`, which TextbookImprover can't match to the page. If you see this, close the file without saving it, and use LibreOffice Calc. In its settings window, select the column and set its type to Text.
+
+## Common mistakes
+
+- **Leaving unfinished rows in the file.** A blank answer means that you checked the item and it should stay as it is. Delete each row that you haven't decided.
+- **Changing the first column.** TextbookImprover can't match the row any more, and ignores your answer.
+- **Saving as an Excel workbook (`.xlsx`).** TextbookImprover reads only CSV files.
+- **Deleting, renaming, or rearranging columns.** Hide the columns that you don't need instead.
+- **Editing only the report, if you work in the project's folder.** The next conversion replaces it. Put your answers in the sidecar.
+- **Writing `decorative` without brackets.** A screen reader would read the word "decorative" aloud. Enter `[decorative]`.
+- **Marking an image as decorative because it's hard to describe.** If the image tells the reader something, it needs a description. Ask the author if you aren't sure what the image shows.

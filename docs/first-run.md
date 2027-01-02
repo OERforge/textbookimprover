@@ -193,7 +193,7 @@ python3 $T/bin/convert.py --zip
 
 **If step 1 prints any file names**, check whether the author used Track Changes to show readers which words were cut. The converted pages normally leave out deleted text, so an example that shows a sentence before and after editing would lose the words that were cut. [Repairing tracked deletions in the source](utilities.md#repairing-tracked-deletions-in-the-source) explains how to keep them.
 
-You'll spend most of your time on steps 4 and 5, and you'll repeat them. [Sidecars and reports](sidecars.md) explains how to fill in each report and which sidecar its rows belong in. You do the other steps only once for each book.
+You'll spend most of your time on steps 4 and 5, and you'll repeat them. [Filling in sidecars](sidecars.md) explains how to fill in each report and which sidecar its rows belong in. You do the other steps only once for each book.
 
 If you add a page to the book later, either list it under `contents` or run `convert.py` with `--include-all-html`, which places the page by the chapter number in its name.
 

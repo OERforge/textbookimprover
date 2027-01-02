@@ -3,7 +3,7 @@ decisions -- what a part's last run left for a person to decide, as data a
 program can show, and a person's answers written into the part's sidecars.
 
 A run writes its questions as reports and reads the answers from sidecars,
-both CSV files for a spreadsheet (docs/sidecars.md). A program that puts the
+both CSV files for a spreadsheet (docs/sidecar-reference.md). A program that puts the
 questions to a person itself, a front end, needs more than a report's row to
 put one well: the words around a picture, and a table's cells. asked() gives
 them, from the reports and from the pages as the run read them; answer()
@@ -51,7 +51,7 @@ import sidecars
 import tablecensus
 
 DECORATIVE = "[decorative]"
-# What a table's headers cell may say here (docs/sidecars.md).
+# What a table's headers cell may say here (docs/sidecar-reference.md).
 HEADERS = ("first-row", "first-column", "both", "none", "layout")
 MOST, SAID, AROUND, ROWS, COLUMNS = 1000, 400, 160, 12, 10
 

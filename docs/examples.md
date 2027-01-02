@@ -182,7 +182,7 @@ What it can't know is what the chapters are called. Give each its title from the
 
 ### 6. Work through the reports
 
-Each report is a CSV file in `output/reports/book/` listing what needs a person, and each decision goes into a sidecar file in `sidecars/book/`, which later runs read. [Sidecar files](sidecars.md) describes them all; this is how the first pass goes.
+Each report is a CSV file in `output/reports/book/` listing what needs a person, and each decision goes into a sidecar file in `sidecars/book/`, which later runs read. [Filling in sidecars](sidecars.md) explains how to answer each report; this is how the first pass goes.
 
 **Table headers.** `table-headers-new.csv` has a row for each table with a guess in its `headers` column (`first-row`, `first-column`, `both`, or `none`) and the start of the table in `preview`. A table that appears more than once, identical, has one row, which is why there are 319 rows for 332 tables. Read the guesses, correct any that are wrong, and make the file the sidecar:
 
@@ -191,7 +191,7 @@ mkdir -p sidecars/book
 cp output/reports/book/table-headers-new.csv sidecars/book/table-headers.csv
 ```
 
-Each guess says `TI` in its `drafted-by` column, since TextbookImprover made it. It's used as it stands, and once you've checked a row, your initials in its `reviewed` column say so ([Who drafted a value](sidecars.md#who-drafted-a-value-and-whether-its-been-reviewed)).
+Each guess says `TI` in its `drafted-by` column, since TextbookImprover made it. It's used as it stands, and once you've checked a row, your initials in its `reviewed` column say so ([Who drafted a value](sidecar-reference.md#who-drafted-a-value-and-whether-its-been-reviewed)).
 
 **Alt text.** `image-alt-missing.csv` names each image whose description is missing, too long, or says nothing about it, with the reason and the description it has now:
 
@@ -815,7 +815,7 @@ A target with `part: slides` builds the decks: `source` writes each deck back as
 
 ### 5. The sidecars
 
-The first run's reports list 21 tables, 87 images, and 776 bare links in the book, and 85 pictures, 21 deck titles, and 8 reading orders in the decks. Each decision goes in a sidecar in `sidecars/book/` or `sidecars/slides/` ([Sidecars](sidecars.md)).
+The first run's reports list 21 tables, 87 images, and 776 bare links in the book, and 85 pictures, 21 deck titles, and 8 reading orders in the decks. Each decision goes in a sidecar in `sidecars/book/` or `sidecars/slides/` ([Filling in sidecars](sidecars.md)).
 
 For this example, Claude, Anthropic's model, drafted every row from the reports, each marked `Claude Opus 5.5` in its `Drafted by` column (`drafted-by` in `table-headers.csv`, whose columns are lowercase), so that each is known for a model's until a person has checked it. A drafted value is used as it stands. Copying the reports' rows into the sidecars and filling them in by hand works the same way, with `Drafted by` left blank. What was drafted:
 
@@ -845,7 +845,7 @@ slides-remediated: 1 slide(s) put in the reading order reading-order.csv gives.
 
 A row the draft left blank, a link kept as it is or an image keeping OpenStax's description, isn't a value, so it isn't counted. The one description still over the limit is a diagram whose 923 characters were drafted down to 346: a description that long belongs in the page's text, where every reader gets it, which is the change step 10 makes.
 
-**Reviewing the drafts.** Reviewing a row is reading it against what it describes and then saying so in its `Reviewed` column (`reviewed` in `table-headers.csv`), with a name or initials and, if you like, the date. Open the sidecar in a spreadsheet and save it as "CSV UTF-8" ([Sidecar files](sidecars.md#sidecar-files)), or edit it as text. To accept a draft, fill in `Reviewed` and change nothing else. To change one, write the value you want and fill in `Reviewed`; keep `Drafted by` where you've only touched up what was drafted, and clear it where the value is now yours, which then counts as a person's. File by file:
+**Reviewing the drafts.** Reviewing a row is reading it against what it describes and then saying so in its `Reviewed` column (`reviewed` in `table-headers.csv`), with a name or initials and, if you like, the date. Open the sidecar in a spreadsheet and save it as "CSV UTF-8" ([Use a spreadsheet program](sidecars.md#use-a-spreadsheet-program)), or edit it as text. To accept a draft, fill in `Reviewed` and change nothing else. To change one, write the value you want and fill in `Reviewed`; keep `Drafted by` where you've only touched up what was drafted, and clear it where the value is now yours, which then counts as a person's. File by file:
 
 - **`table-headers.csv`.** Look at the table on its page (`source` names it, `label` and `preview` begin it) and check `headers`. Accepting Table 1.1's `both`:
 
@@ -1584,14 +1584,14 @@ slides: 1 bare link(s) given a ScreenTip and 1 a replacement, as bare-links.csv 
 
 and its colophon: "Of the text added to make this book accessible, Claude Opus 5.5 drafted the text of 1 link, not yet checked by a person."
 
-**Reviewing the drafts.** The editor read each row against its context, the sentence before the link in the chapter and the words before it on the slide: "report the scam at the FTC’s fraud reporting site" and "Report scams at the FTC’s fraud reporting site" both read right. Accepting a draft is filling in `Reviewed`, here with his initials, and changing nothing else ([Who drafted a value](sidecars.md#who-drafted-a-value-and-whether-its-been-reviewed)):
+**Reviewing the drafts.** The editor read each row against its context, the sentence before the link in the chapter and the words before it on the slide: "report the scam at the FTC’s fraud reporting site" and "Report scams at the FTC’s fraud reporting site" both read right. Accepting a draft is filling in `Reviewed`, here with his initials, and changing nothing else ([Who drafted a value](sidecar-reference.md#who-drafted-a-value-and-whether-its-been-reviewed)):
 
 ```
 URL,Replacement,Title,Source,Context,Drafted by,Reviewed
 https://reportfraud.ftc.gov/,the FTC’s fraud reporting site,ReportFraud.ftc.gov,Assets_and_Ambitions_Ch07,"Report it. If you’re scammed, contact your bank right away, and report the scam at",Claude Opus 5.5,RS
 ```
 
-and the same in the slides' row. A row changed in review keeps `Drafted by` where the draft was only touched up and clears it where the value is now the reviewer's. A sidecar edited in a spreadsheet is saved as "CSV UTF-8" ([Sidecar files](sidecars.md#sidecar-files)).
+and the same in the slides' row. A row changed in review keeps `Drafted by` where the draft was only touched up and clears it where the value is now the reviewer's. A sidecar edited in a spreadsheet is saved as "CSV UTF-8" ([Use a spreadsheet program](sidecars.md#use-a-spreadsheet-program)).
 
 ### 6. The release's settings
 

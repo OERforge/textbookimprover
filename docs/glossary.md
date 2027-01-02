@@ -44,23 +44,23 @@ These pages lean on a small vocabulary of TextbookImprover's own, on the names o
 
 **Filter stage, render stage.** The two main points at which a conversion setting acts. A setting at the filter stage changes the filtered intermediate, and so every output made from it. A setting at the render stage changes only how one target writes that intermediate out. Two targets that agree on every filter-stage setting share one filtered intermediate, and one that differs gets its own ([Targets](configuration.md#targets)). `bin/schema-conversion.yaml` gives each setting's stage.
 
-**The pre-pass**, or the header pre-pass. `bin/table-headers.py`, which looks at a book's tables before the filter runs. It reads what `table-headers.csv` declares, guesses where every other data table's headers are, and writes the table-header reports ([Sidecar files](sidecars.md#sidecar-files)).
+**The pre-pass**, or the header pre-pass. `bin/table-headers.py`, which looks at a book's tables before the filter runs. It reads what `table-headers.csv` declares, guesses where every other data table's headers are, and writes the table-header reports ([Sidecar reference](sidecar-reference.md#table-headers)).
 
 **The census**, or the table census. The reading of a table's shape that the pre-pass and `util/table-census.py` share (`lib/tablecensus.py`): what kind of table each one is, and the guess at which of its cells are headers ([Utilities](utilities.md)).
 
 **The gate.** The point early in a run where it stops, before writing any page, if an image a page shows isn't on disk, can't be identified, or is in a format that one of the targets can't show. It writes `media-unresolved.csv` naming each one.
 
-**Report.** A CSV file a run writes in `output/reports/<part>/`, naming what still needs a person: images with no alt text, tables with no description, links to shorten. Reports are written again by every run that reads the part, which a run does when one of the part's targets is to be built, and most exist only while there's something in them ([Reports](sidecars.md#reports)).
+**Report.** A CSV file a run writes in `output/reports/<part>/`, naming what still needs a person: images with no alt text, tables with no description, links to shorten. Reports are written again by every run that reads the part, which a run does when one of the part's targets is to be built, and most exist only while there's something in them ([Reports](sidecar-reference.md#reports)).
 
-**Sidecar.** A CSV file you keep in `sidecars/<part>/` that holds what you decided about the book and the sources themselves can't say: `image-alt.csv` for alt text, `table-captions.csv` for a table's description, `table-headers.csv` for which cells head a table, and others. Every run reads them, and they outlast a new copy of the sources. You usually make one by filling in a report's rows and appending them to the sidecar ([Sidecars and reports](sidecars.md)).
+**Sidecar.** A CSV file you keep in `sidecars/<part>/` that holds what you decided about the book and the sources themselves can't say: `image-alt.csv` for alt text, `table-captions.csv` for a table's description, `table-headers.csv` for which cells head a table, and others. Every run reads them, and they outlast a new copy of the sources. You usually make one by filling in a report's rows and appending them to the sidecar ([Filling in sidecars](sidecars.md)).
 
-**Drafted, reviewed, `TI`.** The last two columns of a sidecar record where a value came from and whether a person has checked it. `TI` in the first means TextbookImprover guessed the value ([Who drafted a value](sidecars.md#who-drafted-a-value-and-whether-its-been-reviewed)).
+**Drafted, reviewed, `TI`.** The last two columns of a sidecar record where a value came from and whether a person has checked it. `TI` in the first means TextbookImprover guessed the value ([Who drafted a value](sidecar-reference.md#who-drafted-a-value-and-whether-its-been-reviewed)).
 
 **Decorative.** An image that tells a reader nothing the text doesn't, such as a rule or an ornament. A screen reader should pass over it, and `[decorative]` in place of an image's alt text in `image-alt.csv` marks it so.
 
 **Spacer.** A tiny, usually transparent image a document uses to push things into place or as a bullet ([Spacer images](configuration.md#spacer-images)).
 
-**Data table, layout table.** A data table relates its cells to headers, and needs those headers marked. A layout table only lines things up: a picture in a one-cell box, two columns of text. The conversion turns a one-cell table that only holds a picture into a figure, and a table declared `layout` in `table-headers.csv` is written so that a screen reader doesn't announce it as a table (`role="presentation"` on a page) ([Sidecar files](sidecars.md#sidecar-files)).
+**Data table, layout table.** A data table relates its cells to headers, and needs those headers marked. A layout table only lines things up: a picture in a one-cell box, two columns of text. The conversion turns a one-cell table that only holds a picture into a figure, and a table declared `layout` in `table-headers.csv` is written so that a screen reader doesn't announce it as a table (`role="presentation"` on a page) ([Sidecar reference](sidecar-reference.md#layout-tables)).
 
 **Header declaration.** What `table-headers.csv`, or the guess, says about one table: `first-row`, `first-column`, `both`, `none`, or `layout`. The guess can also answer `unknown`, for a table it can't decide.
 
@@ -134,7 +134,7 @@ These pages lean on a small vocabulary of TextbookImprover's own, on the names o
 
 **DOI, [shortDOI](https://shortdoi.org/).** A DOI is a permanent identifier for an article (`10.1017/S1751731114000202`), and a shortDOI a short alias for one (`10/abcde`) ([Bare links](bare-links.md)).
 
-**Byte-order mark.** Three bytes at the start of a UTF-8 file that tell Excel the file is UTF-8. These pages sometimes call it "the mark" ([Sidecar files](sidecars.md#sidecar-files)).
+**Byte-order mark.** Three bytes at the start of a UTF-8 file that tell Excel the file is UTF-8. These pages sometimes call it "the mark" ([Sidecar reference](sidecar-reference.md#the-byte-order-mark)).
 
 **BCP 47.** The standard for language tags: `en`, `es-MX`, `zh-Hant`.
 

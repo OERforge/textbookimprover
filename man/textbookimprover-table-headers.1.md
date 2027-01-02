@@ -90,4 +90,4 @@ python3 $T/bin/table-headers.py *.docx --sidecar table-headers.csv --new table-h
 
 [**textbookimprover**(7)](textbookimprover.7.md), [**textbookimprover-convert**(1)](textbookimprover-convert.1.md), [**textbookimprover-remediate**(1)](textbookimprover-remediate.1.md), [**textbookimprover-table-census**(1)](textbookimprover-table-census.1.md), [**textbookimprover-table-samples**(1)](textbookimprover-table-samples.1.md)
 
-In the documentation: [Sidecars](../docs/sidecars.md).
+In the documentation: [Sidecar reference](../docs/sidecar-reference.md).

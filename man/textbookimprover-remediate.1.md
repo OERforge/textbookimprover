@@ -105,4 +105,4 @@ python3 $T/util/remediate.py *.pptx --alt image-alt.csv --slide-titles slide-tit
 
 [**textbookimprover**(7)](textbookimprover.7.md), [**textbookimprover-table-headers**(1)](textbookimprover-table-headers.1.md), [**textbookimprover-convert**(1)](textbookimprover-convert.1.md), [**textbookimprover-docx-compat**(1)](textbookimprover-docx-compat.1.md)
 
-In the documentation: [Utilities](../docs/utilities.md), [Sidecars](../docs/sidecars.md), [Formats](../docs/formats.md).
+In the documentation: [Utilities](../docs/utilities.md), [Sidecar reference](../docs/sidecar-reference.md), [Formats](../docs/formats.md).

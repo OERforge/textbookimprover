@@ -54,4 +54,4 @@ python3 $T/util/table-census.py --verbose 1-3-foo.docx
 
 [**textbookimprover**(7)](textbookimprover.7.md), [**textbookimprover-table-samples**(1)](textbookimprover-table-samples.1.md), [**textbookimprover-table-headers**(1)](textbookimprover-table-headers.1.md), [**textbookimprover-slim-corpus**(1)](textbookimprover-slim-corpus.1.md)
 
-In the documentation: [Utilities](../docs/utilities.md), [Sidecars](../docs/sidecars.md).
+In the documentation: [Utilities](../docs/utilities.md), [Sidecar reference](../docs/sidecar-reference.md).
