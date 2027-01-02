@@ -814,6 +814,110 @@ LINK_LINES = r"""\ifdefined\directlua
 """
 
 
+# No empty pieces of tagged text in a link, in a book's PDF and a deck's
+# (PDF_MACROS). Read in LaTeX's own syntax.
+LINK_PIECES = r"""% LaTeX starts a new piece of tagged text where a link starts, where a
+% contents entry's number starts and ends, and around a formula. Some of
+% these pieces draw nothing: they hold only a command that sets the link's
+% color, or a mark of where a formula's direction starts. NVDA announces "link" for each
+% piece in a link, the empty ones too. Before tagpdf numbers the pieces of
+% a page (pre_shipout_filter), this code gives each empty piece in a link
+% to the piece before it, or to the one after it if it's the page's first.
+% Nothing on the page moves or changes color, since the commands stay
+% where they are. A piece with an alternative text or ActualText of its
+% own is kept. \OERLinkPieceAttribute marks what's typeset in a link: it
+% holds how deep links are nested, since a \ref in a contents entry is a
+% link in a link, and is 0 or unset outside them. It's set before tagpdf's
+% code for the link runs.
+\ifdefined\directlua
+\newattribute\OERLinkPieceAttribute
+\ExplSyntaxOn
+\clist_map_inline:nn { URI, GoTo, GoToR, Launch, Named }
+  {
+    \hook_gput_code:nnn { pdfannot/link/#1/before } { oer/pieces }
+      {
+        \int_incr:N \l__oer_link_depth_int
+        \__oer_link_tag:
+        \setattribute \OERLinkPieceAttribute { \l__oer_link_depth_int }
+      }
+    \hook_gset_rule:nnnn { pdfannot/link/#1/before } { oer/pieces } { before } { tagpdf }
+    \hook_gput_code:nnn { pdfannot/link/#1/after } { oer/pieces }
+      {
+        \int_decr:N \l__oer_link_depth_int
+        \setattribute \OERLinkPieceAttribute { \l__oer_link_depth_int }
+      }
+    \hook_gset_rule:nnnn { pdfannot/link/#1/after } { oer/pieces } { after } { tagpdf }
+  }
+\ExplSyntaxOff
+\directlua{
+  local HLIST, VLIST, WHATSIT = node.id("hlist"), node.id("vlist"), node.id("whatsit")
+  local GLUE, RULE = node.id("glue"), node.id("rule")
+  local passed, blank, unseen = {}, {}, {}
+  for _, name in ipairs{"kern", "penalty", "local_par"} do passed[node.id(name)] = true end
+  for _, name in ipairs{"math", "dir", "boundary"} do blank[node.id(name)] = true end
+  local drawn_nothing = { pdf_colorstack = true, pdf_start_link = true, pdf_end_link = true,
+    pdf_link_state = true, pdf_dest = true, write = true, save_pos = true, user_defined = true }
+  for subtype, name in pairs(node.whatsits()) do
+    if drawn_nothing[name] then unseen[subtype] = true end
+  end
+  local function draws(n)
+    if blank[n.id] then return false end
+    if n.id == WHATSIT then return not unseen[n.subtype] end
+    if n.id == RULE then return not (n.width == 0 or n.height + n.depth == 0) end
+    return true
+  end
+  local runs, run
+  local function pieces(head, count)
+    for n in node.traverse(head) do
+      if n.id == HLIST or n.id == VLIST then
+        pieces(n.head, count)
+      elseif not (passed[n.id] or n.id == GLUE and not n.leader) then
+        local mc = node.get_attribute(n, count) or -1
+        if not run or not (run.mc == mc) then
+          run = { mc = mc, link = true, nodes = {} }
+          table.insert(runs, run)
+        end
+        local depth = node.get_attribute(n, luatexbase.attributes.OERLinkPieceAttribute) or 0
+        run.link = run.link and depth > 0
+        run.drawn = run.drawn or draws(n)
+        table.insert(run.nodes, n)
+      end
+    end
+  end
+  luatexbase.add_to_callback("pre_shipout_filter", function(box)
+    local count = luatexbase.attributes.g__tag_mc_cnt_attr
+    local kind = luatexbase.attributes.g__tag_mc_type_attr
+    local data = ltx and ltx.__tag and ltx.__tag.mc
+    if not (count and kind and data and box.head) then return true end
+    runs, run = {}, nil
+    pieces(box.head, count)
+    local kept
+    local function give(from, to)
+      for _, n in ipairs(from.nodes) do
+        node.set_attribute(n, count, to.mc)
+        node.set_attribute(n, kind, node.get_attribute(to.nodes[1], kind) or -1)
+      end
+    end
+    local waiting = {}
+    for _, r in ipairs(runs) do
+      local mc = data[r.mc]
+      if r.link and not r.drawn and mc
+          and not (mc.artifact or mc.alt or mc.actualtext or mc.raw) then
+        if kept then give(r, kept) else table.insert(waiting, r) end
+      else
+        if not kept then for _, w in ipairs(waiting) do give(w, r) end end
+        kept = r
+      end
+    end
+    runs, run = nil, nil
+    return true
+  end, "oer.link.pieces")
+  luatexbase.declare_callback_rule("pre_shipout_filter", "oer.link.pieces", "before", "tagpdf")
+}
+\fi
+"""
+
+
 # A page meant to meet WCAG 1.4.8 (AAA), as bin/pdf-layout-wcag-aaa.yaml
 # says it is (wcag-aaa), has its lines measured as they're set: each full
 # line of the text, a paragraph's lines but its last, of a paragraph as
@@ -3864,8 +3968,57 @@ PDF_MACROS = r"""\ExplSyntaxOn
     \tl_gset:Nn \g__oer_entry_text_tl {#2}
     \tl_gset:Nn \g__oer_entry_page_tl {#3}
     \tl_gset:Nn \g__oer_entry_dest_tl {#4}
+    \__oer_entry_tags:
   }
-\AddToHookWithArguments { cmd/contentsline/after } { \tl_gclear:N \g__oer_entry_dest_tl }
+\AddToHookWithArguments { cmd/contentsline/after }
+  {
+    \tl_gclear:N \g__oer_entry_dest_tl
+    \__oer_entry_tags_end:
+  }
+% LaTeX tags an entry in the contents, the list of figures, or the list of
+% tables as a Link inside a Reference. NVDA announces "link" for both with
+% Acrobat, so each part of an entry was "link link". These macros put a P
+% in place of the Reference, and in PDF 2.0 a Reference in place of the
+% Link. PDF/UA-2 recommends a Reference for a link inside the document, and
+% allows one without a Link (ISO 14289-2, 8.2.5.20). PDF/UA-1 is PDF 1.7
+% and requires a Link (ISO 14289-1, 7.18.5), so the Link stays there. A
+% TOCI may not hold a Link directly, so the P can't be left out. A link
+% inside an entry's, such as a caption's, stays a Link (\__oer_link_tag:,
+% which runs before each link, LINK_PIECES). The names are LaTeX's own
+% (\AssignStructureRole), and the link's is set back after each entry,
+% since every other link uses it too. A later LaTeX without these names
+% would keep its own tags.
+\tl_new:N \l__oer_link_role_tl
+\cs_new_protected:Npn \__oer_entry_tags:
+  {
+    \bool_lazy_and:nnT
+      { \tl_if_exist_p:c { l__tag_name_toc/item/text_tl } }
+      { \tl_if_exist_p:c { l__tag_name_link_tl } }
+      {
+        \tl_set_eq:Nc \l__oer_link_role_tl { l__tag_name_link_tl }
+        \AssignStructureRole { toc/item/text } { P }
+      }
+  }
+\int_new:N \l__oer_link_depth_int
+\cs_new_protected:Npn \__oer_link_tag:
+  {
+    \tl_if_empty:NF \l__oer_link_role_tl
+      {
+        \bool_lazy_or:nnTF
+          { \int_compare_p:nNn { \l__oer_link_depth_int } > { 1 } }
+          { \pdf_version_compare_p:Nn < { 2.0 } }
+          { \AssignStructureRole { link } { \l__oer_link_role_tl } }
+          { \AssignStructureRole { link } { Reference } }
+      }
+  }
+\cs_new_protected:Npn \__oer_entry_tags_end:
+  {
+    \tl_if_empty:NF \l__oer_link_role_tl
+      {
+        \AssignStructureRole { link } { \l__oer_link_role_tl }
+        \tl_clear:N \l__oer_link_role_tl
+      }
+  }
 \AddToHook { fnmark/begin } { \bool_gset_true:N \g__oer_note_mark_bool }
 \AddToHook { fnmark/end } { \bool_gset_false:N \g__oer_note_mark_bool }
 % \fnsymbol makes a footnote mark a symbol, such as a dagger. These
@@ -4845,7 +4998,7 @@ PDF_MACROS = r"""\ExplSyntaxOn
     end
   }
 \fi
-""" + LINE_BREAK_SPACE + FIT_MACROS
+""" + LINE_BREAK_SPACE + LINK_PIECES + FIT_MACROS
 
 
 def missing_characters(lines):

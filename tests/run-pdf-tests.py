@@ -7745,7 +7745,7 @@ A link to [the value $x^2+\\frac{a}{b}$ of it](https://example.org/math).[^one] 
 # heading, on which LaTeX stops if it has to make the heading plain text.
 LINKED_ALONE = r"""\DocumentMetadata{lang=%s,%s}
 \documentclass{article}
-%s\usepackage{hyperref}
+%s\usepackage[colorlinks]{hyperref}
 \begin{document}
 \tableofcontents
 \section{Uno}\label{uno}
@@ -7757,11 +7757,54 @@ Texto.\footnote{La otra.}
 """
 
 
+def link_tags(path):
+    """(the tags around each link annotation, and the links' empty pieces of
+    text). The tags are the last three from the structure tree, such as
+    "TOCI P Reference". An empty piece is marked content that a Link or a
+    Reference holds, at any depth, and that draws nothing, by the page's
+    number and its MCID."""
+    pikepdf = pdftext.pikepdf
+    around, pieces, drawn = [], set(), set()
+    shows = {"Tj", "TJ", "'", '"', "Do", "S", "f", "f*", "B", "re", "sh"}
+    with pikepdf.open(path) as pdf:
+        numbers = {page.obj.objgen: n for n, page in enumerate(pdf.pages, 1)}
+        for number, page in enumerate(pdf.pages, 1):
+            marks = []
+            for operands, operator in pikepdf.parse_content_stream(page):
+                if str(operator) in ("BDC", "BMC"):
+                    held = operands[1] if len(operands) > 1 else None
+                    marks.append(held.get("/MCID") if isinstance(held, pikepdf.Dictionary)
+                                 else None)
+                elif str(operator) == "EMC":
+                    marks.pop()
+                elif str(operator) in shows:
+                    drawn.update((number, int(m)) for m in marks if m is not None)
+
+        def walk(element, page, tags):
+            if not isinstance(element, pikepdf.Dictionary):
+                if {"Link", "Reference"} & set(tags):
+                    pieces.add((page, int(element)))
+                return
+            page = numbers.get(element.Pg.objgen) if "/Pg" in element else page
+            if element.get("/Type") == "/OBJR":
+                around.append(" ".join(tags[-3:]))
+            elif element.get("/Type") == "/MCR":
+                walk(element.MCID, page, tags)
+            else:
+                kids = element.get("/K", [])
+                for kid in kids if isinstance(kids, pikepdf.Array) else [kids]:
+                    walk(kid, page, tags + [str(element.get("/S"))[1:]])
+        walk(pdf.Root.StructTreeRoot, None, [])
+    return around, sorted(pieces - drawn)
+
+
 def build_links(work):
     """Build LINKED_ONE as PDF/UA-2 and as PDF/UA-1, with a contents page and
     a list of figures, and LINKED_ALONE in Spanish, in Polish, and untagged.
-    Return the links of each PDF, by its target's or file's name; veraPDF's
-    rows for the two books; and what the run printed."""
+    Return the links of each PDF, by its target's or file's name; the tags
+    around each tagged PDF's links and the links' empty pieces (link_tags),
+    by the same names; veraPDF's rows for the two books; and what the run
+    printed."""
     os.makedirs(work)
     for name, text in (
             ("one.md", LINKED_ONE),
@@ -7776,10 +7819,11 @@ def build_links(work):
             fh.write(text)
     png(place(work, "cc.png"), (0, 0, 0))
     converted = run(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"], work)
-    found, rows = {}, []
+    found, tags, rows = {}, {}, []
     for target in ("pdf", "pdfua"):
         path = place(work, target, "org.example.links.pdf")
         found[target] = links(pypdf.PdfReader(path)) if os.path.exists(path) else []
+        tags[target] = link_tags(path) if os.path.exists(path) else ([], ["no PDF"])
         command = outputcheck.find_validator("verapdf")
         if command and os.path.exists(path):
             rows += pdfcheck.run_verapdf(command, path)
@@ -7796,10 +7840,12 @@ def build_links(work):
         path = os.path.join(alone, name + ".pdf")
         found[name] = links(pypdf.PdfReader(path)) \
             if ran.returncode == 0 and os.path.exists(path) else []
-    return found, rows, converted.stdout + converted.stderr
+        if found[name] and name != "untagged":
+            tags[name] = link_tags(path)
+    return found, tags, rows, converted.stdout + converted.stderr
 
 
-def links_checks(found, rows, said):
+def links_checks(found, tags, rows, said):
     """The links book's checks (build_links)."""
     def described(target, kind):
         return [contents for s, _, contents in found.get(target, []) if s == kind]
@@ -7833,6 +7879,17 @@ def links_checks(found, rows, said):
          "that goes to the same place, or of the footnote mark before it",
          lambda: described("pdf", "/GoTo").count(None) == 1
          and described("pdfua", "/GoTo").count("Go to destination section.1.1") == 1),
+        ("each entry in the contents and the list of figures is a P that holds its link: in "
+         "PDF/UA-2 a Reference with no Link, and in PDF/UA-1 a Link; a link in a caption, "
+         "inside its entry's, and the links in the text are still Links",
+         lambda: expect(all(
+             tags[t][0][:4] == ["P %s Link" % tag] + ["TOCI P " + tag] * 3
+             and len(tags[t][0]) > 7
+             and all(around.endswith(" Link") for around in tags[t][0][4:])
+             for t, tag in (("pdf", "Reference"), ("pdfua", "Link"))), tags)),
+        ("no link has an empty piece of tagged text, not around an entry's number, a footnote "
+         "mark, or a formula, or in a cross-reference inside an entry",
+         lambda: expect(not any(tags[t][1] for t in ("pdf", "pdfua", "es-MX", "pl")), tags)),
         ("the description of a link whose text has a formula holds the formula as readable text",
          lambda: all([c for _, uri, c in found[t] if "math" in uri]
                      == ["the value x² + a/b of it"] for t in ("pdf", "pdfua"))),

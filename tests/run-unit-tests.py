@@ -22292,8 +22292,8 @@ def check_fitted_blanks():
     warning = latexbuild.overfull_warning(lists) or ""
     # Each chunk of Lua PDF_MACROS gives \directlua{...} at its own level,
     # the blanks', their report of blanks kept after the last page, a
-    # formula's spaces', the line breaks', and the fitting's, to its
-    # closing brace; the calls inside a macro, \directlua { ... }, hold
+    # formula's spaces', the line breaks', the links' empty pieces', and
+    # the fitting's, to its closing brace; the calls inside a macro, \directlua { ... }, hold
     # its arguments (#1).
     macros = latexbuild.PDF_MACROS
     chunks = []
@@ -22322,8 +22322,9 @@ def check_fitted_blanks():
          "the widest is in a list of figures or tables, 12 points too wide; on 1 page(s), "
          "widest first: quiz." in warning),
         ("the Lua has no percent sign, hash, tilde, or backslash, and no comment, the "
-         "blanks', their report's, a formula's spaces', the line breaks', or the fitting's",
-         lambda: len(chunks) == 5 and all(c.strip() for c in chunks)
+         "blanks', their report's, a formula's spaces', the line breaks', the links' empty "
+         "pieces', or the fitting's",
+         lambda: len(chunks) == 6 and all(c.strip() for c in chunks)
          and not re.search(r"[%#~\\]|--", lua)),
     ]
 
