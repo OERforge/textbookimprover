@@ -6514,7 +6514,7 @@ def default_checks(default_path, default_said, lacking_path, lacking_said):
                             r"install plex, and for Debian's or Ubuntu's texlive packages, sudo "
                             r"apt install texlive-fonts-extra\. To keep Latin Modern without "
                             r"this warning, name Latin Modern's faces in the pdf\.metadata file "
-                            r"\(docs/configuration\.md, \"The faces\"\)\.", lacking_said)),
+                            r"\(docs/appearance\.md, \"The PDF's fonts\"\)\.", lacking_said)),
              ("LaTeX looks for every file of the default's faces it would set, those of "
               "each family the metadata file doesn't name, and IBM Plex Math's where it "
               "names neither a face for the text nor one for formulas, which only then "

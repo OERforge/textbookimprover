@@ -28,9 +28,9 @@ These pages lean on a small vocabulary of TextbookImprover's own, on the names o
 
 **Piece.** A page cut from a longer source at its headings, when `pages.split_level` is set. A piece is named after its source and its heading, with `--` between them: `chapter-7--economies-of-scale` ([Splitting pages](splitting.md)).
 
-**Contents, group.** `contents`, in `project.yaml`, is the book's structure: its pages in order, gathered into groups. A group is a container with a title, whatever the book calls it (a chapter, a unit, a part). The same structure becomes a cartridge's modules, an EPUB's table of contents, and the generated contents page ([Contents](configuration.md#contents)).
+**Contents, group.** `contents`, in `project.yaml`, is the book's structure: its pages in order, gathered into groups. A group is a container with a title, whatever the book calls it (a chapter, a unit, a part). The same structure becomes a cartridge's modules, an EPUB's table of contents, and the generated contents page ([Contents](contents.md)).
 
-**Role, type.** Two things a `contents` entry can say about itself. Its role is the part of the book it's in (`front`, `main`, `appendix`, or `back`), which decides how it's numbered. Its type is what it is (`preface`, `glossary`, `index`, and so on), which an EPUB marks for a reading system ([Contents](configuration.md#contents)).
+**Role, type.** Two things a `contents` entry can say about itself. Its role is the part of the book it's in (`front`, `main`, `appendix`, or `back`), which decides how it's numbered. Its type is what it is (`preface`, `glossary`, `index`, and so on), which an EPUB marks for a reading system ([Contents](contents.md#front-matter-appendices-and-back-matter)).
 
 **Target.** One output a run builds, declared under `targets:` in `conversion.yaml` with a name and a `format`: `html`, `epub3`, `pdf`, `latex`, `docx`, `pptx`, `revealjs`, `markdown`, `asciidoc`, or `source`. A run with no configuration has one target, named `html`. Each writes into `output/`, in a folder of its own name. Every target is built from the same sources, and built again only when what it's built from has changed ([Targets](configuration.md#targets), [What a run writes](layout.md#what-a-run-writes)).
 
@@ -58,7 +58,7 @@ These pages lean on a small vocabulary of TextbookImprover's own, on the names o
 
 **Decorative.** An image that tells a reader nothing the text doesn't, such as a rule or an ornament. A screen reader should pass over it, and `[decorative]` in place of an image's alt text in `image-alt.csv` marks it so.
 
-**Spacer.** A tiny, usually transparent image a document uses to push things into place or as a bullet ([Spacer images](configuration.md#spacer-images)).
+**Spacer.** A tiny, usually transparent image a document uses to push things into place or as a bullet ([Images](images.md#remove-spacer-images)).
 
 **Data table, layout table.** A data table relates its cells to headers, and needs those headers marked. A layout table only lines things up: a picture in a one-cell box, two columns of text. The conversion turns a one-cell table that only holds a picture into a figure, and a table declared `layout` in `table-headers.csv` is written so that a screen reader doesn't announce it as a table (`role="presentation"` on a page) ([Sidecar reference](sidecar-reference.md#layout-tables)).
 
@@ -74,7 +74,7 @@ These pages lean on a small vocabulary of TextbookImprover's own, on the names o
 
 **Pass-through directory.** `_pt/` among a part's sources (`src/book/_pt/`), unless `project.yaml` names another: the place for a page someone finished by hand. An `.html` file there is copied into each HTML target as it stands, where an `.html` file among the sources is converted like any other source ([HTML sources](html.md)).
 
-**Variant, edition.** A variant is a file named `<page>.<target>.<extension>` (`about.print.md`), which takes the place of that page for the one target named. Editions of a book are targets that differ this way, or in passages marked for some targets only ([Editions](configuration.md#editions)).
+**Variant, edition.** A variant is a file named `<page>.<target>.<extension>` (`about.print.md`), which takes the place of that page for the one target named. Editions of a book are targets that differ this way, or in passages marked for some targets only ([Editions](contents.md#editions)).
 
 **Master file.** The file of a LaTeX or AsciiDoc book that pulls in the others, with `\include` or `include::`, and so gives the book's order.
 

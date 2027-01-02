@@ -649,7 +649,7 @@ keys:
       which says how it counts when numbering is on and where it belongs
       in the book; the default is main. It may also carry a type, what it
       is (preface, glossary, index, part, or another of the types EPUB's
-      structural semantics name that docs/configuration.md lists; any
+      structural semantics name that docs/contents.md lists; any
       other is warned of and ignored), which an EPUB marks for reading
       systems and screen
       readers; a top-level entry with no role is in the part of the book

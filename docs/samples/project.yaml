@@ -4,7 +4,7 @@
 # doesn't exist, and each setting that holds entries has an entry of each
 # form it takes. A comment says what a setting is and what its value
 # shows; docs/project-settings.md has each setting's whole description
-# and its default, and docs/configuration.md explains the larger ones.
+# and its default, and docs/configuration.md lists the pages that explain them.
 #
 # It isn't a file to copy whole, since no book sets everything: take the
 # lines a book needs. A setting left out has its default, and a run with
@@ -294,7 +294,7 @@ project:
   # A page is its name, as a run names it, or a mapping with page and a
   # title to use in place of its own. A group is a title and its items.
   # Either may carry a role (front, main, appendix, or back), a type
-  # (preface, part, glossary, and the others docs/configuration.md
+  # (preface, part, glossary, and the others docs/contents.md
   # lists), and an audience (learners, instructors, or mentors, or a list
   # of them), which a group's pages take.
   #

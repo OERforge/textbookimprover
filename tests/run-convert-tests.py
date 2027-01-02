@@ -9665,7 +9665,7 @@ def case_downsample(work):
                        + r"; the outputs carry them whole", whole_said)
          and "images.compress makes them smaller, at a level of print, screen, or small"
          in whole_said
-         and "docs/configuration.md#images-larger-than-theyre-shown" in whole_said
+         and "docs/images.md#make-images-smaller" in whole_said
          and file_size(a, "html", "assets", "big.png") == (400, 200)),
     ]
     if Image is None:

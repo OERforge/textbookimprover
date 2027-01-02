@@ -64,7 +64,7 @@ What the accessibility standards say (WCAG, PDF/UA, WTPDF), what screen readers 
 
 **NVDA says "not supported" when its synthesizer has no voice for a language it detects** (2026-10-11). So hearing it of a passage in a PDF means its `/Lang` was found. A voice is added in Windows (Settings, Time & language, Speech, Add voices; on one Windows machine the button was Add a language, 2026-11-13), with NVDA restarted after, or eSpeak NG has one. With Windows OneCore's English voice David and automatic language switching on, NVDA said "French not supported" of a deck's French passage, in its PDF and its presentation (Rob, 2026-11-13); a French voice wasn't tried.
 
-**NVDA reads U+0302 "hat" from 2025.2 and "normalizes" from 2022.1 to 2025.1, and normalizes speech with NFKC by default since 2025.1** (by NVDA's release, looked up 2026-10-23). On samples of a letter typed in text with a combining hat or bar, NVDA read correctly only the two forms wanted for math, and in words typed with a combining circumflex it said "hat" rather than reading the obvious English words (Rob, 2026-10-24; the samples weren't kept). So `math.from_text` takes a letter with a hat or a bar as a variable where it stands alone, and a letter with a hat in a word stays the word's (`docs/configuration.md`, Math).
+**NVDA reads U+0302 "hat" from 2025.2 and "normalizes" from 2022.1 to 2025.1, and normalizes speech with NFKC by default since 2025.1** (by NVDA's release, looked up 2026-10-23). On samples of a letter typed in text with a combining hat or bar, NVDA read correctly only the two forms wanted for math, and in words typed with a combining circumflex it said "hat" rather than reading the obvious English words (Rob, 2026-10-24; the samples weren't kept). So `math.from_text` takes a letter with a hat or a bar as a variable where it stands alone, and a letter with a hat in a word stays the word's (`docs/math.md`).
 
 ## NVDA in a browser
 
@@ -174,7 +174,7 @@ Not tested yet: moving from link to link with Tab, which may read the descriptio
 
 ## Office's equations: the forms of a bar and a hat tested
 
-**Six forms of X̄, lettered A to F** (2026-10-10), in a PowerPoint file and a Word file, Pandoc's from one Markdown file with the characters changed after, every X math italic (U+1D44B) as PowerPoint and Word store it: A, a macron typed in an upper limit, as OpenStax's statistics deck has it; B, an accent with U+203E, as the equation repair then wrote it and Pandoc writes `\bar`; C, an accent with U+0305; D, with U+0304; E, with U+00AF; F, Office's overbar structure, as PowerPoint wrote a bar made in it and Pandoc writes `\overline`. They were tried in PowerPoint with Narrator (the normal view) and NVDA, and in Word with NVDA as it's set up by default (MathCAT reading Word's MathML, by NVDA's user guide) and Narrator; each program's results are in its section. What the repair and the targets write now is in `docs/configuration.md` (Math) and `docs/slides.md`.
+**Six forms of X̄, lettered A to F** (2026-10-10), in a PowerPoint file and a Word file, Pandoc's from one Markdown file with the characters changed after, every X math italic (U+1D44B) as PowerPoint and Word store it: A, a macron typed in an upper limit, as OpenStax's statistics deck has it; B, an accent with U+203E, as the equation repair then wrote it and Pandoc writes `\bar`; C, an accent with U+0305; D, with U+0304; E, with U+00AF; F, Office's overbar structure, as PowerPoint wrote a bar made in it and Pandoc writes `\overline`. They were tried in PowerPoint with Narrator (the normal view) and NVDA, and in Word with NVDA as it's set up by default (MathCAT reading Word's MathML, by NVDA's user guide) and Narrator; each program's results are in its section. What the repair and the targets write now is in `docs/math.md` and `docs/slides.md`.
 
 **Three forms of ŷ, lettered A to C** (2026-10-11), made the same way, the y under an accent math italic as Office stores it: A, ŷ typed as one character (U+0177), as the Word statistics textbook's files have it; B, an accent of U+0302, Pandoc's `\hat` and the repair's; C, an accent of U+005E, LibreOffice's.
 
@@ -332,7 +332,7 @@ The 29 KB and 242 KB pages were built by hand the way TextbookImprover builds pa
 
 ## WAVE
 
-**WAVE reports "No page regions" for a page with no landmark.** It said so of a book's pages when most of an HTML target's pages had no landmark at all (2026-10-19). Each page's content is in `<main>` now, with the `header` and `footer` settings in a `<header>` and a `<footer>` around it (`docs/configuration.md`).
+**WAVE reports "No page regions" for a page with no landmark.** It said so of a book's pages when most of an HTML target's pages had no landmark at all (2026-10-19). Each page's content is in `<main>` now, with the `header` and `footer` settings in a `<header>` and a `<footer>` around it (`docs/appearance.md`).
 
 ## Checkers in an LMS
 

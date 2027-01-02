@@ -79,7 +79,7 @@ Run by itself, the program holds itself and the programs it starts to the limits
 
 - **--trust-latex** _LEVEL_
 
-  How far LaTeX the book supplies is trusted: no, TeX never runs (a PDF, a deck's PDF, a LaTeX book, and a latex target are refused); onlymath, every formula held to what math uses and other LaTeX refused; onlysafe, onlymath and the raw LaTeX the layout list takes (lib/latex-layout-commands.txt); yes, the book's LaTeX runs (the default). Below yes, LaTeX runs without shell escape, never in or from the book's folders, and a pdf.template, front matter's LaTeX, and a LaTeX book are refused, and so is a pdf.metadata file, but for one at onlysafe whose every field is on the page list (docs/configuration.md).
+  How far LaTeX the book supplies is trusted: no, TeX never runs (a PDF, a deck's PDF, a LaTeX book, and a latex target are refused); onlymath, every formula held to what math uses and other LaTeX refused; onlysafe, onlymath and the raw LaTeX the layout list takes (lib/latex-layout-commands.txt); yes, the book's LaTeX runs (the default). Below yes, LaTeX runs without shell escape, never in or from the book's folders, and a pdf.template, front matter's LaTeX, and a LaTeX book are refused, and so is a pdf.metadata file, but for one at onlysafe whose every field is on the page list (docs/appearance.md).
 
 - **--paranoid**
 

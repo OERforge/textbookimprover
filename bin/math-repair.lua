@@ -1038,7 +1038,7 @@ end
 -- it keeps it as it was. Paragraphs and plain blocks: running text, a
 -- list's items, a table's cells, a caption; and a picture's description.
 -- Measured before it was written on ten of OpenStax's books
--- (docs/configuration.md, Math).
+-- (docs/math.md).
 
 local MINUS_IN_TEXT = setting('MATH_MINUS_IN_TEXT')
 -- Where each such sign is, for writing it into a Word source (format:

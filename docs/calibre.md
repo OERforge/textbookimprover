@@ -38,7 +38,7 @@ The plug-in needs Calibre 6.0 or later. It has been used on Windows 11 with Cali
 - **Give back**: the copy, or the book rebuilt, when you press the button itself. The menu beside it has both.
 - **Keep the EPUB as it was**: as the book's `ORIGINAL_EPUB`, where Calibre keeps an original of its own. One that's there already is left alone.
 - **Take scripts and other active content out**: what `convert.py --active-content strip` does. A book you don't know the source of is better without them; a quiz that needs one stops working.
-- **Take private details out of pictures**: on, as in every format TextbookImprover writes. What a picture's, a video's, or a sound's file says of where and when it was made, by whom, and with what is taken out; the rights, the credit, and what's seen or heard stay ([What a picture's file says about its people](configuration.md#what-a-pictures-file-says-about-its-people)). Turned off, each file stays as the publisher made it.
+- **Take private details out of pictures**: on, as in every format TextbookImprover writes. What a picture's, a video's, or a sound's file says of where and when it was made, by whom, and with what is taken out; the rights, the credit, and what's seen or heard stay ([Private information in files](file-metadata.md)). Turned off, each file stays as the publisher made it.
 - **Convert in TextbookImprover's sandbox**: on, unless this computer can't have one. Turn it off only for books you trust ([The sandbox](layout.md#the-sandbox)).
 
 ## Using it

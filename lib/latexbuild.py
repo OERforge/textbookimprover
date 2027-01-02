@@ -820,7 +820,7 @@ LINK_LINES = r"""\ifdefined\directlua
 # wide as the text and in no list, its characters counted, spaces among
 # them, as the page's own measure was made (77 to a line in IBM Plex
 # Serif at 12.5 points, in Introduction to Sociology 3e's 1.3 and College
-# Algebra 2e's, docs/configuration.md), a ligature as its letters, one
+# Algebra 2e's), a ligature as its letters, one
 # TeX could have broken at a hyphen too, where nine in ten of its
 # characters are in the text's face (a footnote's, smaller, are another).
 # Not a line a forced break ends, \\ or a line block's, with its \hfil, or

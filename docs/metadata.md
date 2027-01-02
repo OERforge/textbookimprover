@@ -2,7 +2,7 @@
 
 A book's metadata is the information its files record about the book, as distinct from its text: its title, its contributors, its identifiers, its rights, its subject, and when and how each file was made. This page traces each item of metadata from its source to each output a run writes, states what is removed along the way, and ends with a reference list of the metadata fields the outputs contain, giving each field's meaning, recommended practice, and the settings that populate it.
 
-It doesn't define the settings. [Project settings](project-settings.md), [Conversion settings](conversion-settings.md), and [Packaging settings](packaging-settings.md) are the authoritative lists, and [Configuration](configuration.md) shows how each setting is written; this page links to them.
+It doesn't define the settings. [Project settings](project-settings.md), [Conversion settings](conversion-settings.md), and [Packaging settings](packaging-settings.md) are the authoritative lists, and [Configuration](configuration.md) lists the pages that explain the settings; this page links to them.
 
 The statements on this page were verified by inspecting the outputs of a small test book with every project setting given a value, built with Pandoc 3.14 on 2026-11-26: its pages, EPUB, Word files, Markdown, AsciiDoc, and LaTeX targets, its `source` target, its cartridge's manifest, and a deck's PowerPoint file, presentation, and page. No PDF was built for it. The statements about a PDF are taken from the LaTeX that the `latex` target wrote for the same book, which sets the same metadata keys, and from the convert suite's check of a built PDF's XMP ([Testing](testing.md)).
 
@@ -11,7 +11,7 @@ The statements on this page were verified by inspecting the outputs of a small t
 Metadata has six sources, listed in the order a run encounters them:
 
 1. **What an unpacker reads from an upstream file.** A part unpacked from an EPUB, a cartridge, a saved site, or an OpenStax repository is given a `project.yaml` generated from that file's own metadata ([below](#what-an-unpacker-reads)). After unpacking, `project.yaml` is an ordinary settings file that you edit, and a run reads it alone, never the upstream file's metadata.
-2. **The project's settings**, `project.*` in `project.yaml`: the book-level metadata, stated once and applied to every output ([Configuration](configuration.md#the-books-people) and the four sections after it).
+2. **The project's settings**, `project.*` in `project.yaml`: the book-level metadata, stated once and applied to every output ([Describe the book](describing-the-book.md#people-and-the-publisher) and the four sections after it).
 3. **A target's settings** in `conversion.yaml`: an EPUB's and a PDF's cover (`cover.image`, `cover.alt`), an EPUB's accessibility summary (`epub.accessibility_summary`), and a PDF's standards and its metadata file (`pdf.standard`, `pdf.metadata`).
 4. **A page's own source**: its title, author, date, keywords, and language, as its file gives them ([below](#a-pages-own-metadata)).
 5. **Values the run computes**: an EPUB's accessibility claims, derived from what the run found in the book ([What the package document claims](epub.md#what-the-package-document-claims)); the moment of the build; and the program that wrote each file.
@@ -38,7 +38,7 @@ Review two things in a `project.yaml` that an unpacker generated, because its va
 
 ## What each output records
 
-The table shows where each project setting is written in each book-level output. A dash means that the format has no field for the setting, or that the run doesn't write it to that output. "Title page" is the page an EPUB or a PDF opens with ([Conversion settings](conversion-settings.md), `title_page`), Pandoc's; a title page `contents` places in its stead, and a verso, hold what the colophon does ([Contents](configuration.md#contents)).
+The table shows where each project setting is written in each book-level output. A dash means that the format has no field for the setting, or that the run doesn't write it to that output. "Title page" is the page an EPUB or a PDF opens with ([Conversion settings](conversion-settings.md), `title_page`), Pandoc's; a title page `contents` places in its stead, and a verso, hold what the colophon does ([Contents](contents.md#pages-that-textbookimprover-writes)).
 
 | Setting (`project.`) | EPUB package document | PDF | Cartridge manifest |
 |---|---|---|---|
@@ -74,7 +74,7 @@ In the test book, a person's affiliation and name's parts were written only to t
 
 ### An EPUB
 
-In addition to the rows of the table, the package document contains values the run computes: `dcterms:modified`, the moment of the build ([Dates](#dates)); the schema.org accessibility properties (`accessMode`, `accessModeSufficient`, and `accessibilityFeature`, each asserted only where the run found evidence for it, and `accessibilityHazard`, which is `none`, or `unknown` in a book with a video or a sound, and isn't checked); and `accessibilitySummary`, which is `epub.accessibility_summary` or, where that setting is empty, a sentence the run generates from the same findings. A cover is `cover.image`, described by `cover.alt`, or by the title where that's empty ([A cover](configuration.md#a-cover)). Each content document's head has its page's title and a `<link rel="license">` to the deed of each license its pages have. [EPUB](epub.md) describes the target in full.
+In addition to the rows of the table, the package document contains values the run computes: `dcterms:modified`, the moment of the build ([Dates](#dates)); the schema.org accessibility properties (`accessMode`, `accessModeSufficient`, and `accessibilityFeature`, each asserted only where the run found evidence for it, and `accessibilityHazard`, which is `none`, or `unknown` in a book with a video or a sound, and isn't checked); and `accessibilitySummary`, which is `epub.accessibility_summary` or, where that setting is empty, a sentence the run generates from the same findings. A cover is `cover.image`, described by `cover.alt`, or by the title where that's empty ([A cover](appearance.md#a-cover)). Each content document's head has its page's title and a `<link rel="license">` to the deed of each license its pages have. [EPUB](epub.md) describes the target in full.
 
 ### A PDF
 
@@ -82,9 +82,9 @@ A PDF records its metadata in two structures, both of which LaTeX populates from
 
 - **Only the authors are named**, each a `dc:creator`, and as the document's Author with a comma between them. Neither structure has a field for a contributor's role, so adapters, editors, contributors, and funders aren't in it.
 - **The rights are recorded in two fields**: the copyright line as `dc:rights`, and the license's deed as `xmpRights:WebStatement`, for a license the run knows a deed for, which is Creative Commons' and CC0. Where some pages have a license of their own, `dc:rights` is the whole statement, as the EPUB's is.
-- **A `pdf.metadata` file takes precedence.** A title, subtitle, or author given there is used for the PDF, in its XMP and on its title page, in place of the project's ([The PDF's page](configuration.md#the-pdfs-page)).
+- **A `pdf.metadata` file takes precedence.** A title, subtitle, or author given there is used for the PDF, in its XMP and on its title page, in place of the project's ([The PDF's page](appearance.md#the-pdfs-page)).
 
-`pdf.standard` is the standard the PDF says it meets (PDF/UA-2 by default), written into its XMP as its identification. A LaTeX book's PDF from its own build (`pdf.from: book`) has the title its own files give it ([Required settings](configuration.md#required-settings)).
+`pdf.standard` is the standard the PDF says it meets (PDF/UA-2 by default), written into its XMP as its identification. A LaTeX book's PDF from its own build (`pdf.from: book`) has the title its own files give it ([Describe the book](describing-the-book.md#title-identifier-and-version)).
 
 A `latex` target's master file contains the same metadata, so that a PDF built from it by hand records it too: `\title`, `\subtitle`, `\author`, and `\date`, and the XMP's keys in one `\hypersetup`.
 
@@ -98,7 +98,7 @@ A project archive ([Project archives](archives.md)) describes the book in `ro-cr
 
 ### A colophon
 
-A book whose `contents` asks for one (`generate: colophon`, [Contents](configuration.md#contents)) is given a page of credits in its HTML target, its EPUB, its PDF, and its Word target, where the colophon is a file of its own; a target whose `colophon` setting is `off` has none. A title page and a verso (`generate: title` and `generate: verso`) take the title's lines and the credits from it, each line on one page alone. A colophon is text for a reader, not machine-readable metadata, but it is the only output in which some settings appear. The test book's colophon contained: the title and subtitle; the authors, the adapters, the editors, and the illustrator, each named in a role, a name linked to its ORCID iD; the publisher, linked to its ROR ID, with its place; the series; the copyright line and the license, linked to its deed; each ISBN with its format, the paperback's among them, hyphenated where its setting is (the EPUB and the PDF record an ISBN as its 13 digits); the DOI as its full address; the book's address; where to report a mistake (`contact`); the funders, one linked to its ROR ID, with its award; the credit a reuser should give, its title and subtitle linked to the book's address, or to its DOI where there is no address; and a final line naming the versions of TextbookImprover and Pandoc that produced the copy and the date of the build ([Dates](#dates)).
+A book whose `contents` asks for one (`generate: colophon`, [Contents](contents.md#pages-that-textbookimprover-writes)) is given a page of credits in its HTML target, its EPUB, its PDF, and its Word target, where the colophon is a file of its own; a target whose `colophon` setting is `off` has none. A title page and a verso (`generate: title` and `generate: verso`) take the title's lines and the credits from it, each line on one page alone. A colophon is text for a reader, not machine-readable metadata, but it is the only output in which some settings appear. The test book's colophon contained: the title and subtitle; the authors, the adapters, the editors, and the illustrator, each named in a role, a name linked to its ORCID iD; the publisher, linked to its ROR ID, with its place; the series; the copyright line and the license, linked to its deed; each ISBN with its format, the paperback's among them, hyphenated where its setting is (the EPUB and the PDF record an ISBN as its 13 digits); the DOI as its full address; the book's address; where to report a mistake (`contact`); the funders, one linked to its ROR ID, with its award; the credit a reuser should give, its title and subtitle linked to the book's address, or to its DOI where there is no address; and a final line naming the versions of TextbookImprover and Pandoc that produced the copy and the date of the build ([Dates](#dates)).
 
 ## A page's own metadata
 
@@ -121,7 +121,7 @@ The Author column is determined by the `author_byline` setting. At its default v
 
 Four settings change the results in this table, each defined in [Conversion settings](conversion-settings.md): `author_byline`, `title_block` (whether a page's own subtitle and date show on it), `promote_h1_to_title` (which title a page has when its heading says something else), and `title_page`. A page's language is taken from its row in `languages.csv` where it has one, and otherwise from its own file ([A page's language](sidecar-reference.md#a-pages-language)).
 
-Every HTML page also records the version of Pandoc that wrote it (`<meta name="generator">`) and links to the deed of its license (`<link rel="license">`): the book's license, or the page's own where `project.licenses` assigns one. No other book-level metadata is written to a page's head: the book's title, authors, and copyright line are absent. To display them on each page, use the `header` or `footer` setting ([Header and footer](configuration.md#header-and-footer)).
+Every HTML page also records the version of Pandoc that wrote it (`<meta name="generator">`) and links to the deed of its license (`<link rel="license">`): the book's license, or the page's own where `project.licenses` assigns one. No other book-level metadata is written to a page's head: the book's title, authors, and copyright line are absent. To display them on each page, use the `header` or `footer` setting ([Header and footer](appearance.md#header-and-footer)).
 
 ### A deck
 
@@ -134,7 +134,7 @@ A PowerPoint deck remediated as a `source` target is given a title if it has non
 
 ## What's taken out
 
-A run removes embedded private metadata from every file it writes, at the level set by `project.strip_metadata`. [What a picture's file says about its people](configuration.md#what-a-pictures-file-says-about-its-people) is the full description: each level, what `keep_metadata` adds, each file type, and the report. The table summarizes the result for the two file types in the test book, a JPEG photograph and a Word file:
+A run removes embedded private metadata from every file it writes, at the level set by `project.strip_metadata`. [Private information in files](file-metadata.md) is the full description: each level, what `keep_metadata` adds, each file type, and the report. The table summarizes the result for the two file types in the test book, a JPEG photograph and a Word file:
 
 | | `private` (the default) | `bare` | `report` |
 |---|---|---|---|
@@ -145,7 +145,7 @@ A run removes embedded private metadata from every file it writes, at the level 
 
 "A Word file copied from the sources" means a `source` target's copy, or a file that a page links to. A Word file that a `docx` target generates, and a deck's PowerPoint file, retain their created and modified dates, because those dates are the time of the build and not of anyone's editing ([Dates](#dates)).
 
-The test book contained no other file types. For those, the [configuration page](configuration.md#what-a-pictures-file-says-about-its-people) states the following, which was not tested for this page: a PNG, GIF, or WebP picture is treated as a JPEG is; an OpenDocument file loses its last editor, printer, editing count and time, template, dates, and the program that saved it, and keeps its author; a PDF copied from the sources keeps its title, subject, keywords, and author, and of its XMP its title, language, rights, and PDF/UA and PDF/A identification; a PDF that the run builds keeps the metadata the run gave it; and a video or a sound (MP4, QuickTime, WebM, Matroska, MP3, Ogg, FLAC, or WAV) keeps its title, the people who made it, its album, description, words, and chapters, and its rights, license, and credit, and loses the place and dates of its making, its device and software, its comments, its cover picture, and a camera's track of positions.
+The test book contained no other file types. For those, the page on [private information in files](file-metadata.md) states the following, which was not tested for this page: a PNG, GIF, or WebP picture is treated as a JPEG is; an OpenDocument file loses its last editor, printer, editing count and time, template, dates, and the program that saved it, and keeps its author; a PDF copied from the sources keeps its title, subject, keywords, and author, and of its XMP its title, language, rights, and PDF/UA and PDF/A identification; a PDF that the run builds keeps the metadata the run gave it; and a video or a sound (MP4, QuickTime, WebM, Matroska, MP3, Ogg, FLAC, or WAV) keeps its title, the people who made it, its album, description, words, and chapters, and its rights, license, and credit, and loses the place and dates of its making, its device and software, its comments, its cover picture, and a camera's track of positions.
 
 Each item removed is recorded as a row of `metadata-stripped.csv` in `output/reports/<part>/`, identified by target and file. At `report`, the rows list what `private` would remove. A file that keeps its metadata because it can't be stripped (one that's encrypted or signed, a TIFF, an AVI, Windows Media, AIFF, AAC, or MPEG file, or any PDF where pikepdf isn't installed) has a row that says why, and the run names it in a warning.
 
@@ -174,7 +174,7 @@ The time of the build is the time the run started, unless the environment variab
 
 Each entry gives a field's meaning to the software that reads it, the recommended practice, and the settings that populate it. The recommendations are those of the standards and registries cited; where a recommendation is this documentation's own, the entry says so.
 
-**Identifier** (`dc:identifier`, the manifest's `identifier`). A persistent, unique name for the book. A reading system uses it to recognize a rebuilt EPUB as the same book, and Brightspace matches a re-imported course by it ([Required settings](configuration.md#required-settings)). Recommended practice: keep the identifier unchanged across versions, and change it only for a different book. A reverse domain name that you control (`edu.example.econ101`) is a common form; that suggestion is this documentation's own. Populated by `project.identifier`, or by a part's own `identifier`.
+**Identifier** (`dc:identifier`, the manifest's `identifier`). A persistent, unique name for the book. A reading system uses it to recognize a rebuilt EPUB as the same book, and Brightspace matches a re-imported course by it ([Describe the book](describing-the-book.md#title-identifier-and-version)). Recommended practice: keep the identifier unchanged across versions, and change it only for a different book. A reverse domain name that you control (`edu.example.econ101`) is a common form; that suggestion is this documentation's own. Populated by `project.identifier`, or by a part's own `identifier`.
 
 **DOI and ISBN** (`dc:identifier` with a type, `prism:doi`, `urn:isbn:`). Identifiers assigned by a registration agency. A DOI identifies the work independently of where it is hosted. [Crossref](https://www.crossref.org/display-guidelines/) asks that a DOI be displayed as a full `https://doi.org/` address; the files record it without that prefix, as their formats specify. An ISBN identifies one format of one edition, so an EPUB and a PDF of the same book have different ISBNs, which is why `isbn` has a key for each format. Populated by `project.doi` and `project.isbn`.
 

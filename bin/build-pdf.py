@@ -347,7 +347,7 @@ def fallback_of(field, name=""):
 # a given size, the measure research on reading uses (2.18 mm at 12 points,
 # where Latin Modern's are 1.82), its thinnest strokes are two and a half
 # times as thick as Latin Modern's, and it draws Greek and Cyrillic itself
-# (docs/configuration.md, "The faces"). Each is named by its files, as the
+# (docs/appearance.md, "The PDF's fonts"). Each is named by its files, as the
 # CNX unpacker names an OpenStax design's (cnx.project), since a face named
 # by its family can be matched by another of its weights without a word. A
 # family the metadata file doesn't name is set in Plex, and formulas in Plex
@@ -641,7 +641,7 @@ def face_warning(lacking, meta, aaa=None):
             "tug.org, " + latexbuild.tlmgr_command("install plex")
             + ", and for Debian's or Ubuntu's texlive packages, sudo apt install "
             "texlive-fonts-extra. To keep Latin Modern without this warning, name Latin "
-            "Modern's faces in the pdf.metadata file (docs/configuration.md, \"The faces\")"
+            "Modern's faces in the pdf.metadata file (docs/appearance.md, \"The PDF's fonts\")"
             + (f", and set fontsize: {size_for(*aaa)}pt there" if aaa else "") + ".")
 
 
@@ -678,7 +678,7 @@ def line_warning(aaa):
             f"full lines hold about {aaa[0]:.0f} characters, more than the "
             f"{latexbuild.LINE_MOST} the criterion allows: at {size_for(*aaa)} points "
             f"(fontsize: {size_for(*aaa)}pt in the pdf.metadata file) they'd hold no more "
-            f"than {latexbuild.LINE_MOST} (docs/configuration.md, \"WCAG 1.4.8 (AAA)\").")
+            f"than {latexbuild.LINE_MOST} (docs/appearance.md, \"A PDF that meets WCAG 1.4.8 (AAA)\").")
 
 
 def rescaled(options):
@@ -1445,7 +1445,7 @@ def book_metadata(project, resolved, base, numbered, labeled=True):
     if layout is None:
         if not os.path.isfile(DEFAULT_LAYOUT):
             sys.exit(f"The PDF target's default page, {DEFAULT_LAYOUT}, is missing; it comes "
-                     "with TextbookImprover, and docs/configuration.md shows it whole.")
+                     "with TextbookImprover, and docs/appearance.md explains its settings.")
         page = metadata_of(DEFAULT_LAYOUT, HERE)
     else:
         page = {key: meta_value(value) for key, value in layout.items()}
@@ -1856,7 +1856,7 @@ def meta_truth(value):
 def template_set(value):
     """Whether Pandoc's template takes a field as set ($if(...)$): any
     value but false or nothing, so `colorlinks: no` is set, YAML 1.2
-    reading no as a word (docs/configuration.md)."""
+    reading no as a word (docs/appearance.md)."""
     if not value:
         return False
     if value.get("t") == "MetaBool":

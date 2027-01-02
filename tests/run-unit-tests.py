@@ -31491,18 +31491,15 @@ def check_tex_packages():
 
 
 def check_default_page():
-    """The PDF target's default page is written down twice: in
-    bin/pdf-layout.yaml, which build-pdf.py reads and unpack-cnx.py copies
-    into an OpenStax book's folder, and on the configuration page, for a
-    person to read and copy. The two agree, comments and all; and so do
-    the page for WCAG 1.4.8 (AAA), bin/pdf-layout-wcag-aaa.yaml, and its
-    copy there. That page is the default with larger type and more space:
-    every field the default sets, the same paper and margins. And a link's
-    blue is one color in a book's PDF, a deck's PDF, and a presentation,
-    written in each."""
-    page = open(os.path.join(ROOT, "docs", "configuration.md"), encoding="utf-8").read()
-    section = page.split("\n### The PDF's page\n", 1)[-1].split("\n### ", 1)[0]
-    blocks = re.findall(r"```yaml\n(.*?)```", section, re.S)
+    """The page for WCAG 1.4.8 (AAA), bin/pdf-layout-wcag-aaa.yaml, is the
+    PDF target's default page, bin/pdf-layout.yaml, with larger type and
+    more space: it sets every field that the default sets, with the same
+    paper and margins. docs/appearance.md lists each field that the two
+    files set. And a link's blue is one color in a book's PDF, a deck's
+    PDF, and a presentation, written in each."""
+    with open(os.path.join(ROOT, "docs", "appearance.md"), encoding="utf-8") as fh:
+        page = fh.read()
+    settings = page.split("\n## The PDF's page\n", 1)[-1].split("\n## ", 1)[0]
     with open(os.path.join(ROOT, "bin", "pdf-layout.yaml"), encoding="utf-8") as fh:
         default = fh.read()
     with open(os.path.join(ROOT, "bin", "pdf-layout-wcag-aaa.yaml"), encoding="utf-8") as fh:
@@ -31515,11 +31512,12 @@ def check_default_page():
         with open(os.path.join(ROOT, "bin", name), encoding="utf-8") as fh:
             blues.append([found.lower() for found in re.findall(pattern, fh.read())])
     return [
-        ("the configuration page shows bin/pdf-layout.yaml as it is",
-         lambda: "\n### The PDF's page\n" in page and blocks and blocks[0] == default),
-        ("and bin/pdf-layout-wcag-aaa.yaml as it is",
-         lambda: aaa in blocks),
-        ("which sets every field the default does, on the default's paper and margins",
+        ("the docs' table of the PDF's page lists every field that the two page files set",
+         lambda: "\n## The PDF's page\n" in page
+         and not [k for k in {**fields, **aaa_fields} if f"`{k}`" not in settings]
+         or fail(f"missing: {[k for k in {**fields, **aaa_fields} if f'`{k}`' not in settings]}")),
+        ("the page for WCAG 1.4.8 sets every field the default does, on the default's paper "
+         "and margins",
          lambda: set(fields) <= set(aaa_fields)
          and all(aaa_fields[k] == fields[k] for k in ("papersize", "geometry"))),
         ("a link's blue is the same in a book's PDF, a deck's PDF, and a presentation",

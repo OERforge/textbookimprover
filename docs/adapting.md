@@ -1,6 +1,6 @@
 # Revising and adapting a book
 
-A book made with TextbookImprover can go on changing after its first release: its author corrects it and releases a new version, and someone else adapts it for their own course, campus, or readers, and later takes in the original's next release. This page follows one small book through each of those steps, one command at a time, with what each command prints and what the outputs say afterward. The reference for each option is [A new version, or an adaptation](layout.md#a-new-version-or-an-adaptation); for `project.based_on`, it's [The book's rights](configuration.md#the-books-rights); and for packing, comparing, and merging, [Project archives](archives.md).
+A book made with TextbookImprover can go on changing after its first release: its author corrects it and releases a new version, and someone else adapts it for their own course, campus, or readers, and later takes in the original's next release. This page follows one small book through each of those steps, one command at a time, with what each command prints and what the outputs say afterward. The reference for each option is [A new version, or an adaptation](layout.md#a-new-version-or-an-adaptation); for `project.based_on`, it's [Describe the book](describing-the-book.md#copyright-license-and-publication-date); and for packing, comparing, and merging, [Project archives](archives.md).
 
 ## A book's name and its releases
 
@@ -295,7 +295,7 @@ project:
 
 Then `--new-adapter` proposes the adaptation as above, with the original's address in `based_on` and taken out of the book's own settings. Its message ends: "With no manifest, the original is described by the settings as they are now, and has no inputs digest: check it." Nothing is read from the sources' own properties, so what the settings don't say, the credit leaves out.
 
-You can also write `based_on` by hand, before or after the first run, with what you know of the original: an entry needs only its `title`, and takes the original's `version`, `authors`, `publisher`, `copyright`, `license`, `doi`, `url`, and `changes` ([The book's rights](configuration.md#the-books-rights)). A book adapted from several originals has an entry for each.
+You can also write `based_on` by hand, before or after the first run, with what you know of the original: an entry needs only its `title`, and takes the original's `version`, `authors`, `publisher`, `copyright`, `license`, `doi`, `url`, and `changes` ([Describe the book](describing-the-book.md#copyright-license-and-publication-date)). A book adapted from several originals has an entry for each.
 
 ### Licenses that limit adapting
 

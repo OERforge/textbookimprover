@@ -120,7 +120,7 @@ def project_yaml(source, collection, slug, outline, publisher=None,
         lines.append("  authors:")
         lines.extend(f"    - {yaml_string(a)}" for a in authors)
     # The book's outline between the pages a run writes from the settings
-    # (docs/configuration.md): a title page, its verso, and the Contents
+    # (docs/contents.md): a title page, its verso, and the Contents
     # after them, at the front, and the colophon at the end, saying how
     # much of the text added for accessibility a person has checked. The
     # verso and the colophon credit the book as its license asks, where

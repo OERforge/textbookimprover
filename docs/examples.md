@@ -62,7 +62,7 @@ Output check: 169 page(s), 83 finding(s):
 Written to output/reports/book/output-check.csv.
 ```
 
-The HTML is already written, one page per Word file, in `output/html/`. The 1,604 links OpenStax's files make to its own website now point at pages of this book. The 1,751 math repairs are equations given the characters they mean, such as the micro sign `µ` where the Greek `μ` was meant, math typed as text made an equation, and an en dash in text made a minus sign; `math-repaired.csv` lists each, in case one shouldn't have changed ([Math](configuration.md#math)). The 61 pages are the numbered sections, whose Word files are titled without the number. The output check's 83 findings are in `output-check.csv`, each with its page ([Checking](checking.md)); the 42 warnings are the Nu HTML checker's, which the run uses when it's installed ([Installation](installation.md#optional-the-full-validators)). Among these lines the run also says, once, how much larger the book's pictures are than the pages show them, and what `images.compress` and `images.downsample` would do about it.
+The HTML is already written, one page per Word file, in `output/html/`. The 1,604 links OpenStax's files make to its own website now point at pages of this book. The 1,751 math repairs are equations given the characters they mean, such as the micro sign `µ` where the Greek `μ` was meant, math typed as text made an equation, and an en dash in text made a minus sign; `math-repaired.csv` lists each, in case one shouldn't have changed ([Math repairs](math.md)). The 61 pages are the numbered sections, whose Word files are titled without the number. The output check's 83 findings are in `output-check.csv`, each with its page ([Checking](checking.md)); the 42 warnings are the Nu HTML checker's, which the run uses when it's installed ([Installation](installation.md#optional-the-full-validators)). Among these lines the run also says, once, how much larger the book's pictures are than the pages show them, and what `images.compress` and `images.downsample` would do about it.
 
 The run goes through to packaging, and says there what only you can supply, the book's identifier and title:
 
@@ -112,7 +112,7 @@ The order is in `output/reports/book/project-sample.yaml` under `contents` now, 
   - title: Chapter 2 Descriptive Statistics
 ```
 
-A page whose title says what it is gets a `type`: each chapter's Key Terms is a glossary and its References a bibliography, which an EPUB marks for a screen reader, and the preface's type makes it front matter ([Configuration](configuration.md#contents)).
+A page whose title says what it is gets a `type`: each chapter's Key Terms is a glossary and its References a bibliography, which an EPUB marks for a screen reader, and the preface's type makes it front matter ([Contents](contents.md#prefaces-glossaries-and-other-types-of-page)).
 
 Do this before the next step. `--toc` orders only the pages the contents don't place already, and the sample a first run writes places every page, by guessing. So once that sample is `project.yaml`, the PDF has nothing left to order, and `--toc` says so and changes nothing. (If that happens, delete `contents` from `project.yaml` and run it again.) Without a PDF, step 5 is the way to fix the order by hand.
 
@@ -148,7 +148,7 @@ EOF
 python3 $T/bin/convert.py
 ```
 
-In `defaults`, it applies to every target the book has: to the HTML in the cartridge now, and to an EPUB, a PDF, or Word files if you add them later, each in its own way of putting something on every page ([Header and footer](configuration.md#header-and-footer)). The address is left as text, not a link, as OpenStax's own PDFs print it: a link whose text is an address, on every page, is what some checkers report as a bare URL. A footer isn't read by the filters the way a page is, so it isn't checked or changed; write it as it should appear.
+In `defaults`, it applies to every target the book has: to the HTML in the cartridge now, and to an EPUB, a PDF, or Word files if you add them later, each in its own way of putting something on every page ([Header and footer](appearance.md#header-and-footer)). The address is left as text, not a link, as OpenStax's own PDFs print it: a link whose text is an address, on every page, is what some checkers report as a bare URL. A footer isn't read by the filters the way a page is, so it isn't checked or changed; write it as it should appear.
 
 ### 5. Without the PDF: the guessed order
 
@@ -337,7 +337,7 @@ project:
           title: "II Introduction to Programming"
 ```
 
-It's yours to edit. Because it names the book, this first run has no warning at packaging. DCIC's pages are built with a page's title and then its sections at the third level, which a checker reports as headings that skip a level; `heading_levels`, by default, lifts each page's sections to the second level, what's under them with them, and says how many headings it moved ([Configuration](configuration.md#headings-that-skip-a-level)). The four images the output check names are ones whose alt text on the site says nothing about them. The reports are worked through as in the first example.
+It's yours to edit. Because it names the book, this first run has no warning at packaging. DCIC's pages are built with a page's title and then its sections at the third level, which a checker reports as headings that skip a level; `heading_levels`, by default, lifts each page's sections to the second level, what's under them with them, and says how many headings it moved ([How the book looks](appearance.md#headings-that-skip-a-level)). The four images the output check names are ones whose alt text on the site says nothing about them. The reports are worked through as in the first example.
 
 ### 2. An EPUB
 
@@ -809,7 +809,7 @@ Adapted by Robert Szarka.
 Published by OERforge.
 ```
 
-The verso, on its back in the PDF, holds the copyright line and the license, the credit to the original ("Adapted from *Introduction to Sociology 3e*, by Tonja R. Conerly, Kathleen Holmes, and Asha Lal Tamang, published by OpenStax, © 2026 OpenStax, used under CC BY-NC-SA 4.0." and the `changes`), and the credit a reuser should give. Without a verso or a colophon in `contents`, the credit to the original is written nowhere but in the metadata, so place one. `generate: toc` is where the Contents goes; without it, the PDF's would follow the title page and the verso all the same. The colophon says how the copy was made, and with `review: true` how much of the text added to make the book accessible was drafted and how much a person has checked (step 5). [Configuration](configuration.md#contents) describes all four.
+The verso, on its back in the PDF, holds the copyright line and the license, the credit to the original ("Adapted from *Introduction to Sociology 3e*, by Tonja R. Conerly, Kathleen Holmes, and Asha Lal Tamang, published by OpenStax, © 2026 OpenStax, used under CC BY-NC-SA 4.0." and the `changes`), and the credit a reuser should give. Without a verso or a colophon in `contents`, the credit to the original is written nowhere but in the metadata, so place one. `generate: toc` is where the Contents goes; without it, the PDF's would follow the title page and the verso all the same. The colophon says how the copy was made, and with `review: true` how much of the text added to make the book accessible was drafted and how much a person has checked (step 5). [Contents](contents.md#pages-that-textbookimprover-writes) describes all four.
 
 A target with `part: slides` builds the decks: `source` writes each deck back as a remediated PowerPoint file, `html` as a page, and `pdf` as a PDF ([Slides](slides.md)).
 
@@ -953,7 +953,7 @@ soc3e-1.0.tiproj is a valid project archive of book-746f171e-0d6a-4ef2-b69d-3678
 
 The archive holds the settings, the sidecars, both parts' folders in `src/` (the book's pages with the two corrections, the decks as unpacked), the build's record, and, with `--with-outputs`, everything the build made, so a library or a reader can open the book without building it ([Project archives](archives.md)). It doesn't hold the slides' zip unless `--with-upstream` says to, since `src/slides/` is what builds; nor OpenStax's repository, which no option packs: `project.yaml`, which the archive holds, names its address and commit, and the archive's crate records them, so `fetch-project.py` can fetch it again. `--built-by` names who ran the build in the archive's description of it, its crate, which never takes a name from the computer's user name.
 
-The build ran at `--trust-latex yes`, a project folder's default, and a replication builds at `onlysafe` unless told otherwise, since an archive may be anyone's. Packing says nothing of it: all the LaTeX this book supplies is its formulas and its PDF's page, `pdf-layout.yaml`, every field of which is on the list `onlysafe` takes ([A page file below `--trust-latex yes`](configuration.md#a-page-file-below---trust-latex-yes)), so the build would be replicated as recorded at that level ([How far a book's LaTeX is trusted](layout.md#how-far-a-books-latex-is-trusted)).
+The build ran at `--trust-latex yes`, a project folder's default, and a replication builds at `onlysafe` unless told otherwise, since an archive may be anyone's. Packing says nothing of it: all the LaTeX this book supplies is its formulas and its PDF's page, `pdf-layout.yaml`, every field of which is on the list `onlysafe` takes ([Page settings allowed for a book that you don't trust](appearance.md#page-settings-allowed-for-a-book-that-you-dont-trust)), so the build would be replicated as recorded at that level ([How far a book's LaTeX is trusted](layout.md#how-far-a-books-latex-is-trusted)).
 
 Packing also wrote `ti-archive.yaml` at the project's top. From now on, a run whose inputs differ from what it records under this identifier and version stops (step 10).
 
@@ -1058,7 +1058,7 @@ The inputs that changed are the page, the sidecar's row, and the version. The pa
 
 A correction like this is a new version. A release of this book as someone's own would take an identifier of its own instead, and credit OpenStax's as this one does.
 
-**The PDF's links.** The default page colors a PDF's links blue, `#005AC8`, which it names `oerlink` ([The PDF's page](configuration.md#the-pdfs-page)). This book's `pdf-layout.yaml` was copied before the default did, and a copy keeps the values it was made with, so its links are black. A copy made since has the blue links already. To color an older copy's, add to it:
+**The PDF's links.** The default page colors a PDF's links blue, `#005AC8`, which it names `oerlink` ([The PDF's page](appearance.md#the-pdfs-page)). This book's `pdf-layout.yaml` was copied before the default did, and a copy keeps the values it was made with, so its links are black. A copy made since has the blue links already. To color an older copy's, add to it:
 
 ```yaml
 
@@ -1352,7 +1352,7 @@ The editor also wrote a foreword and the author a preface, each a page of its ow
   description: "An introduction to personal finance for undergraduates or high school students. Developed for FINC 250: Financial Literacy and Well Being at Shepherd University."
 ```
 
-In `conversion.yaml`, the decks' target becomes `format: source`, a copy of each deck with the sidecars' decisions written in and its design kept ([The copy](slides.md#the-copy)); `images.compress: print` holds every picture to at most 4 times the width it's shown at and a JPEG to quality 90, a level fit to print ([images](conversion-settings.md#images)), which these figures, at most 2.9 times, already meet, as the run says below; and the EPUB and PDF get a cover, a picture at the project's top ([A cover](configuration.md#a-cover)):
+In `conversion.yaml`, the decks' target becomes `format: source`, a copy of each deck with the sidecars' decisions written in and its design kept ([The copy](slides.md#the-copy)); `images.compress: print` holds every picture to at most 4 times the width it's shown at and a JPEG to quality 90, a level fit to print ([images](conversion-settings.md#images)), which these figures, at most 2.9 times, already meet, as the run says below; and the EPUB and PDF get a cover, a picture at the project's top ([A cover](appearance.md#a-cover)):
 
 ```yaml
 defaults:
@@ -1495,7 +1495,7 @@ Assets_and_Ambitions_Ch01,,1.3 Human capital and social capital,,Assets_and_Ambi
 
 Those names are fine as they are, so there's no `page-names.csv` ([Naming the pages](splitting.md#naming-the-pages)). A chapter's opening piece, its heading and what comes before its first section, keeps the source's name.
 
-**Groups, and the decks beside their chapters.** The contents, in the copy of the sample, puts the foreword and preface in a group of front matter; each chapter in a group of its own, its pieces in order and then its deck; and the glossary in a group of back matter. The run writes a title page, a verso, a table of contents, and a colophon ([Contents](configuration.md#contents)):
+**Groups, and the decks beside their chapters.** The contents, in the copy of the sample, puts the foreword and preface in a group of front matter; each chapter in a group of its own, its pieces in order and then its deck; and the glossary in a group of back matter. The run writes a title page, a verso, a table of contents, and a colophon ([Contents](contents.md#pages-that-textbookimprover-writes)):
 
 ```yaml
   contents:

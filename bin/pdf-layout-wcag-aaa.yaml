@@ -5,7 +5,7 @@
 # a book, copy it into the project's folder and name the copy in
 # conversion.yaml (defaults: pdf: metadata: pdf-layout-wcag-aaa.yaml); to
 # make it every book's page, copy it over bin/pdf-layout.yaml.
-# docs/configuration.md, "The PDF's page", says what each setting gives.
+# docs/appearance.md, "The PDF's page", explains each setting.
 
 # Lines of no more than 80 characters, on average: 12.5-point type in
 # OpenStax's margins holds about 77 to a full line in IBM Plex Serif,

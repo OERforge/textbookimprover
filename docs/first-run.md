@@ -94,7 +94,7 @@ In all three cases, TextbookImprover writes the order it worked out to `output/r
 
 You need `conversion.yaml` and `packaging.yaml` only if you want to change a default.
 
-Conversion and packaging both use the book's name and details from `project.yaml`. If you only convert or only package a book, you can instead put a `project:` block in `conversion.yaml` or `packaging.yaml`. If two of these files describe the book differently, `convert.py` stops. See [Where the book is named](configuration.md#where-the-book-is-named).
+Conversion and packaging both use the book's name and details from `project.yaml`. If you only convert or only package a book, you can instead put a `project:` block in `conversion.yaml` or `packaging.yaml`. If two of these files describe the book differently, `convert.py` stops. See [Where the book is named](configuration.md#name-the-book-in-another-file).
 
 ### Changing how conversion or packaging works
 
@@ -232,7 +232,7 @@ Each source file becomes one page, unless you have TextbookImprover cut it into 
 
 **To include a finished HTML page without converting it**, put the page in `src/book/_pt/`. TextbookImprover copies the page, and the files it links to, into `output/html/`, and includes the page in the EPUB and the cartridge like any other ([HTML sources](html.md)).
 
-**To use a different version of a page for one target**, add a file named `<page>.<target>.md` (or `.docx` or `.html`). For example, the `epub` target uses `preface.epub.md` in place of `preface.md` ([Editions](configuration.md#editions)).
+**To use a different version of a page for one target**, add a file named `<page>.<target>.md` (or `.docx` or `.html`). For example, the `epub` target uses `preface.epub.md` in place of `preface.md` ([Editions](contents.md#editions)).
 
 ### Page names
 

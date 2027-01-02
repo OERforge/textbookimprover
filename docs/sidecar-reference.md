@@ -261,7 +261,7 @@ The `Reason` column gives the reason. The setting `images.alt_max_chars` sets ho
 
 ### Tables in a variant file
 
-A variant file replaces a page for one target or one audience ([Editions](configuration.md#editions)). It uses its page's sidecars. For a table in the variant `ch03.instructors.docx`, TextbookImprover uses the first of these rows that exists:
+A variant file replaces a page for one target or one audience ([Editions](contents.md#editions)). It uses its page's sidecars. For a table in the variant `ch03.instructors.docx`, TextbookImprover uses the first of these rows that exists:
 
 1. the variant's name and the label: `ch03.instructors#Table 2.1`;
 2. the variant's name and the position: `ch03.instructors#table-2`;
@@ -425,7 +425,7 @@ A `source` target's copy gets the page's language if the file states none. If `l
 
 ## Math kept as it was
 
-`math-keep.csv` lists math that the [math repairs](configuration.md#math) shouldn't change, such as a micro sign that really means micro.
+`math-keep.csv` lists math that the [math repairs](math.md) shouldn't change, such as a micro sign that really means micro.
 
 ```csv
 Kind,Page,Before

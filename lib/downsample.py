@@ -409,7 +409,7 @@ def warning(measured, targets=()):
             f"{megabytes(weight)} in all. images.compress makes them smaller, at a level of "
             "print, screen, or small, and images.downsample scales an image down to a set "
             "number of times the width it's shown at "
-            "(docs/configuration.md#images-larger-than-theyre-shown).")
+            "(docs/images.md#make-images-smaller).")
 
 
 def _flat(im):

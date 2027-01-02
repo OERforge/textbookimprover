@@ -57,7 +57,7 @@ targets:
     format: markdown          # writes output/markdown/, the book as Markdown source
 ```
 
-A project is one folder: the settings at its top, the sources in `src/book/`, the sidecars (CSV files holding what you decided: alt text, table headers) in `sidecars/book/`, and everything a run writes in `output/`, each target in a folder of its own beside the packages, the reports, and the run's working files. [A project's folders](docs/layout.md) says what goes where, and how `util/move-to-src.py` moves a book kept in one folder, as versions before this one kept it. See [Configuration](docs/configuration.md) for targets, editions, and the book's structure, [Markdown sources](docs/markdown.md) for Markdown in and out, and [Terms these pages use](docs/glossary.md) for any word here that's new.
+A project is one folder: the settings at its top, the sources in `src/book/`, the sidecars (CSV files holding what you decided: alt text, table headers) in `sidecars/book/`, and everything a run writes in `output/`, each target in a folder of its own beside the packages, the reports, and the run's working files. [A project's folders](docs/layout.md) says what goes where, and how `util/move-to-src.py` moves a book kept in one folder, as versions before this one kept it. See [Configuration](docs/configuration.md) for the settings files and targets, [Contents and editions](docs/contents.md) for the book's structure, [Markdown sources](docs/markdown.md) for Markdown in and out, and [Terms these pages use](docs/glossary.md) for any word here that's new.
 
 ## Documentation
 
@@ -73,7 +73,13 @@ A project is one folder: the settings at its top, the sources in `src/book/`, th
 | [Worked examples](docs/examples.md) | Six real books from start to finish: an OpenStax book from its Word files to a course cartridge, a book website from a WARC to an EPUB and an HTML round trip, a LaTeX book from its repository to a tagged PDF, an OpenStax book from its CNXML repository, with its lecture slides, to a replicated and revised project archive, an OpenStax book with its exercises from OpenStax's exercise bank, and a Markdown book with its lecture decks, from its author's files to a released project archive. |
 | [Formats and packaging](docs/formats.md) | Every input, every way it can arrive, every output, how far each path is tested and what it loses, and how the output is packaged |
 | [How it works](docs/architecture.md) | The pieces, what conversion does to a page, running the filter alone |
-| [Configuration](docs/configuration.md) | How the configuration files fit together, precedence, contents, migration from v0.1 |
+| [Configuration](docs/configuration.md) | The three settings files, targets, samples, and which value TextbookImprover uses when a setting appears in more than one place |
+| [Describe the book](docs/describing-the-book.md) | The book's title, people, ISBNs, license, credits, and the other facts that go in every output |
+| [Contents and editions](docs/contents.md) | The table of contents, numbering, generated pages such as a title page and a colophon, pages for instructors, and editions |
+| [How the book looks](docs/appearance.md) | Header and footer, cover, the PDF's page and fonts, templates and stylesheets, and headings |
+| [Images](docs/images.md) | Spacer images, the length of alt text, and making image files smaller |
+| [Math repairs](docs/math.md) | What TextbookImprover corrects in equations and in math typed as text, and how to undo a correction |
+| [Private information in files](docs/file-metadata.md) | What TextbookImprover removes from images, videos, and documents, such as a photograph's location, and how to clean your own files |
 | [Project settings](docs/project-settings.md) | Reference, generated from the schema |
 | [Conversion settings](docs/conversion-settings.md) | Reference, generated from the schema |
 | [Packaging settings](docs/packaging-settings.md) | Reference, generated from the schema |
