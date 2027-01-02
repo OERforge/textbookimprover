@@ -518,7 +518,7 @@ What the output check found wrong with what this run wrote, its pages and any EP
 
 **`reports.media_unresolved`**—`path`; default `media-unresolved.csv`
 
-Media that could not be identified. EMF and WMF are the usual cause and have to go back to the author.
+The report of each image that stopped the run: one that isn't on disk, one in a format TextbookImprover can't identify, or an EMF or WMF picture that one of the targets can't show.
 
 **`reports.spacer_images`**—`path`; default `spacer-images.csv`
 

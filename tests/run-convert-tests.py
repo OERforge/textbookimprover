@@ -18744,6 +18744,125 @@ def case_missing_picture(work):
     ]
 
 
+def case_metafiles(work):
+    """An EMF or WMF picture, which Word shows and a browser, an EPUB
+    reader, and LaTeX don't. The run stops if one of its targets can't show
+    the picture, whatever the source's format, and goes on if each can.
+    Before, a Word source's stopped the run whatever the targets were, and
+    any other source's went into the page with no warning."""
+    emf = (b"\x01\x00\x00\x00" + (108).to_bytes(4, "little") + bytes(32) + b" EMF"
+           + bytes(64))
+    wmf = b"\x01\x00\x09\x00\x00\x03" + bytes(40)
+
+    def project(name, files, formats, pictures=("v.emf",)):
+        """The run of a project of these pages, each a file's text or bytes,
+        and these targets, each named for its format."""
+        base = os.path.join(work, name)
+        os.makedirs(base)
+        for page, text in files.items():
+            with open(place(base, page), "wb") as fh:
+                fh.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+        for picture in pictures:
+            with open(place(base, picture), "wb") as fh:
+                fh.write(wmf if picture.endswith(".wmf") else emf)
+        with open(place(base, "project.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("project:\n  title: Metafiles\n  identifier: org.example.metafiles\n")
+        with open(place(base, "conversion.yaml"), "w", encoding="utf-8") as fh:
+            fh.write("targets:\n" + "".join(f"  {one}:\n    format: {one}\n" for one in formats))
+        done = started(["python3", os.path.join(BIN, "convert.py"), "--no-sandbox", "--quick"],
+                       cwd=base, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        report = read(base, "media-unresolved.csv") \
+            if exists(base, "media-unresolved.csv") else ""
+        return done, report, base
+
+    def media(path):
+        with zipfile.ZipFile(path) as z:
+            return {name: z.read(name) for name in z.namelist() if "/media/" in name}
+
+    # A Word file that Pandoc made with a PNG, which is then an EMF, and is
+    # declared as one or as nothing known.
+    os.makedirs(work)
+    solid_png(os.path.join(work, "p.png"))
+    with open(os.path.join(work, "w.md"), "w", encoding="utf-8") as fh:
+        fh.write("# W\n\n![A plot](p.png)\n")
+    subprocess.run(["pandoc", "w.md", "-o", "w.docx"], cwd=work, check=True)
+
+    def word(declared):
+        made = io.BytesIO()
+        with zipfile.ZipFile(os.path.join(work, "w.docx")) as old, \
+                zipfile.ZipFile(made, "w") as new:
+            for name in old.namelist():
+                data = old.read(name)
+                if "/media/" in name:
+                    name, data = name.replace(".png", ".emf"), emf
+                elif name.endswith((".rels", "Types].xml")):
+                    data = data.replace(b'.png"', b'.emf"').replace(
+                        b'Extension="png"', b'Extension="emf"').replace(b"image/png", declared)
+                new.writestr(name, data)
+        return made.getvalue()
+
+    both = ("v.emf", "w.wmf")
+    page = "# A\n\n![A plot](v.emf)\n\n![A chart](w.wmf)\n"
+    html = ('<!DOCTYPE html>\n<html lang="en"><head><title>A</title></head><body><h1>A</h1>'
+            '<p><img src="v.emf" alt="A plot"></p></body></html>\n')
+    shown = project("markdown-web", {"a.md": page}, ("html", "epub3", "docx"), both)
+    others = [project("html-web", {"a.html": html}, ("html",)),
+              project("asciidoc-web", {"a.adoc": "= A\n\nimage::v.emf[A plot]\n"}, ("html",)),
+              project("latex-target", {"a.md": "# A\n\n![A plot](v.emf)\n"}, ("latex",))]
+    kept = project("markdown-word", {"a.md": page}, ("docx", "source"), both)
+    word_web = [project(f"word-web-{i}", {"a.docx": word(declared)}, ("html", "docx"), ())
+                for i, declared in enumerate((b"image/x-emf", b"application/octet-stream"))]
+    word_word = [project(f"word-word-{i}", {"a.docx": word(declared)}, ("docx", "source"), ())
+                 for i, declared in enumerate((b"image/x-emf", b"application/octet-stream"))]
+    spared = project("own-page", {"a.docx": word(b"image/x-emf"),
+                                  "a.html.md": "# A\n\nNo picture.\n"}, ("html", "docx"), ())
+    own = project("own-picture", {"a.md": "# A\n", "a.html.docx": word(b"image/x-emf")},
+                  ("html", "docx"), ())
+    misnamed = project("misnamed", {"a.md": "# A\n\n![A plot](plot.bin)\n"}, ("html",),
+                       ("plot.bin",))
+
+    def fail(message):
+        raise AssertionError(message)
+
+    def stopped(run, row):
+        done, report, base = run
+        return (done.returncode == 1 and row in report and "Nothing was converted." in done.stderr
+                and not exists(base, "html", "a.html")
+                or fail(f"{base}: {done.returncode} {report!r} {done.stderr[-500:]}"))
+
+    def went_on(run):
+        done, report, base = run
+        return (done.returncode == 0 and report == ""
+                or fail(f"{base}: {done.returncode} {report!r} {done.stderr[-500:]}"))
+
+    return [
+        ("Markdown: the run stops, and the report names each picture, its format, and the "
+         "targets that can't show it",
+         lambda: stopped(shown, "v.emf,a.json,EMF,the targets html and epub3 can't show it")
+         and stopped(shown, "w.wmf,a.json,WMF,the targets html and epub3 can't show it")),
+        ("HTML and AsciiDoc sources, and a latex target, stop too",
+         lambda: stopped(others[0], "v.emf,a.json,EMF,the html target can't show it")
+         and stopped(others[1], "v.emf,a.json,EMF,the html target can't show it")
+         and stopped(others[2], "v.emf,a.json,EMF,the latex target can't show it")),
+        ("Markdown to Word and a copy: the run goes on, and the Word file holds both pictures",
+         lambda: went_on(kept) and sorted(media(os.path.join(
+             kept[2], "output", "docx", "a.docx")).values()) == sorted([emf, wmf])),
+        ("a Word source stops the run for a page, however it declares the picture",
+         lambda: all(stopped(run, ".emf,a.json,EMF,the html target can't show it")
+                     for run in word_web)),
+        ("and goes on for Word and a copy, each holding the picture",
+         lambda: all(went_on(run) and list(media(os.path.join(
+             run[2], "output", target, "a.docx")).values()) == [emf]
+             for run in word_word for target in ("docx", "source"))),
+        ("a target with a page of its own, without the picture, doesn't stop the run",
+         lambda: went_on(spared)),
+        ("one whose own page has the picture does",
+         lambda: stopped(own, ",a.json,EMF,the html target can't show it")),
+        ("a picture is known by its first bytes, whatever its name",
+         lambda: stopped(misnamed, "plot.bin,a.json,EMF,the html target can't show it")),
+    ]
+
+
 def case_picture_in_page(work):
     """A picture of 90 KB held in a page's own markup (a data: address), with
     no alt text. A report's row names a picture by its address, here as long
@@ -23166,6 +23285,7 @@ CASES = [
     ("highlighted code's colors in a page, an EPUB, and a Word file", case_highlighting),
     ("a report's and a sidecar's cells a spreadsheet would take for formulas", case_formula_cells),
     ("a picture that isn't there, and then is", case_missing_picture),
+    ("an EMF or WMF picture, for targets that can show it and that can't", case_metafiles),
     ("a large picture in a page's own markup", case_picture_in_page),
     ("alt text that says nothing, in a book", case_alt_text),
     ("alt text that is a credit, or another image's, in a book", case_alt_shared),

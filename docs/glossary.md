@@ -48,7 +48,7 @@ These pages lean on a small vocabulary of TextbookImprover's own, on the names o
 
 **The census**, or the table census. The reading of a table's shape that the pre-pass and `util/table-census.py` share (`lib/tablecensus.py`): what kind of table each one is, and the guess at which of its cells are headers ([Utilities](utilities.md)).
 
-**The gate.** The point early in a run where it stops, before writing any page, if an image a page shows isn't on disk or can't be identified. It writes `media-unresolved.csv` naming each one.
+**The gate.** The point early in a run where it stops, before writing any page, if an image a page shows isn't on disk, can't be identified, or is in a format that one of the targets can't show. It writes `media-unresolved.csv` naming each one.
 
 **Report.** A CSV file a run writes in `output/reports/<part>/`, naming what still needs a person: images with no alt text, tables with no description, links to shorten. Reports are written again by every run that reads the part, which a run does when one of the part's targets is to be built, and most exist only while there's something in them ([Reports](sidecars.md#reports)).
 

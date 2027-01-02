@@ -95,6 +95,20 @@ local function sniff(data)
   return nil
 end
 
+-- The extension of an EMF or WMF picture, by its first bytes, as
+-- lib/filekinds.py tells one, or nil. Word shows both formats and a browser
+-- shows neither, so convert.py stops the run where a target can't show the
+-- picture (unshown_metafiles).
+local function metafile(data)
+  if not data then return nil end
+  if data:sub(1, 4) == '\1\0\0\0' and data:sub(41, 44) == ' EMF' then return '.emf' end
+  local first = data:sub(1, 4)
+  if first == '\215\205\198\154' or first == '\1\0\9\0' or first == '\2\0\9\0' then
+    return '.wmf'
+  end
+  return nil
+end
+
 local function has_extension(path, ext)
   return path:lower():sub(-#ext) == ext
 end
@@ -104,7 +118,7 @@ function Pandoc(doc)
 
   for _, item in ipairs(pandoc.mediabag.list()) do
     local mime, data = pandoc.mediabag.lookup(item.path)
-    local ext = ext_for_mime[mime] or sniff(data)
+    local ext = metafile(data) or ext_for_mime[mime] or sniff(data)
 
     if not ext then
       unresolved = unresolved + 1

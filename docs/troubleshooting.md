@@ -66,10 +66,10 @@ The `.docx` file is damaged or incomplete. Copy or download the file again. If W
 
 ### "media reference(s) could not be resolved"
 
-A page shows an image that isn't on disk, or that's in a format a browser can't display. `convert.py` lists each image in `output/reports/book/media-unresolved.csv`, and doesn't write any HTML pages.
+A page shows an image that isn't on disk, or that's in a format that one of your targets can't show. `convert.py` lists each image in `output/reports/book/media-unresolved.csv`, and doesn't convert anything.
 
 - **If the image isn't on disk**, put the file where the source looks for it, or correct its name in the source.
-- **If the image is an EMF or WMF file inside a Word document**, convert it to another format, such as PNG. Word uses these two formats for some equations, charts, and diagrams. To convert one, right-click the image, choose Save as Picture, save it as a PNG, and put the PNG in the document in place of the original. (TextbookImprover checks for these two formats only inside Word documents. If another kind of source uses an EMF or WMF file, TextbookImprover doesn't warn you, and the image won't appear in a browser.)
+- **If the image is an EMF or WMF file**, convert it to another format, such as PNG, and use the PNG in its place. Word uses these two formats for some equations, charts, and diagrams, but browsers, EPUB readers, and LaTeX can't show them. To convert an image that's inside a Word document, right-click the image in Word, choose Save as Picture, save it as a PNG, and put the PNG in the document in place of the original. `convert.py` doesn't stop for these images if every target is a Word file, a PowerPoint file, or a `source` target's copy. In a PowerPoint deck that is itself a source, `convert.py` prints a warning instead of stopping.
 
 ### "name(s) in the sources don't name their files as every reader would"
 
@@ -135,7 +135,7 @@ A settings file gives the same setting on two lines. The message names the setti
 
 Compare the first column of your row in the sidecar with the first column of the report. The two must match exactly, because TextbookImprover uses that column to find the image or table:
 
-- **For alt text** (`image-alt.csv`), the first column is the image's path without its extension.
+- **For alt text** (`image-alt.csv`), the first column is the image's path, such as `chapter-3/media/image1.png`. TextbookImprover also accepts the path with a different extension or with none, unless another image in the same folder has the same name.
 - **For a table's description** (`table-captions.csv`), the first column is the table's label, such as `Table 2.1`. If the table has no label, the first column is the table's position on the page, such as `chapter-3#table-2`.
 
 ### A position such as `chapter-3#table-2` names a different table than you expect

@@ -6730,8 +6730,56 @@ def check_remote(remote):
         "them as they are for this run. Nothing was converted.")
 
 
+# The target formats that can show an EMF or WMF picture, or that only copy
+# the source. Word and PowerPoint read both formats. A browser, an EPUB
+# reader, and LaTeX don't, and a Markdown or AsciiDoc file is for those.
+SHOWS_METAFILES = ("docx", "pptx", "source")
+METAFILES = {"emf": "EMF", "wmf": "WMF"}
+
+
+def unshown_metafiles(base, stems, targets, readings, references):
+    """(problems, rows) for the media gate: each EMF or WMF picture on a page
+    that one of targets can't show. Each picture is known by its first
+    bytes, whatever its name.
+
+    readings: a function that gives, for a target, {stem: the intermediate}
+    of the files that replace a page for that target alone (read_variants).
+    references: {an intermediate: the pictures it names}, where the gate has
+    read them.
+
+    A PowerPoint deck isn't checked here: its reader has already printed a
+    warning that names each such picture's deck and slide."""
+    problems, rows = [], []
+    if PPTX_RUN:
+        return problems, rows
+    kinds, unable = {}, {}
+    for target in targets:
+        if target.format in SHOWS_METAFILES:
+            continue
+        pages = {stem: P(base).raw(stem) for stem in stems if stem not in target.variants}
+        pages.update(readings(target))
+        for stem, intermediate in pages.items():
+            if intermediate not in references:
+                references[intermediate] = media_references(intermediate)
+            for ref in references[intermediate]:
+                path = P(base).referenced(unquote(ref))
+                if path not in kinds:
+                    kinds[path] = METAFILES.get(filekinds.sniff(filekinds.read_head(path))) \
+                        if os.path.isfile(path) else None
+                if kinds[path]:
+                    names = unable.setdefault((stem, ref, kinds[path]), [])
+                    names.append(target.name)
+    for (stem, ref, kind), names in sorted(unable.items()):
+        which = (f"the {names[0]} target" if len(names) == 1 else
+                 "the targets " + ", ".join(names[:-1]) + " and " + names[-1])
+        problems.append(f"UNRESOLVED: {stem}.json shows {ref}, a picture in {kind} format, "
+                        f"which {which} can't show.")
+        rows.append(f"{ref},{stem}.json,{kind},{which.replace(',', ';')} can't show it")
+    return problems, rows
+
+
 def media_gate(base, stems, media_rows, report_path, namings=((True, False),),
-               given_back=False):
+               given_back=False, targets=(), readings=lambda target: {}):
     """A dead image link is invisible in the generated HTML -- Pandoc
     emits an <embed> rather than an <img> for an extension it does not
     recognize. Stopping here is deliberate: broken output that looks fine
@@ -6741,8 +6789,10 @@ def media_gate(base, stems, media_rows, report_path, namings=((True, False),),
     renaming happened after extraction and the two could drift apart. They
     cannot now, so what is left is a check. It is kept because the failure
     it guards against is silent, and because the media filter still
-    cannot identify every format Word stores: EMF and WMF have no
-    browser-renderable equivalent and have to go back to the author.
+    cannot identify every format Word stores.
+
+    An EMF or WMF picture stops the run if a target can't show it
+    (unshown_metafiles).
 
     namings: (safe, lower) for each way the run's targets name the files
     they copy (names.output_path).
@@ -6751,8 +6801,11 @@ def media_gate(base, stems, media_rows, report_path, namings=((True, False),),
     unpacked from one). What the EPUB hasn't got it hasn't got in the copy
     either, and nobody but its publisher can put it there, so that's said,
     and the run goes on.
+
+    targets, readings: the targets this run builds, and what reads the files
+    that replace a page for one target (unshown_metafiles).
     """
-    problems, rows = [], []
+    problems, rows, references = [], [], {}
     # Two files a target would copy to one name: "a b.png" and "a-b.png"
     # are both written as a-b.png by an HTML target, Fig.png and fig.png
     # as fig.png with media.lowercase, and the second copy would replace
@@ -6764,7 +6817,7 @@ def media_gate(base, stems, media_rows, report_path, namings=((True, False),),
     written = {naming: {} for naming in namings if any(naming)}
     for stem in stems:
         intermediate = P(base).raw(stem)
-        images = media_references(intermediate)
+        images = references[intermediate] = media_references(intermediate)
         # The files a page links to are copied with it, so they're named
         # alike; their being there isn't checked (linked_files).
         for ref in images + [r for r in linked_files(intermediate) if r not in images]:
@@ -6813,6 +6866,9 @@ def media_gate(base, stems, media_rows, report_path, namings=((True, False),),
                     rows.append(row)
                     problems.append(f"UNRESOLVED: {row.split(',')[0]} could "
                                     "not be identified.")
+    for found, collected in zip(unshown_metafiles(base, stems, targets, readings, references),
+                                (problems, rows)):
+        collected.extend(found)
     if not problems:
         # Nor does an earlier run's report of what's been put right since stay.
         if os.path.exists(report_path):
@@ -6842,13 +6898,13 @@ def media_gate(base, stems, media_rows, report_path, namings=((True, False),),
         return
     if re.search(r"metafile|EMF|WMF", "\n".join(rows), re.I):
         say("")
-        say("EMF/WMF are Word's vector formats, used for equations, SmartArt")
-        say("and pasted Office charts. No browser renders them, so they have")
-        say("to be replaced. In Word: right-click the image, Save as Picture,")
-        say("choose PNG, then re-insert. Or convert in place:")
+        say("EMF and WMF are picture formats that Word uses for some equations,")
+        say("charts, and diagrams. A browser, an EPUB reader, and LaTeX can't show")
+        say("them. Replace each picture with a PNG. In Word, right-click the picture,")
+        say("choose Save as Picture, save it as a PNG, and insert the PNG in its")
+        say("place. LibreOffice can convert a picture that has a file of its own:")
         say("  libreoffice --headless --convert-to png --outdir DIR FILE")
-        say("and rename the result to the name the document expects.")
-    die("No HTML was generated.")
+    die("Nothing was converted.")
 
 
 # --------------------------------------------------------------------------
@@ -12955,7 +13011,9 @@ def main():
                      bool(t["media.lowercase"]) and t.format in LOWERCASED)
                     for t in targets},
                    given_back=all(t.format == "source" for t in targets)
-                   and epub_upstream(base) is not None)
+                   and epub_upstream(base) is not None,
+                   targets=targets,
+                   readings=lambda target: read_variants(base, target, work, env))
 
         # Past the gate, this run will finish and the reports at the end
         # will be written with whatever is outstanding. Clear them now so
