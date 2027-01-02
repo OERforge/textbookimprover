@@ -7990,7 +7990,7 @@ def aaa_checks(aaa_path, aaa_said, latin_path, latin_said, lacking_path, lacking
                             r"but the text's full lines hold about (8[1-9]) characters, more "
                             r"than the 80 the criterion allows: at 13\.5 points \(fontsize: "
                             r"13\.5pt in the pdf\.metadata file\) they'd hold no more than 80 "
-                            r"\(docs/configuration\.md, \"WCAG 1\.4\.8 \(AAA\)\"\)\.",
+                            r"\(docs/appearance\.md, \"A PDF that meets WCAG 1\.4\.8 \(AAA\)\"\)\.",
                             latin_said))),
         ("where TeX lacks a file of Plex's and the page falls back to Latin Modern, the run's "
          "warning of the fallback says the PDF no longer meets WCAG 1.4.8, and the size that "
