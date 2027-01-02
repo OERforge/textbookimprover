@@ -2,8 +2,8 @@
 A Calibre plug-in that remediates an EPUB with TextbookImprover: the book's
 EPUB is given to TextbookImprover's bin/remediate-epub.py, a person answers
 what only a person can (what a picture shows, which cells head a table), and
-the remediated EPUB goes back into the library, the one it was made from
-kept beside it.
+the remediated EPUB replaces the book's EPUB in the library, where Calibre
+keeps the old one as the book's ORIGINAL_EPUB.
 
 TextbookImprover isn't inside this plug-in, which can't do without it: it's
 installed apart (docs/installation.md), on Windows in WSL. docs/calibre.md
@@ -38,7 +38,7 @@ class TextbookImproverPlugin(InterfaceActionBase):
                    "TextbookImprover itself, installed apart.")
     supported_platforms = ["windows", "osx", "linux"]
     author = "Robert Szarka"
-    version = (0, 1, 2)
+    version = (0, 1, 3)
     minimum_calibre_version = (6, 0, 0)
     actual_plugin = "calibre_plugins.textbookimprover.action:RemediateAction"
 

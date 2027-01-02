@@ -145,6 +145,28 @@ def summary(said):
     return " ".join(sentences)
 
 
+def replacing(has_epub, has_original, keep):
+    """What Replace the EPUB does to the book in the library, for a person to
+    read before choosing it: has_epub and has_original are whether the book
+    has an EPUB and an ORIGINAL_EPUB there now, and keep is whether the
+    plug-in saves the first as the second."""
+    said = ["Nothing in your library has changed yet."]
+    if not has_epub:
+        said.append("If you choose Replace the EPUB, the plug-in adds the remediated EPUB to this "
+                    "book, which has no EPUB in the library now.")
+        return " ".join(said)
+    said.append("If you choose Replace the EPUB, the remediated EPUB replaces this book's EPUB.")
+    if not keep:
+        said.append("The old EPUB isn't kept in the library, because that's turned off in the "
+                    "plug-in's settings.")
+    elif has_original:
+        said.append("The old EPUB isn't kept in the library, because this book already has an "
+                    "ORIGINAL_EPUB, which doesn't change.")
+    else:
+        said.append("Calibre keeps the old EPUB in the same book, as the format ORIGINAL_EPUB.")
+    return " ".join(said)
+
+
 def report(title, said, lines):
     """All of it, as plain text: what changed, what the check finds still,
     and what TextbookImprover's programs said."""

@@ -50,7 +50,7 @@ class Done(QDialog):
         self.buttons = {}
         for name, label, does in (
                 (DECIDE, "&Decide what's left…", lambda: self.choose(DECIDE)),
-                (PUT, "&Put it in the library", lambda: self.choose(PUT)),
+                (PUT, "&Replace the EPUB", lambda: self.choose(PUT)),
                 (LEAVE, "&Leave the library as it is", lambda: self.choose(LEAVE)),
                 ("view", "&View what changed", self.view)):
             if name != DECIDE or to_decide:

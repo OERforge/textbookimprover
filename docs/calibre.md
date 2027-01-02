@@ -1,12 +1,12 @@
 # Remediating an EPUB from Calibre
 
-The Calibre plug-in puts TextbookImprover behind a button in [Calibre](https://calibre-ebook.com/)'s library. It takes a book's EPUB, has TextbookImprover write in what a screen reader or a reading system needs and the book already says, asks you what only a person can answer (what a picture shows, which cells of a table are its headers), and puts the remediated EPUB in the library, with the one it was made from beside it.
+The Calibre plug-in puts TextbookImprover behind a button in [Calibre](https://calibre-ebook.com/)'s library. It takes a book's EPUB, has TextbookImprover write in what a screen reader or a reading system needs and the book already says, asks you what only a person can answer (what a picture shows, which cells of a table are its headers), and, when you choose **Replace the EPUB**, replaces the book's EPUB in the library with the remediated one. Calibre keeps the old EPUB in the same book ([What happens to the original EPUB](#what-happens-to-the-original-epub)).
 
 The plug-in holds none of TextbookImprover, which has to be [installed](installation.md) on the same computer: on Windows in WSL, and elsewhere as it is.
 
 ## What you get
 
-**A copy of the publisher's EPUB**, unless you ask for the other. The book is the publisher's own, with its styles, fonts, page numbers, and narration, and every page nobody decided anything about is the same to the byte. What's written into the pages is what you decide, and three things the book says somewhere else already: each page's language, a title for a page that has none, and the book's title as the cover's description. The package document gets the accessibility metadata that stores and libraries show, made from a count of what's in the book, where the publisher gives none. It never says that the book meets a standard, since nobody has evaluated that. [The publisher's EPUB, remediated](epub-input.md#the-publishers-epub-remediated) has the details.
+**The publisher's EPUB with corrections written into it**, unless you ask for the other kind. The book is the publisher's own, with its styles, fonts, page numbers, and narration, and every page nobody decided anything about is the same to the byte. What's written into the pages is what you decide, and three things the book says somewhere else already: each page's language, a title for a page that has none, and the book's title as the cover's description. The package document gets the accessibility metadata that stores and libraries show, made from a count of what's in the book, where the publisher gives none. It never says that the book meets a standard, since nobody has evaluated that. [The publisher's EPUB, remediated](epub-input.md#the-publishers-epub-remediated) has the details.
 
 **The book rebuilt**, if you choose that: its text, pictures, formulas, and notes in TextbookImprover's own markup and styles, as [the EPUB it makes of any book](epub.md). The publisher's styles, fonts, and narration are left behind. It's for a book whose own markup is past mending.
 
@@ -35,9 +35,9 @@ The plug-in needs Calibre 6.0 or later. It has been used on Windows 11 with Cali
 - **TextbookImprover's folder**: the one that holds its `bin` and `lib`, named as Linux names it (`~/tools/textbookimprover`). Left empty, it's `$T`.
 - **Books' projects**: where each book's project is kept, `~/epub-projects` unless you say otherwise ([below](#where-the-work-is-kept)).
 - **Your name or initials**: kept beside each answer you give, with the day, in the `Reviewed` column of the book's [sidecars](sidecars.md).
-- **Give back**: the copy, or the book rebuilt, when you press the button itself. The menu beside it has both.
-- **Keep the EPUB as it was**: as the book's `ORIGINAL_EPUB`, where Calibre keeps an original of its own. One that's there already is left alone.
-- **Take scripts and other active content out**: what `convert.py --active-content strip` does. A book you don't know the source of is better without them; a quiz that needs one stops working.
+- **Kind of remediation**: which of [the two kinds of EPUB](#what-you-get) the **Remediate EPUB** button makes. The menu beside the button has both.
+- **When replacing an EPUB, keep the old one in the same book**: on by default. [What happens to the original EPUB](#what-happens-to-the-original-epub) describes what Calibre does with the old EPUB.
+- **Take scripts and other active content out**: off by default, so a quiz or an animation that needs a script still works. An EPUB that TextbookImprover remediates with this setting off holds the scripts that the publisher put in it, and no others. Turn the setting on for a book whose source you don't know. TextbookImprover then does what `convert.py --active-content strip` does, and anything in the book that needs a script stops working.
 - **Take private details out of pictures**: on, as in every format TextbookImprover writes. What a picture's, a video's, or a sound's file says of where and when it was made, by whom, and with what is taken out; the rights, the credit, and what's seen or heard stay ([Private information in files](file-metadata.md)). Turned off, each file stays as the publisher made it.
 - **Convert in TextbookImprover's sandbox**: on, unless this computer can't have one. Turn it off only for books you trust ([The sandbox](layout.md#the-sandbox)).
 
@@ -50,8 +50,8 @@ The button is the last on Calibre's toolbar. In a window too narrow for all of t
 When a job is done, a window says what changed, what a check found in the book before and finds now, and how much is left for you to decide. It opens in front of Calibre, or waits for you to come back to it if you're in another program. Nothing in the library has changed yet:
 
 - **Decide what's left…** opens a window with the book's pictures, tables, and links that need a person. When you're done, the book is remediated again with your answers.
-- **Put it in the library** puts the remediated EPUB there in place of the one you have.
-- **Leave the library as it is** does that, and so does closing the window. What you've answered is kept all the same.
+- **Replace the EPUB** replaces the book's EPUB in the library with the remediated one. The window states whether Calibre will keep the old EPUB.
+- **Leave the library as it is** changes nothing in the library, and neither does closing the window. TextbookImprover keeps your answers either way.
 - **View what changed** lists every file changed, every statement written in the metadata, and what the check found.
 
 In the window, choose an entry in the list and answer beside it. **Ctrl+Enter** goes to the next one with no answer. You don't have to do them all: what you leave is left as it is in the book, and asked about the next time.
@@ -62,13 +62,33 @@ In the window, choose an entry in the list and answer beside it. **Ctrl+Enter** 
 
 Remediate the same book again whenever you like: with the remediated EPUB in the library, the plug-in goes on from the original it was made from, with every answer you've given. That's also how to turn a copy into the book rebuilt, or the other way around. An EPUB you've changed since, in Calibre's editor or with **Polish books**, is a new one to the plug-in, and gets a project of its own: what you decided before is in the file already.
 
+### What happens to the original EPUB
+
+The remediated EPUB goes into the same book in Calibre, not into a new one. The first time you choose **Replace the EPUB** for a book:
+
+- The remediated EPUB becomes the book's `EPUB` format. Calibre opens that format when you read the book.
+- Calibre keeps the old EPUB as the book's `ORIGINAL_EPUB` format, and lists both under **Formats** in the book's details.
+
+The next time, the plug-in replaces the `EPUB` format again and doesn't change `ORIGINAL_EPUB`. If a book has an `ORIGINAL_EPUB` before you first remediate it, because you used **Polish books**, for example, the library doesn't keep the EPUB that the plug-in replaces. The publisher's EPUB, as you first gave it to the plug-in, is also in [the book's project folder](#where-the-work-is-kept).
+
+To go back to the old EPUB, right-click `ORIGINAL_EPUB` in the book's details and choose **Restore the ORIGINAL_EPUB format**. Calibre then deletes the remediated EPUB.
+
+**While a book has an `ORIGINAL_EPUB`, two of Calibre's tools read that format and not the remediated EPUB** (Calibre 9.21):
+
+- **Convert books** makes the new format, AZW3 for a Kindle, for example, from `ORIGINAL_EPUB`. The result has none of the corrections. Calibre does the same when you send the book to a device that doesn't take EPUB, because it converts the book first.
+- **Polish books** polishes `ORIGINAL_EPUB` and replaces the remediated EPUB with the result. Calibre asks you to confirm this first, unless you've turned that question off.
+
+To convert or polish the remediated EPUB, first delete the book's `ORIGINAL_EPUB` format: right-click it in the book's details, or press **E** to edit the book's metadata and remove the format there. Before you delete it, save it to disk if you want to keep a copy outside the book's project folder.
+
 ### By keyboard, and with a screen reader
 
 Everything the plug-in does can be done without a mouse. Tab never reaches Calibre's toolbar, so the button has a key, **Alt+Shift+R**, which **Shortcuts** in Calibre's preferences changes. The settings are there too, without the toolbar: **Ctrl+P** opens the preferences, and under **Plugins**, **TextbookImprover** is one of the user interface actions, with **Customize plugin** below the list.
 
 The window that says a book is done takes the focus when it opens, on its words, so that a screen reader reads them, and Tab goes from there to its buttons. In the window that asks what's left, Tab goes from the list to what's asked of the entry chosen, and **Ctrl+Enter** to the next that has no answer. Each thing to fill in is described by what's asked and where it is in the book.
 
-This has been worked by keyboard alone in Calibre 6.0, 7.0, and 9.21 on Linux. What each control tells a screen reader has been read by a program, and **not yet heard from a screen reader**; if something isn't read, or is read badly, [say so](https://github.com/OERforge/textbookimprover/issues).
+Calibre's **Jobs** button, at the bottom right of its window, counts the jobs that are running. Calibre doesn't make a screen reader announce a change in that count, and Tab doesn't reach the button. Press **Alt+Shift+J** to open the list of jobs. When the plug-in starts on a book, Calibre shows a notification, unless you've turned off its notifications.
+
+NVDA reads the plug-in's settings, the notification that a book has been started, and the window that says a book is done (on Windows 11, Rob, 2027-01-01). **The window that asks what's left hasn't been tried with a screen reader**, only with a program that reads what each control gives one. All the windows have been worked by keyboard alone in Calibre 6.0, 7.0, and 9.21 on Linux. If a screen reader doesn't read something, or reads it badly, [report it](https://github.com/OERforge/textbookimprover/issues).
 
 ## Where the work is kept
 

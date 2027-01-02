@@ -1644,6 +1644,23 @@ def case_plugin(work):
                         if re.search(r"gui\.proceed_question\(", text)]
            and re.search(r'action_spec = \((?:[^()]|\n)*"Alt\+Shift\+R"\)', code["action.py"])
            or fail(repr(sorted(code))))
+    first, second, off, none = (book.replacing(*has) for has in (
+        (True, False, True), (True, True, True), (True, False, False), (False, False, True)))
+    yield ("the window of a finished book says, before anyone chooses, that the library hasn't "
+           "changed, that the EPUB there is replaced, and whether the library keeps the old one",
+           lambda: all(said.startswith("Nothing in your library has changed yet.")
+                       for said in (first, second, off, none))
+           and "replaces this book's EPUB. Calibre keeps the old EPUB" in first
+           and all("replaces this book's EPUB. The old EPUB isn't kept" in said
+                   for said in (second, off))
+           and "which doesn't change" in second and "settings" in off
+           and "adds the remediated EPUB" in none and "replaces" not in none
+           and "book.replacing(" in code["action.py"]
+           or fail(repr((first, second, off, none))))
+    yield ("the button that the window's words name is the one it has",
+           lambda: '"&Replace the EPUB"' in code["done.py"]
+           and all("choose Replace the EPUB" in said for said in (first, second, off, none))
+           or fail(first))
     builder = load(os.path.join(ROOT, "util", "build-calibre-plugin.py"), "builder")
     zips = [os.path.join(work, f"{n}.zip") for n in "ab"]
     for one in zips:

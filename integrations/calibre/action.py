@@ -71,12 +71,12 @@ class RemediateAction(InterfaceAction):
         self.qaction.triggered.connect(lambda *_checked: self.remediate())
         menu = self.qaction.menu()
         self.create_menu_action(
-            menu, "textbookimprover-copy", "Remediate a &copy of the publisher's EPUB",
-            description="The pages, styles, and fonts stay the publisher's",
+            menu, "textbookimprover-copy", "Remediate and &keep the publisher's styles",
+            description="Write corrections into the publisher's own pages",
             triggered=lambda *_checked: self.remediate("copy"))
         self.create_menu_action(
-            menu, "textbookimprover-rebuilt", "&Rebuild the book in TextbookImprover's styles",
-            description="The text, pictures, and formulas in TextbookImprover's own markup",
+            menu, "textbookimprover-rebuilt", "Remediate and &use TextbookImprover's styles",
+            description="Rebuild the book's pages in TextbookImprover's own markup",
             triggered=lambda *_checked: self.remediate("rebuilt"))
         menu.addSeparator()
         self.create_menu_action(
@@ -170,21 +170,31 @@ class RemediateAction(InterfaceAction):
         one["report"] = book.report(one["title"], said, lines)
         left = book.left(one["asked"])
         one["said"] = [
-            f"{one['title']} is remediated.", book.summary(said),
-            f"It leaves {left} for you to decide." if left else "",
-            "Put the remediated EPUB in the library, in place of the one there now?"]
+            f"TextbookImprover has made a remediated EPUB of {one['title']}.", book.summary(said),
+            f"It leaves {left} for you to decide." if left else ""]
         self.ask(one)
 
     def ask(self, one):
         """What came of the book, and what the person wants done with it."""
+        def window():
+            # The setting is read here and not again in put_in_library, which
+            # then does with the old EPUB what this window says it will, even
+            # if someone changes the setting while the window is open.
+            one["keep"] = bool(prefs["keep_original"])
+            api, said = self.gui.current_db.new_api, list(one["said"])
+            if api.library_id == one["library"] and api.has_id(one["id"]):
+                said.append(book.replacing(api.has_format(one["id"], "EPUB"),
+                                           api.has_format(one["id"], "ORIGINAL_EPUB"),
+                                           one["keep"]))
+            return Done(one["title"], said, one["report"], bool(book.left(one["asked"])), self.gui)
         self.questions.ask(
-            lambda: Done(one["title"], one["said"], one["report"],
-                         bool(book.left(one["asked"])), self.gui),
+            window,
             lambda answer: {DECIDE: self.review, PUT: self.put_in_library}.get(
                 answer, self.leave)(one))
 
     def leave(self, one):
-        self.gui.status_bar.show_message(f"{one['title']} is as it was.", 5000)
+        self.gui.status_bar.show_message(
+            f"The EPUB of {one['title']} in the library hasn't changed.", 5000)
         self.forget(one)
 
     def forget(self, one):
@@ -220,12 +230,12 @@ class RemediateAction(InterfaceAction):
             self.save_elsewhere(one, "")
             return
         kept = ""
-        if has and prefs["keep_original"]:
+        if has and one["keep"]:
             if api.has_format(one["id"], "ORIGINAL_EPUB"):
-                kept = " Its ORIGINAL_EPUB is as it was."
+                kept = " The book's ORIGINAL_EPUB hasn't changed."
             else:
                 db.save_original_format(one["id"], "EPUB", notify=False)
-                kept = " The one it was made from is its ORIGINAL_EPUB."
+                kept = " The old EPUB is now the book's ORIGINAL_EPUB."
         with open(one["made"], "rb") as fh:
             db.add_format(one["id"], "EPUB", fh, index_is_id=True)
         self.forget(one)
@@ -234,8 +244,8 @@ class RemediateAction(InterfaceAction):
         if view.currentIndex().isValid():
             view.model().current_changed(view.currentIndex(), QModelIndex())
         self.gui.tags_view.recount()
-        self.gui.status_bar.show_message(f"{one['title']}'s EPUB is the remediated one.{kept}",
-                                         8000)
+        self.gui.status_bar.show_message(
+            f"The remediated EPUB of {one['title']} is in the library.{kept}", 8000)
 
     def save_elsewhere(self, one, why):
         """The remediated EPUB, where the library can't take it."""

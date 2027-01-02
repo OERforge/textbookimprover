@@ -27,8 +27,8 @@ prefs.defaults.update({
     "reviewer": "",             # the name on the answers a person gives
     "keep_original": True,      # as the book's ORIGINAL_EPUB
 })
-FORMS = (("copy", "A copy of the publisher's EPUB, with what's decided written into it"),
-         ("rebuilt", "The book rebuilt in TextbookImprover's own markup and styles"))
+FORMS = (("copy", "Keep the publisher's pages and styles, and write corrections into them"),
+         ("rebuilt", "Rebuild the book in TextbookImprover's own markup and styles"))
 
 
 def command():
@@ -86,11 +86,14 @@ class Settings(QWidget):
             self.form.addItem(said, name)
         self.form.setCurrentIndex(max(self.form.findData(prefs["form"]), 0))
         self.form.setAccessibleDescription(
-            "What the button does. The menu beside it has both.")
-        form.addRow("&Give back:", self.form)
+            "The Remediate EPUB button does this. The menu beside the button has both choices.")
+        form.addRow("Kind of &remediation:", self.form)
         self.keep_original = self._box(
-            form, "keep_original", "&Keep the EPUB as it was, as the book's ORIGINAL_EPUB",
-            "It's kept in the book's project too.")
+            form, "keep_original", "When replacing an EPUB, &keep the old one in the same book, as "
+            "ORIGINAL_EPUB",
+            "Calibre lists ORIGINAL_EPUB beside EPUB under Formats. While a book has one, "
+            "Calibre's Convert books and Polish books work from it, and not from the remediated "
+            "EPUB. The publisher's EPUB is in the book's project folder too.")
         self.strip = self._box(
             form, "strip", "Take &scripts and other active content out of the book",
             "A quiz or an animation that needs a script stops working.")
